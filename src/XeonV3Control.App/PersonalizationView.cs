@@ -1,41 +1,14 @@
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 using XeonV3Control.Core;
 
 namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private sealed class BootLogoEditorState
-    {
-        internal required BootLogoKind Kind { get; init; }
-        internal required string Title { get; init; }
-        internal required int Width { get; init; }
-        internal required int Height { get; init; }
-        internal required byte[] CurrentBmp { get; init; }
-        internal required Image Preview { get; init; }
-        internal required TextBlock PreviewCaption { get; init; }
-        internal required Button SelectButton { get; init; }
-        internal required Button DeleteButton { get; init; }
-        internal required Button ApplyButton { get; init; }
-        internal required Button CancelButton { get; init; }
-        internal byte[]? PendingBmp { get; set; }
-        internal bool PendingRemoval { get; set; }
-        internal int PreviewVersion { get; set; }
-    }
-
     private void ShowPersonalizationOverview(PersonalizationReport report)
     {
         StackPanel card = Card(Results, text["PersonalizationTitle"]);
-        int availableLogos = new[] { report.LargeLogo, report.SmallLogo }
-            .Count(logo => logo.Status == PersonalizationFeatureStatus.Available);
-        AddRow(card, text["PersonalizationBootImages"],
-            string.Format(text.Culture, text["CountRatioFormat"], availableLogos, 2));
         AddRow(card, text["PersonalizationBeeper"], StartupBeeperStatusText(report.Beeper.Status));
 
         var button = new Button
@@ -50,275 +23,86 @@ public sealed partial class MainWindow
 
     private void ShowPersonalizationDetails(PersonalizationReport report)
     {
-        ShowBootLogoCard(report.LargeLogo);
-        ShowBootLogoCard(report.SmallLogo);
         ShowStartupBeeperCard(report.Beeper);
+        ShowStartupLogoCard(report.Logo);
+        ShowSmartFanCard(report.SmartFan);
     }
 
-    private void ShowBootLogoCard(BootLogoInfo logo)
+    private void ShowStartupLogoCard(StartupLogoInfo logo)
     {
-        string title = text[logo.Kind switch
+        StackPanel card = Card(PersonalizationResults, text["PersonalizationLogo"]);
+        AddRow(card, text["Status"], logo.Status switch
         {
-            BootLogoKind.LargeBoot => "PersonalizationLargeLogo",
-            BootLogoKind.SmallAmi => "PersonalizationSmallLogo",
-            _ => throw new ArgumentOutOfRangeException(nameof(logo), logo.Kind, null)
-        }];
-        StackPanel card = Card(PersonalizationResults, title);
-        AddRow(card, text["Status"], PersonalizationFeatureStatusText(logo.Status));
-        if (logo.Status != PersonalizationFeatureStatus.Available || logo.BmpData.IsEmpty)
+            StartupLogoStatus.Present => $"{logo.Width}x{logo.Height}, {logo.BitsPerPixel} bpp",
+            StartupLogoStatus.Blanked => text["PersonalizationLogoBlanked"],
+            StartupLogoStatus.NotFound => text["PersonalizationNotFound"],
+            _ => text["PersonalizationFeatureUnsupported"]
+        });
+        if (logo.Status is not (StartupLogoStatus.Present or StartupLogoStatus.Blanked))
         {
             card.Children.Add(Notice(
                 text["PersonalizationUnavailableTitle"],
-                text["PersonalizationLogoUnavailableMessage"],
+                text["PersonalizationLogoUnavailable"],
                 InfoBarSeverity.Warning));
             return;
         }
 
-        AddRow(card, text["PersonalizationDimensions"],
-            string.Format(text.Culture, text["PersonalizationDimensionsFormat"], logo.Width, logo.Height));
-        AddRow(card, text["PersonalizationBitsPerPixel"], logo.BitsPerPixel.ToString(text.Culture));
-        AddRow(card, text["Size"], string.Format(text.Culture, text["ByteSizeFormat"],
-            logo.BmpBytes, logo.BmpBytes / (double)UiDesign.BytesPerMebibyte));
-        AddRow(card, text["Sha256"], logo.BmpSha256);
+        var scope = Label(text["PersonalizationLogoScope"]);
+        scope.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
+        card.Children.Add(scope);
 
-        var requirements = Label(string.Format(
-            text.Culture,
-            text["PersonalizationImageRequirements"],
-            logo.Width,
-            logo.Height,
-            logo.BitsPerPixel));
-        requirements.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
-        card.Children.Add(requirements);
-
-        var previewCaption = Label(text["PersonalizationPreviewCurrent"]);
-        var preview = new Image
+        var replace = new Button
         {
-            Height = UiResources.Get<double>(UiResourceKeys.LayoutBootLogoPreviewHeight),
-            Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
-            preview,
-            string.Format(text.Culture, text["PersonalizationPreviewNamed"], title));
-        var previewBorder = new Border
-        {
-            Background = new SolidColorBrush(Colors.Black),
-            CornerRadius = UiResources.Get<CornerRadius>(UiResourceKeys.LayoutCardCornerRadius),
-            Child = preview
-        };
-        card.Children.Add(previewCaption);
-        card.Children.Add(previewBorder);
-
-        var selectButton = new Button
-        {
-            Content = IconText(UiGlyphs.OpenFile, text["PersonalizationReplaceImage"]),
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        var deleteButton = new Button
-        {
-            Content = IconText(UiGlyphs.Delete, text["PersonalizationDeleteImage"]),
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        var applyButton = new Button
-        {
-            Content = IconText(UiGlyphs.Apply, text["PersonalizationApplyImage"]),
+            Content = text["PersonalizationReplaceLogo"],
             HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = false,
-            Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle)
+            Tag = false
         };
-        var cancelButton = new Button
+        replace.Click += ChangeStartupLogo;
+        var remove = new Button
         {
-            Content = IconText(UiGlyphs.Cancel, text["Cancel"]),
+            Content = text["PersonalizationRemoveLogo"],
             HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = false
+            Tag = true
         };
-        var state = new BootLogoEditorState
-        {
-            Kind = logo.Kind,
-            Title = title,
-            Width = logo.Width,
-            Height = logo.Height,
-            CurrentBmp = logo.BmpData.ToArray(),
-            Preview = preview,
-            PreviewCaption = previewCaption,
-            SelectButton = selectButton,
-            DeleteButton = deleteButton,
-            ApplyButton = applyButton,
-            CancelButton = cancelButton
-        };
-
-        selectButton.Tag = state;
-        deleteButton.Tag = state;
-        applyButton.Tag = state;
-        cancelButton.Tag = state;
-        selectButton.Click += SelectBootLogoImage;
-        deleteButton.Click += PreviewBlackBootLogo;
-        applyButton.Click += ApplyBootLogo;
-        cancelButton.Click += CancelBootLogoPreview;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(selectButton,
-            string.Format(text.Culture, text["PersonalizationReplaceImageNamed"], title));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(deleteButton,
-            string.Format(text.Culture, text["PersonalizationDeleteImageNamed"], title));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(applyButton,
-            string.Format(text.Culture, text["PersonalizationApplyImageNamed"], title));
-
-        var actions = new StackPanel
-        {
-            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutHeaderStackSpacing)
-        };
-        actions.Children.Add(selectButton);
-        actions.Children.Add(deleteButton);
-        actions.Children.Add(applyButton);
-        actions.Children.Add(cancelButton);
-        card.Children.Add(actions);
-        SetBootLogoPreview(state, state.CurrentBmp);
+        remove.Click += ChangeStartupLogo;
+        card.Children.Add(replace);
+        if (logo.Status == StartupLogoStatus.Present) card.Children.Add(remove);
     }
 
-    private async void SelectBootLogoImage(object sender, RoutedEventArgs args)
+    private async void ChangeStartupLogo(object sender, RoutedEventArgs args)
     {
         _ = args;
-        if (sender is not Button { Tag: BootLogoEditorState state } || operation is not null)
+        if (sender is not Button { Tag: bool remove } ||
+            operation is not null || activeImage is not BiosImage sourceImage)
         {
             return;
         }
 
         try
         {
-            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            string? selected = SystemFileOpenDialog.PickSingleFile(
-                hwnd,
-                [new SystemFileOpenDialog.Filter(text["FileTypeImages"], BootLogoImageDecoder.SupportedExtensions)]);
-            if (selected is null)
+            byte[]? replacement = null;
+            if (!remove)
             {
-                return;
+                nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                string? path = SystemFileOpenDialog.PickSingleFile(hwnd, [new("BMP image", [".bmp"])]);
+                if (path is null) return;
+                replacement = await File.ReadAllBytesAsync(path);
             }
 
-            SetBootLogoEditorEnabled(state, false);
-            byte[] bgra = await BootLogoImageDecoder.DecodeFittedBgraAsync(
-                selected, state.Width, state.Height, CancellationToken.None);
-            state.PendingBmp = await Task.Run(() =>
-                BootLogoBitmapConverter.ConvertBgraToTemplate(
-                    bgra, state.Width, state.Height, state.CurrentBmp));
-            state.PendingRemoval = false;
-            state.PreviewCaption.Text = text["PersonalizationPreviewReplacement"];
-            SetBootLogoPreview(state, state.PendingBmp);
-        }
-        catch (Exception error)
-        {
-            ShowError(error);
-        }
-        finally
-        {
-            SetBootLogoEditorEnabled(state, true);
-        }
-    }
-
-    private void PreviewBlackBootLogo(object sender, RoutedEventArgs args)
-    {
-        _ = args;
-        if (sender is not Button { Tag: BootLogoEditorState state } || operation is not null)
-        {
-            return;
-        }
-
-        try
-        {
-            state.PendingBmp = BootLogoBitmapConverter.CreateBlackTemplate(state.CurrentBmp);
-            state.PendingRemoval = true;
-            state.PreviewCaption.Text = text["PersonalizationPreviewBlack"];
-            SetBootLogoPreview(state, state.PendingBmp);
-            SetBootLogoEditorEnabled(state, true);
-        }
-        catch (Exception error)
-        {
-            ShowError(error);
-        }
-    }
-
-    private async void ApplyBootLogo(object sender, RoutedEventArgs args)
-    {
-        _ = args;
-        if (sender is not Button { Tag: BootLogoEditorState state } ||
-            state.PendingBmp is not byte[] replacement ||
-            operation is not null ||
-            activeImage is not BiosImage sourceImage)
-        {
-            return;
-        }
-
-        TemporaryBiosArtifact artifact = state.Kind switch
-        {
-            BootLogoKind.LargeBoot => TemporaryBiosArtifact.LargeBootLogo,
-            BootLogoKind.SmallAmi => TemporaryBiosArtifact.SmallAmiLogo,
-            _ => throw new ArgumentOutOfRangeException(nameof(state.Kind), state.Kind, null)
-        };
-        string destination = temporary.NewBiosPath(artifact);
-        bool removed = state.PendingRemoval;
-        await RunOperation(async token =>
-        {
-            BiosImage updated = await Task.Run(
-                () => PersonalizationImageUpdater.ReplaceBootLogoAsync(
-                    sourceImage.FilePath,
-                    destination,
-                    sourceImage,
-                    state.Kind,
-                    replacement,
-                    token),
-                token);
-            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Personalization);
-            SetNotice(
-                PersonalizationNoticeBar,
-                text["Completed"],
-                text[removed ? "PersonalizationImageDeletedMessage" : "PersonalizationImageUpdatedMessage"],
-                InfoBarSeverity.Success);
-        }, UiOperationKind.UpdatingBootLogo);
-    }
-
-    private void CancelBootLogoPreview(object sender, RoutedEventArgs args)
-    {
-        _ = args;
-        if (sender is not Button { Tag: BootLogoEditorState state } || operation is not null)
-        {
-            return;
-        }
-        state.PendingBmp = null;
-        state.PendingRemoval = false;
-        state.PreviewCaption.Text = text["PersonalizationPreviewCurrent"];
-        SetBootLogoPreview(state, state.CurrentBmp);
-        SetBootLogoEditorEnabled(state, true);
-    }
-
-    private void SetBootLogoEditorEnabled(BootLogoEditorState state, bool enabled)
-    {
-        state.SelectButton.IsEnabled = enabled;
-        state.DeleteButton.IsEnabled = enabled;
-        state.ApplyButton.IsEnabled = enabled && state.PendingBmp is not null;
-        state.CancelButton.IsEnabled = enabled && state.PendingBmp is not null;
-    }
-
-    private async void SetBootLogoPreview(BootLogoEditorState state, byte[] bmp)
-    {
-        int previewVersion = ++state.PreviewVersion;
-        try
-        {
-            using var stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(stream))
+            string destination = temporary.NewBiosPath(TemporaryBiosArtifact.StartupLogo);
+            await RunOperation(async token =>
             {
-                writer.WriteBytes(bmp);
-                await writer.StoreAsync();
-                writer.DetachStream();
-            }
-            stream.Seek(0);
-            BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
-            using SoftwareBitmap bitmap = await decoder.GetSoftwareBitmapAsync(
-                BitmapPixelFormat.Bgra8,
-                BitmapAlphaMode.Premultiplied);
-            var source = new SoftwareBitmapSource();
-            await source.SetBitmapAsync(bitmap);
-            if (previewVersion == state.PreviewVersion)
-            {
-                state.Preview.Source = source;
-            }
+                BiosImage updated = await Task.Run(() => remove
+                    ? StartupLogoImageUpdater.RemoveAsync(sourceImage.FilePath, destination, sourceImage, token)
+                    : StartupLogoImageUpdater.ReplaceAsync(sourceImage.FilePath, destination, sourceImage, replacement!, token),
+                    token);
+                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Personalization);
+                SetNotice(
+                    PersonalizationNoticeBar,
+                    text["Completed"],
+                    text[remove ? "PersonalizationLogoRemovedMessage" : "PersonalizationLogoReplacedMessage"],
+                    InfoBarSeverity.Success);
+            }, UiOperationKind.UpdatingLogo);
         }
         catch (Exception error)
         {
@@ -366,37 +150,38 @@ public sealed partial class MainWindow
             return;
         }
 
-        string destination = temporary.NewBiosPath(disable
-            ? TemporaryBiosArtifact.BeeperDisabled
-            : TemporaryBiosArtifact.BeeperEnabled);
-        await RunOperation(async token =>
+        // Everything up to the driver call, including temporary storage creation, may fail.
+        try
         {
-            BiosImage updated = await Task.Run(
-                () => PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
-                    sourceImage.FilePath,
-                    destination,
-                    sourceImage,
-                    disable,
-                    token),
-                token);
-            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Personalization);
-            SetNotice(
-                PersonalizationNoticeBar,
-                text["Completed"],
-                text[disable ? "PersonalizationBeeperDisabledMessage" : "PersonalizationBeeperEnabledMessage"],
-                InfoBarSeverity.Success);
-        }, UiOperationKind.UpdatingBeeper);
+            string destination = temporary.NewBiosPath(disable
+                ? TemporaryBiosArtifact.BeeperDisabled
+                : TemporaryBiosArtifact.BeeperEnabled);
+            await RunOperation(async token =>
+            {
+                BiosImage updated = await Task.Run(
+                    () => PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
+                        sourceImage.FilePath,
+                        destination,
+                        sourceImage,
+                        disable,
+                        token),
+                    token);
+                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Personalization);
+                SetNotice(
+                    PersonalizationNoticeBar,
+                    text["Completed"],
+                    text[disable ? "PersonalizationBeeperDisabledMessage" : "PersonalizationBeeperEnabledMessage"],
+                    InfoBarSeverity.Success);
+            }, UiOperationKind.UpdatingBeeper);
+        }
+        catch (Exception error)
+        {
+            ShowError(error);
+        }
     }
 
     private void ShowPersonalizationPage(object sender, RoutedEventArgs e) =>
         NavigateTo(WorkspacePage.Personalization);
-
-    private string PersonalizationFeatureStatusText(PersonalizationFeatureStatus status) => status switch
-    {
-        PersonalizationFeatureStatus.Available => text["PersonalizationAvailable"],
-        PersonalizationFeatureStatus.NotFound => text["PersonalizationNotFound"],
-        _ => text["PersonalizationFeatureUnsupported"]
-    };
 
     private string StartupBeeperStatusText(StartupBeeperStatus status) => status switch
     {

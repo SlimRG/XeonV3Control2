@@ -7,6 +7,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The updater captures stdout/stderr as UTF-8. Keep native and managed output consistent.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$env:DOTNET_CLI_UI_LANGUAGE = 'en-US'
+$env:VSLANG = '1033'
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'UI tests require an elevated PowerShell 7 (Windows error 740). Use the UAC-enabled updater.'
+}
+if (-not [Environment]::UserInteractive) { throw 'UI tests require an interactive Windows desktop session.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $projectPath = Join-Path $root 'src\XeonV3Control.App\XeonV3Control.App.csproj'
 $localizationPath = Join-Path $root 'src\XeonV3Control.Core\Localization'
@@ -29,29 +41,52 @@ $cultures = @(Get-ChildItem -LiteralPath $localizationPath -Filter '*.json' -Fil
 if ($cultures.Count -eq 0) { throw 'No localization resources were found.' }
 
 [int]$timeoutMilliseconds = $TimeoutSeconds * 1000
+$index = 0
 foreach ($culture in $cultures) {
+    $index++
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "[UI $index/$($cultures.Count)] START $culture | limit ${TimeoutSeconds}s"
     $output = Join-Path $root ("artifacts\ui-$culture-" + [Guid]::NewGuid().ToString('N'))
     $startInfo = [Diagnostics.ProcessStartInfo]::new($Executable)
     $startInfo.UseShellExecute = $false
+    $startInfo.WorkingDirectory = Split-Path -Parent $Executable
     $startInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     foreach ($argument in @($uiSmokeSwitch, $output, $culture, $Image)) {
         $startInfo.ArgumentList.Add($argument)
     }
 
-    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        $process = [Diagnostics.Process]::Start($startInfo)
+    }
+    catch {
+        $cause = $_.Exception
+        while ($null -ne $cause -and $cause -isnot [ComponentModel.Win32Exception]) { $cause = $cause.InnerException }
+        if ($null -ne $cause) {
+            $code = $cause.NativeErrorCode
+            if ($code -eq 740) { throw 'UI launch failed: Win32 740 (elevation required). Use the UAC-enabled updater.' }
+            throw "UI launch failed: culture=$culture; Win32=$code; executable=$Executable; message=$($cause.Message)"
+        }
+        throw
+    }
     if ($null -eq $process) { throw "UI process could not be started: $culture" }
     try {
-        if (-not $process.WaitForExit($timeoutMilliseconds)) {
-            $process.Kill($true)
-            $process.WaitForExit()
-            throw "UI timeout: $culture"
+        while (-not $process.HasExited) {
+            $remaining = [Math]::Max(0, $timeoutMilliseconds - $timer.ElapsedMilliseconds)
+            if ($remaining -eq 0) {
+                if (-not $process.HasExited) { $process.Kill($true); [void]$process.WaitForExit(15000) }
+                throw "UI timeout: $culture after ${TimeoutSeconds}s"
+            }
+            if (-not $process.WaitForExit([int][Math]::Min(10000, $remaining))) {
+                Write-Host ("[UI {0}/{1}] RUNNING {2} | elapsed {3:N0}s / {4}s | PID {5}" -f $index, $cultures.Count, $culture, $timer.Elapsed.TotalSeconds, $TimeoutSeconds, $process.Id)
+            }
         }
 
+        if ($process.ExitCode -ne 0) { throw "UI process failed: $culture, exit $($process.ExitCode)" }
         $result = Join-Path $output 'result.txt'
         if (-not (Test-Path -LiteralPath $result)) { throw "UI startup failure: $culture, exit $($process.ExitCode)" }
         $content = Get-Content -LiteralPath $result -Raw
         if ($content -notlike 'PASS *') { throw $content }
-        Write-Host "$content : $output"
+        Write-Host ("[UI {0}/{1}] {2} | elapsed {3:N1}s : {4}" -f $index, $cultures.Count, $content, $timer.Elapsed.TotalSeconds, $output)
     }
     finally {
         $process.Dispose()

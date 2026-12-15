@@ -6,8 +6,11 @@
 
 Перед release candidate обязательно:
 
+- `py patches/test_apply_last_zip.py` — тесты инфраструктуры обновлений;
+- `python scripts/Run-Validation.py --native-only` — статическая проверка и все C-регрессии;
+- `python scripts/Validate-Static.py` должен завершиться успешно до managed build: он проверяет parity локализаций, XAML, отсутствие boot-logo mutation и операций CMOS, Stage-60 write-surface и ABI PEI/DXE;
 - `dotnet test tests/XeonV3Control.Tests/XeonV3Control.Tests.csproj -c Release` на Windows x64 с SDK из `global.json`;
-- `scripts/Build-Release.ps1` должен завершиться успешно и оставить в `publish` ровно один `XeonV3Control2.exe`;
+- `scripts/Build-Release.ps1` должен собрать ровно один `XeonV3Control2.exe` во временном каталоге и установить его в `publish`. Если Windows блокирует замену, проверенный кандидат сохраняется отдельно с путём в сообщении об ошибке;
 - `scripts/Test-UI.ps1 -Image <known-valid-image>` должен пройти для всех локализаций из embedded resources;
 - страница **Информация о BIOS** должна всегда содержать карточки `BIOS` и `Системная плата`; независимо от источника (файл, полный/частичный SPI dump, BIOS-region dump, модифицированный образ) эти карточки используют только `BiosImage.FirmwareIdentity`, извлечённый из байтов текущего firmware image; Windows SMBIOS/registry не являются fallback или вторым источником истины; board identity допускается только из подтверждённого data-driven BIOS-ID mapping; отсутствующие в образе значения показываются как недоступные;
 - вручную проверить запуск, picker, Drag & Drop, выбор/копирование текста, runtime-переключение темы/языка, повторный запуск экземпляра и создание исправленного Secure Boot-образа;
@@ -66,7 +69,7 @@ Pinned DER/SHA-256 identities хранятся в certificate resources, а iden
 - файловая операция использует `CreateNew`, временный partial + SHA-256 verification и TOCTOU-защиту по SHA-256 исходного образа; исходный BIOS никогда не перезаписывается; после записи новый файл обязан пройти `BiosImageLoader.LoadValidatedAsync`, а удалённый microcode SHA-256 не должен присутствовать в повторном анализе;
 - reference `8DPV11.bin` должен находить единственный валидный `6F 06F2` patch revision `0x3D`, date `2018-04-20`, size `0x8400`, SHA-256 `711E1F2274183AD14C0597759CF4BADD27AAFF46734B842BAB2850DDF00A640D`, не объявляя сам stock-образ TurboBoost Unlock; после удаления статус CPU Patch должен стать «удалён/отсутствует» и на странице информации, и на странице TurboBoost Unlock; эталонный результат managed-repack для этого fixture имеет SHA-256 `509B6DA151449BEACD6508430BF6B86638E7DEFF8C2034A94677129460CFD137`;
 - пара `8DPV11.bin` / `TurboUnlock/ForeignCleanup/8DPV11_nalex_upt.bin` является regression для Nalex/UPT: modified image SHA-256 `5342AD0738155EE32FF546E62335FCFF6311A98329553A4AA7C927A959C2E293`, exact Foreign FFS GUID `9C81BC4D-A8F5-4D3D-BB75-5AA2E934A034`, offset `0x8C9AE8`, size `2347`, FFS SHA-256 `9068ED21C0BE8524D5B554307D49EA4D44F647CC700FF0D706F477D8BF784D5A`; direct cleanup меняет только state byte `0x8C9AFF: F8 -> E8`, не пытается восстановить весь stock BIOS и не меняет CPU Patch/microcodes;
-- раздел TPM на этом этапе является пустым placeholder и не должен имитировать результаты проверки.
+- раздел TPM активен только после успешной загрузки образа: он показывает firmware evidence и фактический UEFI boot-report; установка/удаление Stage-60 TPM route-fix package остаётся source-bound. LGMR (`D31:F0 + 98h`) не считается selector TPM: dedicated `FED40000h–FED4FFFFh` TPM-on-LPC mapping и soft-strap выбор LPC/SPI описываются отдельно. Stage 60 может использовать свободный LGMR только как bounded experimental fallback: exact `FED40001h`, exact readback, conflict/reserved-bit guard, ownership tracking и prove-or-restore. Если TPM identity остаётся all-ones, только Stage60-owned LGMR возвращается к исходному значению до ОС. `LT_CONTROL`, IO-SAD, soft straps, RCBA security/SPI, TPM locality и TPM NVRAM не записываются. Самостоятельные архивные Windows/ESP32 инструменты удалены; необходимые для регрессионных тестов исходные материалы сохранены в `tests/LegacyFixtures`.
 
 ## Windows 11 / Fluent design guardrails
 

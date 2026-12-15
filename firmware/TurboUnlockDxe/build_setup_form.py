@@ -1,0 +1,146 @@
+"""Build the HII package for the TurboBoost Unlock setup page (UEFI IFR)."""
+
+import re
+import struct
+import sys
+import uuid
+from pathlib import Path
+
+
+def pack(fmt, *values):
+    return struct.pack("<" + fmt, *values)
+
+
+def package(kind, data):
+    return pack("I", (4 + len(data)) | (kind << 24)) + data
+
+
+def opcode(code, data=b"", scope=False):
+    return pack("BB", code, (len(data) + 2) | (0x80 if scope else 0)) + data
+
+
+def generate(output):
+    headers = ("SetupProtocol.h", "SetupSettings.h", "SetupValues.h")
+    definitions = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8") for name in headers)
+    constants = dict(re.findall(r"^#define (\w+) (\d+)$", definitions, re.M))
+    form_id = int(constants["SETUP_FORM_ID"])
+    sockets = int(constants["SETUP_SOCKET_LIMIT"])
+    limits = (int(constants["SETUP_CORE_LIMIT"]), int(constants["SETUP_CACHE_LIMIT"]))
+    guid_parts = [int(part, 16) for part in re.findall(r"0x[0-9A-Fa-f]+", re.search(r"^#define SETUP_GUID (.+)$", definitions, re.M)[1])]
+    guid = pack("IHH8B", *guid_parts)
+
+    strings = ["English"]
+
+    def token(string):
+        if string not in strings:
+            strings.append(string)
+        return strings.index(string) + 1
+
+    def question(offset, name, help_text):
+        return pack("HHHHHB", token(name), token(help_text), offset + 1, 1, offset, 0)
+
+    end = opcode(0x29)
+
+    per_socket_condition = None
+
+    def one_of(offset, name, help_text, options, default, per_socket=None):
+        nonlocal per_socket_condition
+        data = opcode(0x05, question(offset, name, help_text) + pack("BBBB", 0x10, 0, max(v for v, _ in options), 0), True)
+        for value, label in options:
+            option = opcode(0x09, pack("HBBB", token(label), 0x10 if value == default else 0, 0, value))
+            if value == per_socket:
+                per_socket_condition = len(forms) + len(data) + 2
+                option = opcode(0x0A, scope=True) + opcode(0x46) + option + end
+            data += option
+        return data + end
+
+    def show_if(offset, value):
+        # An EQ_ID_VAL followed by NOT is a scoped IFR expression.
+        return opcode(0x0A, scope=True) + opcode(0x12, pack("HH", offset + 1, value), True) + opcode(0x17) + end
+
+    def heading(label):
+        return opcode(0x02, pack("HHB", token(label), 0, 0))
+
+    def status(label, value, help_text):
+        return opcode(0x03, pack("HHH", token(label), token(help_text), value))
+
+    def conditional_row(rows, body):
+        # The DXE replaces TRUE with FALSE for each available row before registration.
+        rows.append(len(forms) + 2)
+        return opcode(0x0A, scope=True) + opcode(0x46) + body + end
+
+    def reductions(offset, label):
+        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
+            "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.") +
+            pack("BBBB", 0x10, 0, limit, 1)) for i, (domain, limit) in enumerate(zip(("Core", "Cache"), limits)))
+
+    title = token("TurboBoost Unlock")
+    help_id = token("Save changes in the firmware browser, then restart to apply them.")
+    platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
+    variable_size = 7 + 2 * sockets
+    forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
+    forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
+    forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
+    forms += opcode(0x01, pack("HH", form_id, title), True)
+    source = token("Unknown")
+    s3 = token("Not prepared")
+    version = token(re.search(r'^#define TURBO_UNLOCK_VERSION "([^"]+)"$', definitions, re.M)[1])
+    forms += heading("CURRENT STATUS")
+    forms += status("Driver version", version, "Version of the TurboBoost Unlock driver.")
+    forms += status("Settings source", source, "Saved UEFI settings take priority over the BIOS image. Review an invalid profile before saving.")
+    cpu_tokens, cpu_conditions = [], []
+    for label in [f"CPU{i}" for i in range(sockets)] + ["Activation"]:
+        # Each CPU needs its own HII token even when the initial text is identical.
+        strings.append("Pending")
+        cpu_tokens.append(len(strings))
+        forms += conditional_row(cpu_conditions, status(label, len(strings),
+            "Result for this boot. A configured ratio is not a measured CPU frequency. Choose Full for details."))
+    forms += status("S3 resume", s3, "Preparation for sleep. This does not verify a wake cycle.")
+    forms += heading(" ") + heading("CONFIGURATION")
+    forms += one_of(0, "TurboBoost Unlock", "Press F10 to save changes. Restart to apply them.", ((0, "Disabled"), (1, "Enabled")), 1)
+    forms += show_if(0, 1)
+    forms += one_of(1, "Undervolt", "Use the BIOS image profile, disable offsets, or set Core and Cache for all CPUs or each CPU separately. Only the image profile can enable Bug FIVR.",
+                    ((0, "BIOS image profile"), (1, "Disabled"), (2, "All CPUs"), (3, "Per CPU")), 0, per_socket=3)
+    forms += show_if(1, 2) + reductions(5, "  All CPUs") + end
+    forms += show_if(1, 3)
+    slot_conditions = []
+    for i in range(sockets):
+        forms += conditional_row(slot_conditions, reductions(7 + 2 * i, f"  CPU{i}"))
+    forms += end + end
+    forms += heading(" ") + heading("BOOT APPEARANCE")
+    forms += one_of(2, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
+                    ((0, "Full"), (1, "Compact")), 0)
+    forms += show_if(2, 0) + one_of(3, "Display duration", "How long to show the full report. Zero adds no delay.",
+                    tuple((value, f"{value} s") for value in (0, 2, 5, 10)), 10) + end
+    forms += end + end
+
+    lang = b"en-US\0"
+    header_size = 46 + len(lang)
+    string_blocks = pack("II", header_size, header_size) + bytes(32) + pack("H", 1) + lang
+    string_blocks += b"".join(b"\x14" + string.encode("utf-16-le") + b"\0\0" for string in strings) + b"\0"
+    data = package(2, forms) + package(4, string_blocks) + package(0xDF, b"")
+    data = guid + pack("I", 20 + len(data)) + data
+    per_socket_condition += 24
+    assert data[per_socket_condition:per_socket_condition + 2] == opcode(0x46)
+    for conditions in (slot_conditions, cpu_conditions):
+        for i, offset in enumerate(conditions):
+            conditions[i] = offset + 24
+            assert data[offset + 24:offset + 26] == opcode(0x46)
+
+    lines = ["/* Generated by build_setup_form.py. */", "static uint8_t mSetupPackages[] = {"]
+    for i in range(0, len(data), 16):
+        lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[i:i + 16]) + ",")
+    lines += ["};", f"enum {{ SetupPerSocketCondition = {per_socket_condition} }};",
+              "static const size_t mSetupSlotConditions[] = {" + ", ".join(map(str, slot_conditions)) + "};",
+              "static const size_t mSetupCpuConditions[] = {" + ", ".join(map(str, cpu_conditions)) + "};",
+              "static const uint16_t mSetupCpuTokens[] = {" + ", ".join(map(str, cpu_tokens)) + "};",
+              f"enum {{ SetupSourceToken = {source}, SetupS3Token = {s3} }};",
+              f'_Static_assert(sizeof(SETUP_VALUES) == {variable_size} && offsetof(SETUP_VALUES, Socket) == 7 &&',
+              '    offsetof(SETUP_VALUES, All) == 5 && offsetof(SETUP_VALUES, Reserved) == 4 &&',
+              '    offsetof(SETUP_VALUES, Pause) == 3 && offsetof(SETUP_VALUES, Display) == 2 &&',
+              '    offsetof(SETUP_VALUES, Undervolt) == 1 && offsetof(SETUP_VALUES, Enabled) == 0, "HII storage layout");']
+    output.write_text("\n".join(lines) + "\n", encoding="ascii")
+
+
+if __name__ == "__main__":
+    generate(Path(sys.argv[1]))

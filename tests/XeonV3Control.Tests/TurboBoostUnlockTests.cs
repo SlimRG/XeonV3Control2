@@ -343,6 +343,37 @@ public sealed class TurboBoostUnlockTests
     }
 
     [TestMethod]
+    public void ForeignRemovalRejectsPendingUpdateOfTheSameFfs()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "ForeignCleanup", "jg_x99m_gaming_d4_ser8989_unlock.bin"));
+        BiosImage image = BiosImageLoader.Analyze(source);
+        TurboBoostUnlockModule module = AssertExactlyOne(image.TurboBoostUnlock.ForeignUnlockModules);
+        FirmwareVolume volume = image.Volumes.Single(item => item.Offset == module.VolumeOffset);
+        Assert.IsTrue(UefiFfsVolumeScanner.TryReadFiles(source, volume, default, out UefiFfsVolumeLayout layout,
+            out IReadOnlyList<UefiFfsFileLocation> files));
+        Assert.AreEqual(byte.MaxValue, layout.EraseByte);
+
+        int pendingOffset = files[^1].NextOffset;
+        Assert.IsTrue(pendingOffset + module.FileSize <= layout.End);
+        source.AsSpan(checked((int)module.FileOffset), module.FileSize).CopyTo(source.AsSpan(pendingOffset));
+        int stateOffset = pendingOffset + AmiSecureBootSpecification.FfsStateOffset;
+        source[stateOffset] &= unchecked((byte)~AmiSecureBootSpecification.FfsFileMarkedForUpdateState);
+
+        BiosImage pending = BiosImageLoader.Analyze(source);
+        TurboBoostUnlockModule active = AssertExactlyOne(pending.TurboBoostUnlock.ForeignUnlockModules);
+        Assert.AreEqual(module.FileOffset, active.FileOffset);
+        var target = new UefiFfsRemovalTarget(active.FileGuid, active.VolumeOffset, active.FileOffset,
+            active.FileSize, active.FfsType, active.FfsSha256);
+        UefiFfsRemovalPreflight preflight = UefiFfsMutationPlanner.PlanRemoveExact(source, pending, target);
+        Assert.IsFalse(preflight.IsReady);
+        Assert.AreEqual(UefiFfsMutationReason.PendingFileUpdate, preflight.Reason);
+        InvalidDataException error = Assert.ThrowsExactly<InvalidDataException>(() =>
+            TurboBoostForeignUnlockImageUpdater.RemoveInjectedFfs(source, active.RemovalPlan));
+        Assert.AreEqual(OperationError.TurboBoostForeignRemovalUnsupported, error.Message);
+    }
+
+    [TestMethod]
     public async Task ForeignNalexUptRealImageIsExactForeignAndDirectRemovalTouchesOnlyStateByte()
     {
         string baselinePath = RepositoryTestFiles.Find("tests", "8DPV11.bin");
@@ -458,6 +489,15 @@ public sealed class TurboBoostUnlockTests
             Assert.AreEqual(
                 "AD6C2EE18E538CCFDF8E302FB30CF203B3878CC902A0A1C8802E39C4A1600795",
                 updated.Sha256);
+            Assert.AreEqual(Path.GetFullPath(destination), updated.FilePath);
+            Assert.IsFalse(updated.TurboBoostUnlock.Modules.Any(item => item.RemovalPlan.CanExecute));
+
+            InvalidDataException stalePlanError = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                TurboBoostForeignUnlockImageUpdater.RemoveInjectedFfsFileAsync(destination, destination, plan));
+            Assert.AreEqual(OperationError.TurboBoostForeignSourceChanged, stalePlanError.Message);
+            await Assert.ThrowsAsync<IOException>(() =>
+                TurboBoostForeignUnlockImageUpdater.RemoveInjectedFfsFileAsync(sourcePath, destination, plan));
+            Assert.AreEqual(updated.Sha256, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(destination))));
             Assert.AreEqual(sourceBefore, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(sourcePath))));
             Assert.AreEqual(baselineBefore, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(baselinePath))));
             Assert.IsTrue(File.Exists(destination));

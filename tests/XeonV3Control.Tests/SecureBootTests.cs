@@ -9,6 +9,38 @@ namespace XeonV3Control.Tests;
 public sealed class SecureBootTests
 {
     private const string LegacyX99Fixture = "8DPV11.bin";
+
+    [TestMethod]
+    public async Task FileUpdateRejectsAChangedSourceBeforeWritingOutput()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string source = Path.Combine(directory.FullName, "source.bin");
+            string destination = Path.Combine(directory.FullName, "updated.bin");
+            File.Copy(FindFixture(LegacyX99Fixture), source);
+            BiosImage image = await BiosImageLoader.LoadValidatedAsync(source);
+
+            using (var stream = File.Open(source, FileMode.Open, FileAccess.ReadWrite))
+            {
+                stream.Position = stream.Length - 1;
+                int lastByte = stream.ReadByte();
+                stream.Position--;
+                stream.WriteByte((byte)(lastByte ^ 1));
+            }
+
+            IOException error = await Assert.ThrowsAsync<IOException>(() =>
+                SecureBootImageUpdater.UpdateFileAsync(image, destination));
+            Assert.AreEqual(OperationError.OutputVerification, error.Message);
+            Assert.AreEqual(1, directory.GetFiles().Length);
+            Assert.IsFalse(File.Exists(destination));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [TestMethod]
     public void OldX99ImageIsRepairedWithSafePlatformKeyAndMicrosoft2023()
     {

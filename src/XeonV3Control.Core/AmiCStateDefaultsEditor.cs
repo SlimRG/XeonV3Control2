@@ -1,0 +1,539 @@
+using System.Buffers.Binary;
+using System.Text;
+using static XeonV3Control.Core.AmiHii;
+
+namespace XeonV3Control.Core;
+
+public enum TurboBoostCStateDefaults
+{
+    Unsupported,
+    NeedsUpdate,
+    Configured
+}
+
+/// <summary>Edits the AMI standard-default store and its corresponding UEFI HII form defaults.</summary>
+internal static class AmiCStateDefaultsEditor
+{
+    private static readonly Guid PlatformFile = new("abbce13d-e25a-4d9f-a1f9-2f7710786892");
+    private static readonly Guid NvarStoreFile = new("cef5b9a3-476d-497f-9fdc-e98143e0422c");
+    private static readonly Guid AmiDefaultsGuid = new("4599d26f-1a11-49b8-b91f-858745cff824");
+
+    private static readonly (string[] Prompts, string[] Selections)[] Settings =
+    [
+        (["Package C State limit", "Package C State Support"], ["C2 state"]),
+        (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"]),
+        (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"])
+    ];
+
+    private const byte StandardDefault = 0x10;
+
+    private readonly record struct Variable(Guid Guid, ushort Size, string Name);
+    private readonly record struct FormDefault(int CurrentFlagsOffset, int DesiredFlagsOffset);
+    private sealed record Setting(ushort StoreId, ushort Offset, byte Current, byte Desired,
+        HashSet<byte> Options, List<FormDefault> Defaults);
+
+    private readonly record struct DefaultsStore(UefiFfsFileLocation File, int VariableDataOffset);
+
+    private sealed record Layout(
+        FirmwareVolume PlatformVolume, UefiFfsFileLocation Platform, List<DefaultsStore> Stores,
+        Setting[] Settings, bool Configured, LzmaFirmwareVolume? Nested, int FormsOffset);
+
+    internal static TurboBoostCStateDefaults Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
+        LzmaFirmwareVolume? openedVolume = null) =>
+        !TryLocate(image, bios, token, out Layout? layout, openedVolume)
+            ? TurboBoostCStateDefaults.Unsupported
+            : layout.Configured ? TurboBoostCStateDefaults.Configured : TurboBoostCStateDefaults.NeedsUpdate;
+
+    internal static byte[] Apply(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token)
+    {
+        if (!TryLocate(image, bios, token, out Layout? layout))
+        {
+            throw new InvalidDataException(OperationError.TurboBoostCStateUnsupported);
+        }
+
+        byte[] output = image.ToArray();
+        if (layout.Settings.Any(item => item.Current != item.Desired))
+        {
+            RewritePlatform(image, output, layout, token);
+        }
+
+        foreach (DefaultsStore store in layout.Stores)
+        {
+            foreach (Setting item in layout.Settings)
+            {
+                output[store.VariableDataOffset + item.Offset] = item.Desired;
+            }
+            if (!UefiFfsChecksum.TryRecalculate(
+                    output.AsSpan(store.File.Offset, store.File.Size), store.File.HeaderSize))
+            {
+                throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+            }
+        }
+        if (Inspect(output, bios, token) != TurboBoostCStateDefaults.Configured)
+        {
+            throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+        }
+        return output;
+    }
+
+    private static void RewritePlatform(ReadOnlySpan<byte> image, byte[] output, Layout layout, CancellationToken token)
+    {
+        var platform = layout.Platform;
+        byte[] replacement;
+        try
+        {
+            if (layout.Nested is { } nested)
+            {
+                byte[] updated = nested.Expanded.ToArray();
+                SetFormDefaults(updated.AsSpan(layout.FormsOffset), layout.Settings);
+                if (!UefiFfsChecksum.TryRecalculate(updated.AsSpan(platform.Offset, platform.Size), platform.HeaderSize))
+                {
+                    throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+                }
+                nested.Rewrite(image, output, updated, token);
+                return;
+            }
+
+            replacement = AmiLzmaFfsEditor.RewriteExpandedSectionStream(
+                image.Slice(platform.Offset, platform.Size),
+                expanded =>
+                {
+                    SetFormDefaults(expanded, layout.Settings);
+                    return expanded;
+                },
+                token);
+        }
+        catch (InvalidDataException error)
+        {
+            throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid, error);
+        }
+
+        if (!UefiFfsVolumeScanner.TryGetLayout(image, layout.PlatformVolume, out UefiFfsVolumeLayout volume) ||
+            UefiFfsVolumeScanner.Align(
+                volume.Start, platform.Offset + replacement.Length, AmiSecureBootSpecification.FfsAlignmentBytes) !=
+                platform.NextOffset ||
+            !UefiFfsFileParser.TryRead(replacement, 0, replacement.Length, volume.EraseByte, out FfsFileHeaderInfo header) ||
+            header.Size != replacement.Length || header.Guid != platform.Guid || header.Type != platform.Type ||
+            header.Attributes != platform.Attributes || header.State != FfsFileState.DataValid)
+        {
+            throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+        }
+
+        Span<byte> slot = output.AsSpan(platform.Offset, platform.NextOffset - platform.Offset);
+        replacement.CopyTo(slot);
+        slot[replacement.Length..].Fill(volume.EraseByte);
+    }
+
+    private static bool TryLocate(
+        ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Layout? layout, LzmaFirmwareVolume? nested = null)
+    {
+        layout = null;
+        int formsOffset = 0;
+        Variable variable;
+        Setting[] settings;
+        UefiFfsFileLocation platform;
+        FirmwareVolume platformVolume;
+        if (AmiLzmaFfsEditor.TryLocateUniqueFile(image, bios, PlatformFile, token, out var located, out bool ambiguous))
+        {
+            nested = null;
+            platform = located.File;
+            platformVolume = located.Volume;
+            if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
+                    image.Slice(platform.Offset, platform.Size), token, out byte[] expanded, out _, out _, out _) ||
+                !TryReadHii(expanded, token, out variable, out settings))
+            {
+                return false;
+            }
+        }
+        else if (ambiguous || (nested is null && !LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) ||
+            !TryReadNestedPlatform(nested, token, out platform, out formsOffset, out variable, out settings))
+        {
+            return false;
+        }
+        else
+        {
+            platformVolume = nested.Volume;
+        }
+
+        var stores = new List<DefaultsStore>();
+        UefiFfsFileLocation platformContainer = nested?.Container ?? platform;
+        bool configured = settings.All(item => item.Current == item.Desired);
+        foreach (FirmwareVolume volume in bios.Volumes)
+        {
+            if (!volume.HeaderChecksumValid ||
+                !UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem) ||
+                !UefiFfsVolumeScanner.TryReadFiles(image, volume, token, out _, out var files))
+            {
+                continue;
+            }
+            foreach (UefiFfsFileLocation file in files)
+            {
+                if (file.Guid != NvarStoreFile || file.State != FfsFileState.DataValid)
+                {
+                    continue;
+                }
+                if (!TryReadDefaultsStore(image, file, variable, out int dataOffset) ||
+                    stores.Any(store => file.Offset < store.File.NextOffset && file.NextOffset > store.File.Offset) ||
+                    file.Offset < platformContainer.NextOffset && file.NextOffset > platformContainer.Offset)
+                {
+                    return false;
+                }
+                foreach (Setting item in settings)
+                {
+                    byte stored = image[dataOffset + item.Offset];
+                    if (!item.Options.Contains(stored))
+                    {
+                        return false;
+                    }
+                    configured &= stored == item.Desired;
+                }
+                stores.Add(new(file, dataOffset));
+            }
+        }
+
+        if (stores.Count == 0)
+        {
+            return false;
+        }
+        layout = new(platformVolume, platform, stores, settings, configured, nested, formsOffset);
+        return true;
+    }
+
+    private static bool TryReadNestedPlatform(
+        LzmaFirmwareVolume nested, CancellationToken token, out UefiFfsFileLocation platform,
+        out int formsOffset, out Variable variable, out Setting[] settings)
+    {
+        platform = default;
+        formsOffset = 0;
+        variable = default;
+        settings = [];
+        if (!UefiFfsVolumeScanner.TryReadFiles(nested.Expanded, nested.Volume, token, out _, out var files))
+        {
+            return false;
+        }
+        var platforms = files.Where(file => file.State == FfsFileState.DataValid && file.Guid == PlatformFile).ToArray();
+        if (platforms.Length != 1 || platforms[0].Type != UefiPiCode.FfsDriver ||
+            files.Any(file => file.State == FfsFileState.DataValid && file.Guid == NvarStoreFile))
+        {
+            return false;
+        }
+        UefiFfsFileLocation file = platforms[0];
+        int ffsPayloadOffset = file.Offset + file.HeaderSize;
+        if (!AmiLzmaFfsEditor.TryReadSections(
+                nested.Expanded.AsSpan(ffsPayloadOffset, file.Size - file.HeaderSize), out var sections))
+        {
+            return false;
+        }
+
+        var containers = sections.Where(section => section.Type == UefiPiCode.SectionCompression).ToArray();
+        if (containers.Length != 1)
+        {
+            return false;
+        }
+        var container = containers[0];
+        const int compressionHeaderSize = UefiPiCode.CompressionUncompressedLengthBytes + UefiPiCode.CompressionTypeBytes;
+        var data = nested.Expanded.AsSpan(
+            ffsPayloadOffset + container.Offset + container.HeaderSize, container.Size - container.HeaderSize);
+        if (data.Length < compressionHeaderSize ||
+            data[UefiPiCode.CompressionUncompressedLengthBytes] != UefiPiCode.CompressionNone ||
+            BinaryPrimitives.ReadUInt32LittleEndian(data) != data.Length - compressionHeaderSize ||
+            !TryReadHii(data[compressionHeaderSize..], token, out variable, out settings))
+        {
+            return false;
+        }
+        platform = file;
+        formsOffset = ffsPayloadOffset + container.Offset + container.HeaderSize + compressionHeaderSize;
+        return true;
+    }
+
+    private static void SetFormDefaults(Span<byte> expanded, Setting[] settings)
+    {
+        foreach (Setting item in settings)
+        {
+            foreach (FormDefault form in item.Defaults)
+            {
+                expanded[form.CurrentFlagsOffset] &= unchecked((byte)~StandardDefault);
+                expanded[form.DesiredFlagsOffset] |= StandardDefault;
+            }
+        }
+    }
+
+    private static bool TryReadDefaultsStore(
+        ReadOnlySpan<byte> image, UefiFfsFileLocation file, Variable variable, out int dataOffset)
+    {
+        dataOffset = 0;
+        int rawOffset = file.Offset + file.HeaderSize;
+        ReadOnlySpan<byte> raw = image.Slice(rawOffset, file.Size - file.HeaderSize);
+        if (file.Type != 0x01 || // EFI_FV_FILETYPE_RAW
+            !TryFindNvar(raw, "StdDefaults", AmiDefaultsGuid, out int defaultsOffset, out int defaultsSize) ||
+            !TryFindNvar(raw.Slice(defaultsOffset, defaultsSize), variable.Name, variable.Guid,
+                out int variableOffset, out int variableSize) ||
+            variableSize != variable.Size)
+        {
+            return false;
+        }
+        dataOffset = rawOffset + defaultsOffset + variableOffset;
+        return true;
+    }
+
+    private static bool TryFindNvar(
+        ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize)
+    {
+        // AMI NVAR GuidIndex entries count backwards from the end of each store, including nested stores.
+        dataOffset = dataSize = 0;
+        const int HeaderSize = 10;
+        const byte Valid = 0x80;
+        const byte DataOnly = 0x08;
+        const byte InlineGuid = 0x04;
+        const byte AsciiName = 0x02;
+        byte[] asciiName = Encoding.ASCII.GetBytes(name);
+        int guidTableStart = store.Length;
+        int offset = 0;
+        while (offset <= guidTableStart - HeaderSize && store[offset..].StartsWith("NVAR"u8))
+        {
+            ReadOnlySpan<byte> remaining = store[offset..guidTableStart];
+            int size = ReadUInt16(remaining[4..]);
+            if (size <= HeaderSize || size > remaining.Length)
+            {
+                return false;
+            }
+            byte attributes = remaining[9];
+            if ((attributes & (Valid | DataOnly)) != Valid)
+            {
+                offset += size;
+                continue;
+            }
+
+            bool inline = (attributes & InlineGuid) != 0;
+            int nameOffset = HeaderSize + (inline ? 16 : 1);
+            if (size <= nameOffset)
+            {
+                return false;
+            }
+            int guidOffset = inline ? offset + HeaderSize : store.Length - 16 * (remaining[HeaderSize] + 1);
+            if (!inline)
+            {
+                guidTableStart = Math.Min(guidTableStart, guidOffset);
+                if (offset + size > guidTableStart)
+                {
+                    return false;
+                }
+            }
+
+            ReadOnlySpan<byte> payload = remaining[nameOffset..size];
+            bool ascii = (attributes & AsciiName) != 0;
+            int terminator = FindNameEnd(payload, ascii);
+            if (terminator <= 0)
+            {
+                return false;
+            }
+            if (new Guid(store.Slice(guidOffset, 16)) == guid &&
+                (ascii ? payload[..terminator].SequenceEqual(asciiName) :
+                    string.Equals(Encoding.Unicode.GetString(payload[..terminator]), name, StringComparison.Ordinal)))
+            {
+                // Edit only an unlinked record without an extended header, where all remaining bytes are data.
+                if (dataOffset != 0 || ReadUInt24(remaining[6..]) != 0xffffff || (attributes & 0x70) != 0)
+                {
+                    return false;
+                }
+                terminator += ascii ? 1 : 2;
+                dataOffset = offset + nameOffset + terminator;
+                dataSize = payload.Length - terminator;
+            }
+            offset += size;
+        }
+
+        return dataOffset != 0 && offset <= guidTableStart &&
+            store[offset..guidTableStart].IndexOfAnyExcept(byte.MaxValue) < 0;
+    }
+
+    private static int FindNameEnd(ReadOnlySpan<byte> payload, bool ascii)
+    {
+        if (ascii)
+        {
+            return payload.IndexOf((byte)0);
+        }
+        for (int index = 0; index <= payload.Length - 2; index += 2)
+        {
+            if (ReadUInt16(payload[index..]) == 0)
+            {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private static bool TryReadHii(
+        ReadOnlySpan<byte> expanded, CancellationToken token, out Variable variable, out Setting[] settings)
+    {
+        variable = default;
+        settings = [];
+        int cursor = 0;
+        while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))
+        {
+            if (!TryReadForms(forms, offset, strings, out Variable candidate, out Setting[] found))
+            {
+                continue;
+            }
+            if (settings.Length != 0)
+            {
+                return false;
+            }
+            variable = candidate;
+            settings = found;
+        }
+        return settings.Length != 0;
+    }
+
+    private static bool TryReadForms(
+        ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings, out Variable variable, out Setting[] settings)
+    {
+        variable = default;
+        settings = [];
+        var matched = new Setting?[Settings.Length];
+        var variables = new Dictionary<ushort, Variable>();
+        int depth = 0;
+        for (int cursor = PackageHeaderSize; cursor < forms.Length;)
+        {
+            if (!TryReadOpcode(forms, cursor, out var op, out bool opensScope))
+            {
+                return false;
+            }
+            if (op[0] == 0x29)
+            {
+                if (opensScope || op.Length != 2 || --depth < 0 ||
+                    depth == 0 && cursor + op.Length != forms.Length)
+                {
+                    return false;
+                }
+            }
+            else if (opensScope)
+            {
+                depth++;
+            }
+
+            if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
+            {
+                ushort id = ReadUInt16(op[18..]);
+                var declared = new Variable(new Guid(op.Slice(2, 16)), ReadUInt16(op[20..]),
+                    Encoding.ASCII.GetString(op[22..^1]));
+                if (!variables.TryAdd(id, declared))
+                {
+                    return false;
+                }
+            }
+
+            if (op[0] == 0x05 && op.Length >= 14) // EFI_IFR_ONE_OF
+            {
+                string? prompt = StringAt(strings, ReadUInt16(op[2..]));
+                for (int index = 0; index < Settings.Length; index++)
+                {
+                    if (prompt is null || !Settings[index].Prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (!opensScope || (op[13] & 0x03) != 0 ||
+                        !TryReadOptions(forms, cursor + op.Length, packageOffset, strings, Settings[index].Selections,
+                            out byte current, out byte desired, out int currentFlags, out int desiredFlags,
+                            out HashSet<byte> options))
+                    {
+                        return false;
+                    }
+                    ushort store = ReadUInt16(op[8..]);
+                    ushort offset = ReadUInt16(op[10..]);
+                    var form = new FormDefault(currentFlags, desiredFlags);
+                    if (matched[index] is { } existing)
+                    {
+                        // Firmware can expose one setting in more than one form.
+                        if (existing.StoreId != store || existing.Offset != offset || existing.Current != current ||
+                            existing.Desired != desired || !existing.Options.SetEquals(options))
+                        {
+                            return false;
+                        }
+                        existing.Defaults.Add(form);
+                    }
+                    else
+                    {
+                        matched[index] = new(store, offset, current, desired, options, [form]);
+                    }
+                }
+            }
+            cursor += op.Length;
+        }
+        Setting[] complete = matched.OfType<Setting>().ToArray();
+        if (depth != 0 || complete.Length != Settings.Length ||
+            !variables.TryGetValue(complete[0].StoreId, out variable) ||
+            !string.Equals(variable.Name, "IntelSetup", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ushort storeId = complete[0].StoreId;
+        ushort storeSize = variable.Size;
+        if (complete.Any(item => item.StoreId != storeId || item.Offset >= storeSize) ||
+            complete.Select(item => item.Offset).Distinct().Count() != Settings.Length)
+        {
+            return false;
+        }
+        settings = complete;
+        return true;
+    }
+
+    private static bool TryReadOptions(
+        ReadOnlySpan<byte> forms, int cursor, int packageOffset, List<string?> strings, string[] selections,
+        out byte current, out byte desired, out int currentFlags, out int desiredFlags, out HashSet<byte> values)
+    {
+        current = desired = 0;
+        currentFlags = desiredFlags = 0;
+        int nested = 0;
+        values = [];
+        while (TryReadOpcode(forms, cursor, out var op, out bool opensScope))
+        {
+            if (op[0] == 0x29) // EFI_IFR_END
+            {
+                if (nested == 0)
+                {
+                    return currentFlags != 0 && desiredFlags != 0;
+                }
+                nested--;
+            }
+            if (op[0] == 0x5b) // Explicit class defaults take precedence over option flags.
+            {
+                return false;
+            }
+            if (op[0] == 0x09) // EFI_IFR_ONE_OF_OPTION
+            {
+                if (opensScope || op.Length < 7 || op[5] != 0 || !values.Add(op[6]))
+                {
+                    return false;
+                }
+                if ((op[4] & StandardDefault) != 0)
+                {
+                    if (currentFlags != 0)
+                    {
+                        return false;
+                    }
+                    current = op[6];
+                    currentFlags = packageOffset + cursor + 4;
+                }
+                if (StringAt(strings, ReadUInt16(op[2..])) is string label &&
+                    selections.Contains(label, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (desiredFlags != 0)
+                    {
+                        return false;
+                    }
+                    desired = op[6];
+                    desiredFlags = packageOffset + cursor + 4;
+                }
+            }
+            if (opensScope)
+            {
+                nested++;
+            }
+            cursor += op.Length;
+        }
+        return false;
+    }
+}

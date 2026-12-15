@@ -219,28 +219,36 @@ public sealed partial class MainWindow
             return;
         }
 
-        string destination = temporary.NewBiosPath(TemporaryBiosArtifact.UefiDriverUpdate);
-        await RunOperation(async token =>
+        // Everything up to the driver call, including temporary storage creation, may fail.
+        try
         {
-            BiosImage updated = await Task.Run(
-                () => X99UefiDriverImageUpdater.ApplyFileAsync(
-                    sourceImage.FilePath,
-                    destination,
-                    plan,
-                    token),
-                token);
-            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Drivers);
-            ShowOperationNotice(
-                UiOperationKind.UpdatingUefiDriver,
-                text["UefiDriverUpdateCompletedTitle"],
-                string.Format(
-                    text.Culture,
-                    text["UefiDriverUpdateCompletedMessage"],
-                    plan.Component,
-                    plan.CandidateVersion ?? text["NotAvailable"],
-                    updated.Sha256),
-                InfoBarSeverity.Success);
-        }, UiOperationKind.UpdatingUefiDriver);
+            string destination = temporary.NewBiosPath(TemporaryBiosArtifact.UefiDriverUpdate);
+            await RunOperation(async token =>
+            {
+                BiosImage updated = await Task.Run(
+                    () => X99UefiDriverImageUpdater.ApplyFileAsync(
+                        sourceImage.FilePath,
+                        destination,
+                        plan,
+                        token),
+                    token);
+                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Drivers);
+                ShowOperationNotice(
+                    UiOperationKind.UpdatingUefiDriver,
+                    text["UefiDriverUpdateCompletedTitle"],
+                    string.Format(
+                        text.Culture,
+                        text["UefiDriverUpdateCompletedMessage"],
+                        plan.Component,
+                        plan.CandidateVersion ?? text["NotAvailable"],
+                        updated.Sha256),
+                    InfoBarSeverity.Success);
+            }, UiOperationKind.UpdatingUefiDriver);
+        }
+        catch (Exception error)
+        {
+            ShowError(error);
+        }
     }
 
     private string X99DriverUpdateReasonText(string reason)

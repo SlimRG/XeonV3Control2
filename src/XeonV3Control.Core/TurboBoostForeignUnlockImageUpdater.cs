@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace XeonV3Control.Core;
 
 /// <summary>
@@ -16,7 +14,12 @@ public static class TurboBoostForeignUnlockImageUpdater
     public static byte[] RemoveInjectedFfs(
         ReadOnlySpan<byte> source,
         TurboBoostForeignRemovalPlan plan,
-        CancellationToken token = default)
+        CancellationToken token = default) => CreateValidatedRemoval(source, plan, token).Bytes;
+
+    private static (byte[] Bytes, BiosImage Image) CreateValidatedRemoval(
+        ReadOnlySpan<byte> source,
+        TurboBoostForeignRemovalPlan plan,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(plan);
         token.ThrowIfCancellationRequested();
@@ -40,7 +43,7 @@ public static class TurboBoostForeignUnlockImageUpdater
         var output = source.ToArray();
         output[stateOffset] = deletedState;
 
-        ValidateResult(
+        BiosImage outputImage = ValidateResult(
             source,
             output,
             sourceImage,
@@ -49,7 +52,7 @@ public static class TurboBoostForeignUnlockImageUpdater
             layout,
             stateOffset,
             token);
-        return output;
+        return (output, outputImage);
     }
 
     /// <summary>
@@ -68,31 +71,10 @@ public static class TurboBoostForeignUnlockImageUpdater
         ArgumentNullException.ThrowIfNull(plan);
 
         byte[] source = await FirmwareMutationFileIo.ReadImageAsync(sourcePath, token);
-        byte[] updated = RemoveInjectedFfs(source, plan, token);
-        string expectedOutputSha256 = Convert.ToHexString(SHA256.HashData(updated));
-
         string destination = Path.GetFullPath(destinationPath);
-        bool committed = false;
-        try
-        {
-            await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destination, updated, token);
-            committed = true;
-            BiosImage result = await BiosImageLoader.LoadValidatedAsync(destination, token);
-            if (result.Size != updated.LongLength ||
-                !string.Equals(result.Sha256, expectedOutputSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException(OperationError.TurboBoostForeignOutputInvalid);
-            }
-            return result;
-        }
-        catch
-        {
-            if (committed)
-            {
-                _ = FileSystemCleanup.TryDeleteFile(destination, out _);
-            }
-            throw;
-        }
+        (byte[] updated, BiosImage result) = CreateValidatedRemoval(source, plan, token);
+        await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destination, updated, token);
+        return result with { FilePath = destination };
     }
 
     internal static byte BuildDeletedPhysicalState(byte currentPhysicalState, byte eraseByte)
@@ -242,7 +224,7 @@ public static class TurboBoostForeignUnlockImageUpdater
         return lowLevel.File;
     }
 
-    private static void ValidateResult(
+    private static BiosImage ValidateResult(
         ReadOnlySpan<byte> source,
         ReadOnlySpan<byte> output,
         BiosImage sourceImage,
@@ -322,6 +304,8 @@ public static class TurboBoostForeignUnlockImageUpdater
         {
             throw new InvalidDataException(OperationError.TurboBoostForeignOutputInvalid);
         }
+
+        return outputImage;
     }
 
     private static bool ModuleSetsEquivalent(

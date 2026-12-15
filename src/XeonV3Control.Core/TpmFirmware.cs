@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.Text;
 
 namespace XeonV3Control.Core;
@@ -7,7 +7,6 @@ public enum TpmFirmwareSupportStatus
 {
     NoEvidence,
     SupportPresent,
-    DiagnosticDriverInstalled,
     Inconclusive
 }
 
@@ -37,18 +36,24 @@ public sealed record TpmDescriptorReport(
 /// </summary>
 public sealed record TpmFirmwareReport(
     TpmFirmwareSupportStatus Status,
-    bool DebugDriverInstalled,
-    int DebugDriverCopies,
     IReadOnlyList<TpmFirmwareEvidence> Evidence,
     TpmDescriptorReport Descriptor)
 {
-    public static TpmFirmwareReport Empty { get; } = new(TpmFirmwareSupportStatus.NoEvidence, false, 0, [], TpmDescriptorReport.Empty);
+    public static TpmFirmwareReport Empty { get; } = new(TpmFirmwareSupportStatus.NoEvidence, [], TpmDescriptorReport.Empty);
 }
 
 public static class TpmFirmwareInspector
 {
-    public static readonly Guid DebugDriverFileGuid = new("9f0ebf4b-c7c8-4ed3-9eae-0ccecd34345a");
-    private static readonly byte[] DebugDriverGuidBytes = DebugDriverFileGuid.ToByteArray();
+    internal static readonly Guid LegacyDiagnosticFileGuid = new("9f0ebf4b-c7c8-4ed3-9eae-0ccecd34345a");
+    private static readonly byte[] DebugDriverGuidBytes = LegacyDiagnosticFileGuid.ToByteArray();
+    internal static readonly Guid LegacyPeiObserverFileGuid = new("c8f7f2d1-3a6b-4e55-9c2e-8f873a496e21");
+    private static readonly byte[] PeiObserverGuidBytes = LegacyPeiObserverFileGuid.ToByteArray();
+
+    // Grantley/Wellsburg reference source:
+    // GrantleyPkg/Platform/Pei/PlatformInit/PlatformEarlyInit.h defines
+    // WBG_SS01_TOS_ENABLE = 0x02000000 (PCH SoftStrap1 bit25, TPM On SPI).
+    private const int WellsburgTpmTransportStrapIndex = 1;
+    private const uint WellsburgTpmOnSpiMask = 1u << 25;
 
     private static readonly (string Key, byte[] Ascii, byte[] Utf16)[] Markers =
     [
@@ -67,7 +72,7 @@ public static class TpmFirmwareInspector
     {
         ArgumentNullException.ThrowIfNull(drivers);
         UefiDriverInfo[] debugDrivers = drivers.Drivers
-            .Where(driver => driver.FileGuid == DebugDriverFileGuid)
+            .Where(driver => driver.FileGuid == LegacyDiagnosticFileGuid)
             .ToArray();
 
         var excludedRanges = new List<(int Start, int End)>(FindDebugDriverRanges(source));
@@ -99,15 +104,12 @@ public static class TpmFirmwareInspector
                 evidence.Add(new(key, occurrences));
             }
         }
-        bool installed = debugDrivers.Length == 1;
-        TpmFirmwareSupportStatus status = debugDrivers.Length > 1 || drivers.Incomplete
+        TpmFirmwareSupportStatus status = drivers.Incomplete
             ? TpmFirmwareSupportStatus.Inconclusive
-            : installed
-                ? TpmFirmwareSupportStatus.DiagnosticDriverInstalled
-                : evidence.Count != 0
-                    ? TpmFirmwareSupportStatus.SupportPresent
-                    : TpmFirmwareSupportStatus.NoEvidence;
-        return new(status, installed, debugDrivers.Length, evidence, InspectDescriptor(source));
+            : evidence.Count != 0
+                ? TpmFirmwareSupportStatus.SupportPresent
+                : TpmFirmwareSupportStatus.NoEvidence;
+        return new(status, evidence, InspectDescriptor(source));
     }
 
     private static TpmDescriptorReport InspectDescriptor(ReadOnlySpan<byte> source)
@@ -123,7 +125,9 @@ public static class TpmFirmwareInspector
         }
 
         uint flmap1 = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(flashMap1Offset, 4));
-        int pchStrapBase = checked((int)(flmap1 & 0xFFu) << 4);
+        // FLMAP1[7:0] is FMBA (Flash Master Base), while FLMAP1[23:16] is FPSBA
+        // (PCH Strap Base), both expressed in 16-byte units.
+        int pchStrapBase = checked((int)((flmap1 >> 16) & 0xFFu) << 4);
         int declaredCount = checked((int)((flmap1 >> 24) & 0xFFu));
         if (declaredCount <= 0 || pchStrapBase < 0 || pchStrapBase > descriptorBytes - 4)
         {
@@ -137,23 +141,37 @@ public static class TpmFirmwareInspector
             straps[index] = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(pchStrapBase + index * 4, 4));
         }
 
-        // The public C610/X99 datasheet confirms that TPM transport is selected by a PCH soft strap,
-        // but does not publish the specific descriptor bit.  Keep the interpretation fail-safe and
-        // expose the raw strap words rather than inventing a board-specific hardcoded mapping.
-        return new(true, pchStrapBase, declaredCount, straps, TpmTransportHint.Unknown);
+        TpmTransportHint transport = straps.Length > WellsburgTpmTransportStrapIndex
+            ? (straps[WellsburgTpmTransportStrapIndex] & WellsburgTpmOnSpiMask) != 0
+                ? TpmTransportHint.Spi
+                : TpmTransportHint.Lpc
+            : TpmTransportHint.Unknown;
+
+        return new(true, pchStrapBase, declaredCount, straps, transport);
     }
 
     private static IReadOnlyList<(int Start, int End)> FindDebugDriverRanges(ReadOnlySpan<byte> source)
     {
         var ranges = new List<(int Start, int End)>();
+        AddDiagnosticRanges(source, DebugDriverGuidBytes, UefiPiCode.FfsDriver, ranges);
+        AddDiagnosticRanges(source, PeiObserverGuidBytes, 0x06, ranges);
+        return ranges;
+    }
+
+    private static void AddDiagnosticRanges(
+        ReadOnlySpan<byte> source,
+        ReadOnlySpan<byte> guidBytes,
+        byte expectedType,
+        List<(int Start, int End)> ranges)
+    {
         int cursor = 0;
         while (cursor <= source.Length - AmiSecureBootSpecification.FfsFileHeaderBytes)
         {
-            int relative = source[cursor..].IndexOf(DebugDriverGuidBytes);
+            int relative = source[cursor..].IndexOf(guidBytes);
             if (relative < 0) break;
             int start = checked(cursor + relative);
             if (start <= source.Length - AmiSecureBootSpecification.FfsFileHeaderBytes &&
-                source[start + AmiSecureBootSpecification.FfsTypeOffset] == UefiPiCode.FfsDriver)
+                source[start + AmiSecureBootSpecification.FfsTypeOffset] == expectedType)
             {
                 int size = source[start + AmiSecureBootSpecification.FfsSizeOffset] |
                     source[start + AmiSecureBootSpecification.FfsSizeOffset + 1] << 8 |
@@ -163,9 +181,8 @@ public static class TpmFirmwareInspector
                     ranges.Add((start, checked(start + size)));
                 }
             }
-            cursor = checked(start + DebugDriverGuidBytes.Length);
+            cursor = checked(start + guidBytes.Length);
         }
-        return ranges;
     }
 
     private static (string Key, byte[] Ascii, byte[] Utf16) Marker(string value) =>

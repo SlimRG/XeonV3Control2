@@ -30,6 +30,42 @@ public sealed class FirmwarePackageTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    public async Task ZipDirectoryEntriesCountTowardThePackageLimit(int excess)
+    {
+        string path = TemporaryPath(".zip");
+        try
+        {
+            using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                int directories = FirmwarePackageLoader.MaximumEntries - 1 + excess;
+                for (int index = 0; index < directories; index++)
+                {
+                    archive.CreateEntry($"folder{index}/");
+                }
+                WriteEntry(archive, "BIOS.bin", FirmwareTests.Image());
+            }
+
+            if (excess == 0)
+            {
+                FirmwarePackageInspection result = await FirmwarePackageLoader.InspectAsync(path);
+                Assert.HasCount(1, result.Candidates);
+            }
+            else
+            {
+                InvalidDataException error = await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                    () => FirmwarePackageLoader.InspectAsync(path));
+                Assert.AreEqual(OperationError.PackageLimits, error.Message);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public async Task ZipPackageFindsBiosAndRejectsAuxiliaryFirmware()
     {
         string path = TemporaryPath(".zip");

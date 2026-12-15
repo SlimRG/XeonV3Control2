@@ -1,0 +1,156 @@
+/*
+  ESP32 Forced TPM Access probe
+
+  Huananzhi X99-F8D Plus jTPM, user's physical position numbering:
+    jTPM 6 or 7 (GND) -> ESP32 GND
+    jTPM 14 (LFRAME#) -> ESP32 GPIO27
+    jTPM 10 (LAD0)    -> ESP32 GPIO26
+
+  ESP32 power: USB only. Never connect motherboard 3.3V/5V/VIN to ESP32.
+
+  Counts falling edges of LFRAME# and LAD0 in 100 ms windows while the
+  Windows companion produces a known IDLE / forced TPM-read pattern.
+  This is an activity probe, not a full 33 MHz LPC decoder.
+*/
+
+#include <Arduino.h>
+#include "driver/pulse_cnt.h"
+#include "driver/gpio.h"
+
+static constexpr int PIN_LFRAME = 27;
+static constexpr int PIN_LAD0 = 26;
+static constexpr uint32_t SERIAL_BAUD = 115200;
+static constexpr uint32_t SAMPLE_MS = 100;
+
+pcnt_unit_handle_t frameUnit = nullptr;
+pcnt_channel_handle_t frameChannel = nullptr;
+pcnt_unit_handle_t lad0Unit = nullptr;
+pcnt_channel_handle_t lad0Channel = nullptr;
+
+uint64_t frameTotal = 0;
+uint64_t lad0Total = 0;
+uint32_t captureStartMs = 0;
+uint32_t lastSampleMs = 0;
+
+static void fail(const char* what, esp_err_t err) {
+  Serial.print("#ERROR,");
+  Serial.print(what);
+  Serial.print(",");
+  Serial.println((int)err);
+  while (true) delay(1000);
+}
+
+static void checkOk(const char* what, esp_err_t err) {
+  if (err != ESP_OK) fail(what, err);
+}
+
+static void initCounter(int pin,
+                        pcnt_unit_handle_t* unit,
+                        pcnt_channel_handle_t* channel) {
+  pcnt_unit_config_t unitConfig = {};
+  unitConfig.high_limit = 32767;
+  unitConfig.low_limit = -32768;
+  unitConfig.flags.accum_count = 1;
+
+  checkOk("pcnt_new_unit", pcnt_new_unit(&unitConfig, unit));
+  checkOk("pcnt_watch_high", pcnt_unit_add_watch_point(*unit, 32767));
+  checkOk("pcnt_watch_low", pcnt_unit_add_watch_point(*unit, -32768));
+
+  pcnt_chan_config_t channelConfig = {};
+  channelConfig.edge_gpio_num = pin;
+  channelConfig.level_gpio_num = -1;
+  checkOk("pcnt_new_channel", pcnt_new_channel(*unit, &channelConfig, channel));
+
+  checkOk("pcnt_edge_action",
+          pcnt_channel_set_edge_action(*channel,
+                                       PCNT_CHANNEL_EDGE_ACTION_HOLD,
+                                       PCNT_CHANNEL_EDGE_ACTION_INCREASE));
+  checkOk("pcnt_level_action",
+          pcnt_channel_set_level_action(*channel,
+                                        PCNT_CHANNEL_LEVEL_ACTION_KEEP,
+                                        PCNT_CHANNEL_LEVEL_ACTION_KEEP));
+
+  gpio_pullup_dis((gpio_num_t)pin);
+  gpio_pulldown_dis((gpio_num_t)pin);
+
+  checkOk("pcnt_enable", pcnt_unit_enable(*unit));
+  checkOk("pcnt_clear", pcnt_unit_clear_count(*unit));
+  checkOk("pcnt_start", pcnt_unit_start(*unit));
+}
+
+static uint32_t readAndClear(pcnt_unit_handle_t unit) {
+  int value = 0;
+  checkOk("pcnt_get", pcnt_unit_get_count(unit, &value));
+  checkOk("pcnt_clear", pcnt_unit_clear_count(unit));
+  if (value < 0) value = -value;
+  return (uint32_t)value;
+}
+
+static void printInfo() {
+  Serial.print("#TPMFORCE,1,baud=");
+  Serial.print(SERIAL_BAUD);
+  Serial.print(",sample_ms=");
+  Serial.print(SAMPLE_MS);
+  Serial.print(",frame_gpio=");
+  Serial.print(PIN_LFRAME);
+  Serial.print(",lad0_gpio=");
+  Serial.println(PIN_LAD0);
+  Serial.println("#FIELDS,S,ms,frame_falls,lad0_falls,frame_level,lad0_level,frame_total,lad0_total");
+}
+
+static void resetCapture() {
+  checkOk("frame_clear", pcnt_unit_clear_count(frameUnit));
+  checkOk("lad0_clear", pcnt_unit_clear_count(lad0Unit));
+  frameTotal = 0;
+  lad0Total = 0;
+  captureStartMs = millis();
+  lastSampleMs = captureStartMs;
+  Serial.print("#RESET,frame_level=");
+  Serial.print(gpio_get_level((gpio_num_t)PIN_LFRAME));
+  Serial.print(",lad0_level=");
+  Serial.println(gpio_get_level((gpio_num_t)PIN_LAD0));
+}
+
+void setup() {
+  Serial.begin(SERIAL_BAUD);
+  delay(300);
+  initCounter(PIN_LFRAME, &frameUnit, &frameChannel);
+  initCounter(PIN_LAD0, &lad0Unit, &lad0Channel);
+  printInfo();
+  resetCapture();
+}
+
+void loop() {
+  while (Serial.available() > 0) {
+    const char ch = (char)Serial.read();
+    if (ch == 'R' || ch == 'r') resetCapture();
+    else if (ch == 'I' || ch == 'i' || ch == '?') printInfo();
+  }
+
+  const uint32_t nowMs = millis();
+  if ((uint32_t)(nowMs - lastSampleMs) < SAMPLE_MS) {
+    delay(1);
+    return;
+  }
+  lastSampleMs = nowMs;
+
+  const uint32_t frameDelta = readAndClear(frameUnit);
+  const uint32_t lad0Delta = readAndClear(lad0Unit);
+  frameTotal += frameDelta;
+  lad0Total += lad0Delta;
+
+  Serial.print("S,");
+  Serial.print(nowMs - captureStartMs);
+  Serial.print(",");
+  Serial.print(frameDelta);
+  Serial.print(",");
+  Serial.print(lad0Delta);
+  Serial.print(",");
+  Serial.print(gpio_get_level((gpio_num_t)PIN_LFRAME));
+  Serial.print(",");
+  Serial.print(gpio_get_level((gpio_num_t)PIN_LAD0));
+  Serial.print(",");
+  Serial.print((unsigned long long)frameTotal);
+  Serial.print(",");
+  Serial.println((unsigned long long)lad0Total);
+}

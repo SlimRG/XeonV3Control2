@@ -45,6 +45,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "SetNavigationItemText(DriversNavigationItem, text[\"NavDrivers\"])");
         StringAssert.Contains(source, "SetNavigationItemText(TurboBoostNavigationItem, text[\"NavTurboBoostUnlock\"])");
         StringAssert.Contains(source, "SetNavigationItemText(PersonalizationNavigationItem, text[\"NavPersonalization\"])");
+        StringAssert.Contains(source, "SetNavigationItemText(IntelMeNavigationItem, text[\"NavIntelMe\"])");
         StringAssert.Contains(source, "SetNavigationItemText(TpmNavigationItem, text[\"NavTpm\"])");
         StringAssert.Contains(source, "SetNavigationItemText(SaveNavigationItem, text[\"NavSave\"])");
         StringAssert.Contains(source, "ToolTipService.SetToolTip(item, value)");
@@ -141,13 +142,14 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void PersonalizationPageExposesTwoBootLogosAndBeeperMutation()
+    public void PersonalizationPageExposesStartupBeeperWithoutBootLogoMutation()
     {
         string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string main = File.ReadAllText(mainPath);
         StringAssert.Contains(main, "WorkspacePage.Personalization");
         StringAssert.Contains(main, "PersonalizationNavigationItem.Visibility = imageNavigationVisibility;");
         StringAssert.Contains(main, "ShowPersonalizationDetails(image.Personalization);");
+        Assert.IsFalse(main.Contains("UpdatingBootLogo", StringComparison.Ordinal));
 
         string xamlPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
         string xaml = File.ReadAllText(xamlPath);
@@ -157,70 +159,194 @@ public sealed class UiSourceContractTests
 
         string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "PersonalizationView.cs");
         string view = File.ReadAllText(viewPath);
-        StringAssert.Contains(view, "BootLogoKind.LargeBoot");
-        StringAssert.Contains(view, "BootLogoKind.SmallAmi");
-        StringAssert.Contains(view, "PersonalizationImageUpdater.ReplaceBootLogoAsync");
-        StringAssert.Contains(view, "BootLogoImageDecoder.DecodeFittedBgraAsync");
-        StringAssert.Contains(view, "BootLogoBitmapConverter.CreateBlackTemplate");
-        StringAssert.Contains(view, "PersonalizationPreviewCurrent");
-        StringAssert.Contains(view, "SetBootLogoPreview(state, state.CurrentBmp)");
         StringAssert.Contains(view, "PersonalizationImageUpdater.SetStartupBeeperDisabledAsync");
-        StringAssert.Contains(view, "TemporaryBiosArtifact.LargeBootLogo");
-        StringAssert.Contains(view, "TemporaryBiosArtifact.SmallAmiLogo");
         StringAssert.Contains(view, "UiOperationKind.UpdatingBeeper");
+        Assert.IsFalse(view.Contains("BootLogo", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("ReplaceBootLogo", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FileTypeImages", StringComparison.Ordinal));
     }
 
     [TestMethod]
-    public void TpmUiRemainsHiddenUntilHardwareValidationResumes()
+    public void IntelMePageIsConditionalAndOwnsEngineRegionActions()
+    {
+        string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
+        string tpm = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
+
+        StringAssert.Contains(xaml, "x:Name=\"IntelMeNavigationItem\"");
+        StringAssert.Contains(xaml, "x:Name=\"IntelMePage\"");
+        StringAssert.Contains(main, "IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()");
+        StringAssert.Contains(main, "IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion()");
+        StringAssert.Contains(main, "WorkspacePage.IntelMe");
+        StringAssert.Contains(main, "activeDumpRegions = source == ImageSourceKind.UpdatedImage");
+        StringAssert.Contains(main, "? previousDumpRegions");
+        StringAssert.Contains(view, "engine is null || !image.IntelEngineFirmware.RegionPresent");
+        StringAssert.Contains(view, "activeDumpRegions.Count > 0");
+        StringAssert.Contains(view, "status is not null && status.Readable");
+        StringAssert.Contains(view, "activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage");
+        Assert.IsFalse(view.Contains("activeSource == ImageSourceKind.PartialSpi", StringComparison.Ordinal),
+            "ME usability must follow preserved dump-region provenance, not the transient source enum.");
+        StringAssert.Contains(view, "X99SpiFlasher(driver).FlashEngine");
+        Assert.IsFalse(view.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
+        StringAssert.Contains(view, "TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImage");
+        Assert.IsFalse(tpm.Contains("flasher.FlashEngine", StringComparison.Ordinal));
+        Assert.IsFalse(tpm.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
+        Assert.IsFalse(tpm.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void TpmPageShowsFirmwareInformationFromTheImage()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
 
-        StringAssert.Contains(source, "private static readonly bool TpmUiEnabled = false;");
+        StringAssert.Contains(source, "private static readonly bool TpmUiEnabled = true;");
         StringAssert.Contains(source, "TpmNavigationItem.Visibility = TpmUiEnabled ? imageNavigationVisibility : Visibility.Collapsed;");
         StringAssert.Contains(source, "TpmNavigationItem.IsEnabled = TpmUiEnabled && idle && imageAvailable;");
         StringAssert.Contains(source, "if (page == WorkspacePage.Tpm && !TpmUiEnabled)");
         StringAssert.Contains(source, "if (TpmUiEnabled)");
         StringAssert.Contains(source, "ShowTpmOverview(image.TpmFirmware);");
         StringAssert.Contains(source, "ShowTpmDetails(image.TpmFirmware);");
+
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
+        Assert.IsFalse(view.Contains("WindowsTpmReader", StringComparison.Ordinal));
+        StringAssert.Contains(view, "report.Descriptor.Transport");
+        StringAssert.Contains(view, "TpmAh52Instructions");
     }
 
     [TestMethod]
-    public void TurboBoostCpuPatchRemovalIsExplicitlyGatedAndTpmPageExposesDiagnostics()
+    public void TpmDiagnosticsKeepDedicatedTisMappingSeparateFromLgmrAndExternalProbe()
+    {
+        string firmwarePath = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TpmDebugDxe", "TpmDebugDxe.c");
+        string firmware = File.ReadAllText(firmwarePath);
+        StringAssert.Contains(firmware, "dedicated \"TPM on LPC\" range");
+        StringAssert.Contains(firmware, "ApplyLgmrFallbackDxe");
+        StringAssert.Contains(firmware, "TPM_LGMR_VALUE");
+        StringAssert.Contains(firmware, "ROUTE_FIX_CONFLICT");
+        StringAssert.Contains(firmware, "ROUTE_FIX_ROLLBACK_OK");
+        StringAssert.Contains(firmware, "ROUTE_FIX_REVERTED_NO_RESPONSE");
+        StringAssert.Contains(firmware, "ROUTE_FIX_NOT_NEEDED");
+        StringAssert.Contains(firmware, "FindPeiOwnedLgmrBaselineDxe");
+        StringAssert.Contains(firmware, "RestoreLgmrDxe");
+        Assert.IsFalse(firmware.Contains("FLAG_LPC_LGMR_TIS_WINDOW", StringComparison.Ordinal));
+        Assert.IsFalse(firmware.Contains("WriteLtControl", StringComparison.Ordinal));
+        Assert.IsFalse(firmware.Contains("WriteIoSad", StringComparison.Ordinal));
+
+        string diagPath = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TPM_DIAG", "tpm_diag.py.txt");
+        string diag = File.ReadAllText(diagPath);
+        StringAssert.Contains(diag, "IOCTL_READ_PHYSICAL = 0x80006498");
+        StringAssert.Contains(diag, "IOCTL_READ_PCI_CONFIG = 0x800064A0");
+        StringAssert.Contains(diag, "--snapshot-only");
+        Assert.IsFalse(diag.Contains("0x8000649C", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(diag.Contains("0x800064A4", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(diag.Contains("--address", StringComparison.Ordinal));
+
+        _ = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TPM_DIAG", "laptop", "laptop_esp32_capture.py.txt");
+        _ = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TPM_DIAG", "laptop", "esp32_tpm_probe", "esp32_tpm_probe.ino.txt");
+    }
+
+    [TestMethod]
+    public void LegacyGetsecProbeCoversAllEnabledProcessors()
+    {
+        string firmwarePath = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TxtGetsecProbe", "TxtGetsecProbe.c");
+        string firmware = File.ReadAllText(firmwarePath);
+        StringAssert.Contains(firmware, "GETSEC[CAPABILITIES]");
+        StringAssert.Contains(firmware, ".byte 0x0f, 0x37");
+        StringAssert.Contains(firmware, "WriteCr4(report.OriginalCr4)");
+        Assert.IsFalse(firmware.Contains("SENTER", StringComparison.OrdinalIgnoreCase) &&
+                       firmware.Contains(".byte 0x0f, 0x01", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(firmware.Contains("wrmsr", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(firmware.Contains("outb", StringComparison.OrdinalIgnoreCase));
+
+        string dxePath = RepositoryTestFiles.Find("tests", "LegacyFixtures", "TxtGetsecProbe", "TxtGetsecDxe.c");
+        string dxe = File.ReadAllText(dxePath);
+        StringAssert.Contains(dxe, "TxtGetsecReadyToBoot");
+        StringAssert.Contains(dxe, "gReadyToBootEventGuid");
+        StringAssert.Contains(dxe, ".byte 0x0f, 0x37");
+        StringAssert.Contains(dxe, "StartupThisAP");
+        StringAssert.Contains(dxe, "IA32_FEATURE_CONTROL");
+        StringAssert.Contains(dxe, "rdmsr");
+        StringAssert.Contains(dxe, "TXT_ERRORCODE");
+        StringAssert.Contains(dxe, "MmioRead32(TXT_SPAD_EXIST)");
+        StringAssert.Contains(dxe, "WriteCr4(sample->OriginalCr4)");
+        Assert.IsFalse(dxe.Contains("wrmsr", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(dxe.Contains("outb", StringComparison.OrdinalIgnoreCase));
+
+        string packagePath = RepositoryTestFiles.Find("tests", "XeonV3Control.Tests", "LegacyTpm", "TpmTxtGetsecProbePackage.cs");
+        string package = File.ReadAllText(packagePath);
+        StringAssert.Contains(package, "XeonV3TxtGetsecProbe.ffs");
+        StringAssert.Contains(package, "ReadyToBoot");
+
+        string updaterPath = RepositoryTestFiles.Find("tests", "XeonV3Control.Tests", "LegacyTpm", "LegacyTpmPackageBuilder.cs");
+        string updater = File.ReadAllText(updaterPath);
+        StringAssert.Contains(updater, "LegacyTxtGetsecPackage.InstallOnVolume");
+        StringAssert.Contains(updater, "LegacyTxtGetsecPackage.RemoveIfInstalled");
+
+        string readerPath = RepositoryTestFiles.Find("tests", "XeonV3Control.Tests", "LegacyTpm", "UefiTxtGetsecProbeReader.cs");
+        string reader = File.ReadAllText(readerPath);
+        StringAssert.Contains(reader, "TxtCapableChipsetPresent");
+        StringAssert.Contains(reader, "GetsecCapabilitiesExecuted");
+        StringAssert.Contains(reader, "AllEnabledProcessorsReportTxtCapableChipset");
+        StringAssert.Contains(reader, "Ia32FeatureControlAnd");
+        StringAssert.Contains(reader, "PreTxtErrorCode");
+
+    }
+
+    [TestMethod]
+    public void TurboBoostCpuPatchRemovalIsExplicitlyGated()
     {
         string xamlPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
         string xaml = File.ReadAllText(xamlPath);
-        StringAssert.Contains(xaml, "x:Name=\"TpmPage\"");
-        StringAssert.Contains(xaml, "x:Name=\"TpmNoticeBar\"");
-        StringAssert.Contains(xaml, "x:Name=\"TpmResults\"");
         StringAssert.Contains(xaml, "x:Name=\"SaveNavigationItem\"");
         StringAssert.Contains(xaml, "x:Name=\"SavePage\"");
 
-        string tpmViewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs");
-        string tpmView = File.ReadAllText(tpmViewPath);
-        StringAssert.Contains(tpmView, "TpmDebugDriverImageUpdater.Plan");
-        StringAssert.Contains(tpmView, "TpmDebugDriverImageUpdater.ApplyFileAsync");
-        StringAssert.Contains(tpmView, "UefiTpmDebugReportReader.TryRead()");
-        StringAssert.Contains(tpmView, "TemporaryBiosArtifact.TpmDebugInstall");
-        StringAssert.Contains(tpmView, "TemporaryBiosArtifact.TpmDebugRemoval");
-
         string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
         string view = File.ReadAllText(viewPath);
-        StringAssert.Contains(view, "AddRow(card, text[\"TurboBoostCpuPatchRemovalStatus\"], TurboBoostCpuPatchRemovalStatusText(report));");
-        StringAssert.Contains(view, "AddRow(summary, text[\"TurboBoostCpuPatchRemovalStatus\"], TurboBoostCpuPatchRemovalStatusText(report));");
+        StringAssert.Contains(view, "AddTurboBoostSummary(card, image);");
+        StringAssert.Contains(view, "AddTurboBoostSummary(summary, image);");
+        StringAssert.Contains(view, "text[OperationError.CpuPatchRemovalUnsupported] : TurboBoostCpuPatchRemovalStatusText(report)");
+        StringAssert.Contains(view, "TurboCheckDriverImageUpdater.Plan");
+        StringAssert.Contains(view, "TurboCheckDriverImageUpdater.ApplyFileAsync");
+        StringAssert.Contains(view, "TurboBoostSetupImageUpdater.Plan");
+        StringAssert.Contains(view, "TurboBoostSetupImageUpdater.ApplyFileAsync");
+        Assert.IsFalse(view.Contains("UefiTurboCheckReportReader", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashActiveImage", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TurboBoostBaselineStore", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TurboBoostEvaluate", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TurboBoostBenchmark.RunAsync", StringComparison.Ordinal));
+        StringAssert.Contains(view, "ShowTurboBoostComparison();");
+        string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostComparisonView.cs"));
+        StringAssert.Contains(comparison, "TurboBoostBenchmark.RunAsync(progress, token)");
+        StringAssert.Contains(comparison, "TurboBoostComparison.GainPercent(before, after)");
+        Assert.IsFalse(comparison.Contains("InstallFileAsync", StringComparison.Ordinal));
+        StringAssert.Contains(view, "RenderTurboBoostUnlockActions");
+        StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.CanUpdate(image)");
+        StringAssert.Contains(view, "!TurboBoostSetupImageUpdater.IsPrepared(image)");
+        int removeGate = view.IndexOf("if (TurboCheckDriverImageUpdater.CanRemove(image))", StringComparison.Ordinal);
+        int removeCreation = view.IndexOf("var removeButton = new Button", StringComparison.Ordinal);
+        int removeInsertion = view.IndexOf("actions.Children.Add(removeButton);", StringComparison.Ordinal);
+        int actionsInsertion = view.IndexOf("card.Children.Add(actions);", StringComparison.Ordinal);
+        Assert.IsTrue(removeGate >= 0 && removeCreation > removeGate &&
+            removeInsertion > removeCreation && actionsInsertion > removeInsertion);
+        Assert.IsFalse(view.Contains("IsEnabled = !image.UefiDrivers.Incomplete && copies == 1", StringComparison.Ordinal));
+        StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.InstallFileAsync");
+        StringAssert.Contains(view, "image.FilePath, destination, image.Sha256, token");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.TurboBoostUnlock");
+        StringAssert.Contains(view, "TurboCheckDriverRequest.EnsureCurrent");
+        StringAssert.Contains(view, "TurboCheckDriverRequest.Remove");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.TurboCheckInstall");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.TurboCheckUpdate");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.TurboCheckRemoval");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.CpuPatchRemoval");
         int overviewStatus = view.IndexOf("AddRow(card, text[\"TurboBoostStatus\"]", StringComparison.Ordinal);
         int overviewRemoval = view.IndexOf("AddRow(card, text[\"TurboBoostCpuPatchRemovalStatus\"]", StringComparison.Ordinal);
         int overviewFindings = view.IndexOf("AddRow(card, text[\"TurboBoostFindings\"]", StringComparison.Ordinal);
         Assert.IsTrue(overviewStatus >= 0 && overviewRemoval > overviewStatus && overviewFindings > overviewRemoval);
-        int detailStatus = view.IndexOf("AddRow(summary, text[\"TurboBoostStatus\"]", StringComparison.Ordinal);
-        int detailRemoval = view.IndexOf("AddRow(summary, text[\"TurboBoostCpuPatchRemovalStatus\"]", StringComparison.Ordinal);
-        int detailFindings = view.IndexOf("AddRow(summary, text[\"TurboBoostFindings\"]", StringComparison.Ordinal);
-        Assert.IsTrue(detailStatus >= 0 && detailRemoval > detailStatus && detailFindings > detailRemoval);
         Assert.IsFalse(view.Contains("TurboBoostScope", StringComparison.Ordinal));
-        StringAssert.Contains(view, "card.Children.Add(CreateCpuPatchRemovalButton(report));");
-        StringAssert.Contains(view, "IsEnabled = plan is not null");
-        StringAssert.Contains(view, "button.Click += RemoveCpuPatch;");
-        StringAssert.Contains(view, "CpuPatchImageUpdater.RemoveFileAsync(");
+        Assert.IsFalse(view.Contains("CreateCpuPatchRemovalButton", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("button.Click += RemoveCpuPatch;", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("CpuPatchImageUpdater.RemoveFileAsync(", StringComparison.Ordinal));
         StringAssert.Contains(view, "TurboBoostNoticeBar");
         Assert.IsFalse(view.Contains("TurboBoostRemoveConfirmTitle", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("ShowDialogAsync", StringComparison.Ordinal));
@@ -260,8 +386,9 @@ public sealed class UiSourceContractTests
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
 
-        StringAssert.Contains(source, "UiOperationKind.RemovingCpuPatch or");
         StringAssert.Contains(source, "UiOperationKind.RemovingForeignUnlock");
+        StringAssert.Contains(source, "UiOperationKind.PreparingTurboBoost");
+        StringAssert.Contains(source, "UiOperationKind.UpdatingTurboCheckDriver");
         StringAssert.Contains(source, "SetNotice(TurboBoostNoticeBar, title, message, severity);");
         StringAssert.Contains(source, "TurboBoostNoticeBar.IsOpen = false;");
         StringAssert.Contains(source, "await Task.Yield();");
@@ -281,7 +408,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "Title = notice.Title");
         StringAssert.Contains(source, "Message = notice.Message");
         StringAssert.Contains(source, "BiosImage updatedImage = await Task.Run(async () =>");
-        StringAssert.Contains(source, "SecureBootImageUpdater.UpdateFileAsync(sourceImage.FilePath, target, token)");
+        StringAssert.Contains(source, "SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)");
         StringAssert.Contains(source, "if (managedLayoutAvailable && maintenanceRequired && !mutationBlocked)");
         StringAssert.Contains(source, "Content = IconText(UiGlyphs.UpdateCertificate, text[\"CertUpdate\"])");
         StringAssert.Contains(source, "repairButton.Click += RepairSecureBoot;");
@@ -386,6 +513,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "pageBeforeSettings = currentPage;");
         StringAssert.Contains(source, "private void CloseSettings() => NavigateTo(pageBeforeSettings);");
     }
+
 
     [TestMethod]
     public void ResponsiveLayoutIsCalculatedFromTheContentViewport()
@@ -534,11 +662,11 @@ public sealed class UiSourceContractTests
     public void LongOperationsDisableWorkspaceNavigationAndContentUntilCompletion()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
-        string source = File.ReadAllText(path);
+        string source = File.ReadAllText(path).ReplaceLineEndings("\n");
 
         StringAssert.Contains(source, "private void UpdateInteractionState()");
         StringAssert.Contains(source, "bool idle = operation is null;");
-        StringAssert.Contains(source, "ContentPanel.IsEnabled = idle;");
+        StringAssert.Contains(source, "ContentScroller.IsEnabled = idle;");
         StringAssert.Contains(source, "SourceNavigationItem.IsEnabled = idle;");
         StringAssert.Contains(source, "AnalysisNavigationItem.IsEnabled = idle && imageAvailable;");
         StringAssert.Contains(source, "settingsItem.IsEnabled = idle;");
@@ -551,7 +679,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void DragAndDropIsScopedToTheSourcePage()
+    public void DragAndDropUsesTheContentAreaOnAnyPage()
     {
         string xamlPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
         string xaml = File.ReadAllText(xamlPath);
@@ -568,12 +696,12 @@ public sealed class UiSourceContractTests
 
         string codePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string code = File.ReadAllText(codePath);
-        StringAssert.Contains(code, "bool enabled = currentPage == WorkspacePage.Source && operation is null;");
-        StringAssert.Contains(code, "SourcePage.AllowDrop = enabled;");
+        StringAssert.Contains(code, "bool enabled = operation is null;");
+        StringAssert.Contains(code, "SourcePage.AllowDrop = enabled && currentPage == WorkspacePage.Source;");
         StringAssert.Contains(code, "IsSourcePageDropPoint");
-        StringAssert.Contains(code, "SourcePage.TransformToVisual(Root)");
-        StringAssert.Contains(code, "Root.XamlRoot?.RasterizationScale");
         StringAssert.Contains(code, "ContentScroller.TransformToVisual(Root)");
+        StringAssert.Contains(code, "Root.XamlRoot?.RasterizationScale");
+        StringAssert.Contains(code, "DropReplaceTitle");
         Assert.IsFalse(code.Contains("Root.AllowDrop", StringComparison.Ordinal));
 
         string elevatedPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "ElevatedFileDropTarget.cs");
@@ -671,6 +799,17 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(main, "AddFirmwareVolumePager(volumes, image.Volumes);");
         StringAssert.Contains(main, "FirmwareVolumeDisplayProgress");
         StringAssert.Contains(main, "ShowMoreFirmwareVolumes");
+    }
+
+    [TestMethod]
+    public void FlashPreflightReanalyzesExactBytes()
+    {
+        string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
+        string save = File.ReadAllText(savePath);
+        StringAssert.Contains(save, "targetImage = await Task.Run(() => BiosImageLoader.Analyze(target, image.FilePath));");
+        StringAssert.Contains(save, "BiosImageLoader.EnsureValidBiosImage(targetImage)");
+        StringAssert.Contains(save, "FlashBios(target, targetImage");
+        Assert.IsFalse(save.Contains("TpmRouteFixPackage", StringComparison.Ordinal));
     }
 
 }

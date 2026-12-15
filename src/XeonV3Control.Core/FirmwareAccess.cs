@@ -48,7 +48,7 @@ public static class VerifiedDump
             throw new NotSupportedException(OperationError.ReadUnavailable);
         }
 
-        FirmwareReadSnapshot snapshot = await Task.Run(() =>
+        (FirmwareReadSnapshot Snapshot, BiosImage Image) prepared = await Task.Run(() =>
         {
             FirmwareReadSnapshot first = CopySnapshot(reader.ReadFirmware(
                 new InlineProgress(p => progress?.Report(p * ReadPassProgressWeight)),
@@ -71,11 +71,13 @@ public static class VerifiedDump
             }
             catch (InvalidDataException error)
             {
-                throw new InvalidDataException(OperationError.DumpInvalid, error);
+                throw CreateInvalidDumpException(first, report, error);
             }
 
-            return first;
+            return (first, report);
         }, cancellationToken);
+
+        FirmwareReadSnapshot snapshot = prepared.Snapshot;
 
         string fullPath = Path.GetFullPath(destination);
         string temp = fullPath + "." + Guid.NewGuid().ToString("N") + ".partial";
@@ -95,16 +97,28 @@ public static class VerifiedDump
                 output.Flush(true);
             }
 
-            BiosImage result = await BiosImageLoader.LoadValidatedAsync(temp, cancellationToken);
-            if (!Sha256Identity.Matches(snapshot.Data, result.Sha256))
+            await using (var persisted = new FileStream(
+                temp,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                UefiFirmwareSpecification.FileIoBufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                throw new IOException(OperationError.DumpMismatch);
+                byte[] persistedHash = await SHA256.HashDataAsync(persisted, cancellationToken);
+                if (persisted.Length != snapshot.Data.LongLength ||
+                    !CryptographicOperations.FixedTimeEquals(
+                        persistedHash,
+                        Convert.FromHexString(prepared.Image.Sha256)))
+                {
+                    throw new IOException(OperationError.DumpMismatch);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(temp, fullPath, overwrite: false);
             return new VerifiedFirmwareDump(
-                result with { FilePath = fullPath },
+                prepared.Image with { FilePath = fullPath },
                 snapshot.Scope,
                 snapshot.Regions.ToArray());
         }
@@ -121,6 +135,30 @@ public static class VerifiedDump
                 FileSystemCleanup.AttachCleanupFailure(operationError, cleanupError);
             }
         }
+    }
+
+    private static InvalidDataException CreateInvalidDumpException(
+        FirmwareReadSnapshot snapshot,
+        BiosImage report,
+        InvalidDataException validationError)
+    {
+        string message = validationError.Message == FirmwareValidationError.NotBiosImage
+            ? OperationError.DumpNotBiosImage
+            : OperationError.DumpInvalid;
+        var error = new InvalidDataException(message, validationError);
+        error.Data["Dump.Scope"] = snapshot.Scope;
+        error.Data["Dump.Size"] = snapshot.Data.Length;
+        error.Data["Dump.SHA256"] = report.Sha256;
+        error.Data["Dump.Kind"] = report.Kind;
+        error.Data["Dump.Volumes"] = report.Volumes.Count;
+        error.Data["Dump.Issues"] = report.Issues.Count == 0
+            ? "<none>"
+            : string.Join(",", report.Issues);
+        error.Data["Dump.Head64"] = Convert.ToHexString(
+            snapshot.Data.AsSpan(0, Math.Min(64, snapshot.Data.Length)));
+        error.Data["Dump.Regions"] = string.Join(",", snapshot.Regions.Select(region =>
+            $"{region.Kind}:0x{region.Start:X8}+0x{region.Length:X}:{(region.Readable ? "read" : "blocked")}"));
+        return error;
     }
 
     private static FirmwareReadSnapshot CopySnapshot(FirmwareReadSnapshot snapshot) =>

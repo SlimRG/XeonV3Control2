@@ -11,6 +11,7 @@ internal static class UefiFfsMutationReason
     internal const string FileNotFound = nameof(FileNotFound);
     internal const string FileChanged = nameof(FileChanged);
     internal const string FixedFile = nameof(FixedFile);
+    internal const string PendingFileUpdate = nameof(PendingFileUpdate);
 }
 
 /// <summary>
@@ -31,7 +32,8 @@ internal readonly record struct UefiFfsRemovalPreflight(
     UefiDriverMutationFeasibility Feasibility,
     string Reason,
     UefiFfsFileLocation File,
-    UefiFfsVolumeLayout Layout)
+    UefiFfsVolumeLayout Layout,
+    bool IsLastFile = false)
 {
     internal bool IsReady =>
         Feasibility == UefiDriverMutationFeasibility.InPlace &&
@@ -78,6 +80,12 @@ internal static class UefiFfsMutationPlanner
         foreach (UefiFfsFileLocation candidate in files)
         {
             token.ThrowIfCancellationRequested();
+            if (candidate.Guid == target.FileGuid && candidate.State == FfsFileState.MarkedForUpdate)
+            {
+                // A normal driver inventory omits this copy. Removing the data-valid copy
+                // would leave the outcome dependent on firmware recovery of a pending update.
+                return Failure(UefiFfsMutationReason.PendingFileUpdate);
+            }
             if (candidate.State != FfsFileState.DataValid ||
                 candidate.Guid != target.FileGuid ||
                 candidate.Offset != target.FileOffset ||
@@ -127,7 +135,8 @@ internal static class UefiFfsMutationPlanner
             UefiDriverMutationFeasibility.InPlace,
             UefiFfsMutationReason.None,
             file,
-            layout);
+            layout,
+            files[^1] == file);
     }
 
     private static UefiFfsRemovalPreflight Failure(string reason) =>

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XeonV3Control.Core;
 
@@ -8,6 +9,16 @@ namespace XeonV3Control.Tests;
 [TestClass]
 public sealed class UefiDriverTests
 {
+    [TestMethod]
+    public void SetupOptionMentionsAreDetectedOnlyInUtf16Data()
+    {
+        byte[] mixed = Encoding.Unicode.GetBytes("menu Above 4G Decoding and CSM support");
+        CollectionAssert.AreEquivalent(new[] { "Above 4G", "CSM" },
+            UefiDriverInspector.DetectSetupOptions(mixed).ToArray());
+        Assert.IsEmpty(UefiDriverInspector.DetectSetupOptions(Encoding.Unicode.GetBytes("nothing here")));
+        Assert.IsEmpty(UefiDriverInspector.DetectSetupOptions(Encoding.ASCII.GetBytes("Above 4G CSM")));
+    }
+
     [TestMethod]
     public async Task ReferenceX99ImageEnumeratesActiveDxeAndMmDrivers()
     {

@@ -6,7 +6,7 @@ namespace XeonV3Control.Core;
 
 /// <summary>
 /// Narrow AMI FFS editor for the common LZMA GUID-defined section layout used by the
-/// boot-logo and BDS modules in the supported X99 firmware family. It is deliberately
+/// BDS module in the supported X99 firmware family. It is deliberately
 /// fail-closed: the target FFS and the LZMA section must be unique and structurally valid.
 /// </summary>
 internal static class AmiLzmaFfsEditor
@@ -31,9 +31,18 @@ internal static class AmiLzmaFfsEditor
         BiosImage image,
         Guid fileGuid,
         CancellationToken token,
-        out LocatedFile located)
+        out LocatedFile located) => TryLocateUniqueFile(source, image, fileGuid, token, out located, out _);
+
+    internal static bool TryLocateUniqueFile(
+        ReadOnlySpan<byte> source,
+        BiosImage image,
+        Guid fileGuid,
+        CancellationToken token,
+        out LocatedFile located,
+        out bool ambiguous)
     {
         located = default;
+        ambiguous = false;
         int matches = 0;
         foreach (FirmwareVolume volume in image.Volumes)
         {
@@ -55,6 +64,7 @@ internal static class AmiLzmaFfsEditor
                 if (matches > 1)
                 {
                     located = default;
+                    ambiguous = true;
                     return false;
                 }
 
@@ -137,6 +147,15 @@ internal static class AmiLzmaFfsEditor
         return guidedMatches == 1 && expanded.Length != 0;
     }
 
+    // Callers of this method own placement of the replacement FFS, which may grow.
+    internal static byte[] RepackFinalGuidedSection(ReadOnlySpan<byte> ffs, byte[] expanded, CancellationToken token)
+    {
+        if (!TryDecodeExpandedSectionStream(ffs, token, out _, out int offset, out int size, out int dataOffset) ||
+            offset + size != ffs.Length)
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+        return BuildRewrittenFfs(ffs, offset, size, dataOffset, EncodeLzma(expanded, 64, token));
+    }
+
     internal static byte[] RewriteExpandedSectionStream(
         ReadOnlySpan<byte> ffs,
         Func<byte[], byte[]> transform,
@@ -152,7 +171,8 @@ internal static class AmiLzmaFfsEditor
     internal static byte[] RewriteExpandedSectionStreamCandidates(
         ReadOnlySpan<byte> ffs,
         Func<byte[], IReadOnlyList<byte[]>> transformCandidates,
-        CancellationToken token)
+        CancellationToken token,
+        bool exhaustive = true)
     {
         ArgumentNullException.ThrowIfNull(transformCandidates);
         if (!TryDecodeExpandedSectionStream(
@@ -223,9 +243,7 @@ internal static class AmiLzmaFfsEditor
                     guidedSectionOffset,
                     guidedSectionSize,
                     guidedDataOffset,
-                    rewrittenExpanded,
-                    numFastBytes,
-                    token);
+                    EncodeLzma(rewrittenExpanded, numFastBytes, token));
                 if (TryFinalizeCandidateForOriginalSlot(
                         candidate,
                         originalAlignedSize,
@@ -241,7 +259,7 @@ internal static class AmiLzmaFfsEditor
         // BDS and similarly small code modules are cheap enough for an exhaustive NumFastBytes sweep.
         // Interleave expanded-stream candidates at each encoder setting so a compact semantic variant
         // can succeed without paying a complete 269-setting sweep for every alternative.
-        if (rewrittenCandidates.All(item => item.Length <= 256 * 1024))
+        if (exhaustive && rewrittenCandidates.All(item => item.Length <= 256 * 1024))
         {
             for (int numFastBytes = 5; numFastBytes <= 273; numFastBytes++)
             {
@@ -257,9 +275,7 @@ internal static class AmiLzmaFfsEditor
                         guidedSectionOffset,
                         guidedSectionSize,
                         guidedDataOffset,
-                        rewrittenExpanded,
-                        numFastBytes,
-                        token);
+                        EncodeLzma(rewrittenExpanded, numFastBytes, token));
                     if (TryFinalizeCandidateForOriginalSlot(
                             candidate,
                             originalAlignedSize,
@@ -270,6 +286,27 @@ internal static class AmiLzmaFfsEditor
                         return finalized;
                     }
                 }
+            }
+        }
+
+        // A different position model often compresses AMI setup code enough to fit tight FFS slots.
+        // The same slot, checksum, and expanded-byte checks apply to this LZMA1 stream.
+        foreach (byte[] rewrittenExpanded in rewrittenCandidates)
+        {
+            byte[] candidate = BuildRewrittenFfs(
+                ffs,
+                guidedSectionOffset,
+                guidedSectionSize,
+                guidedDataOffset,
+                EncodeCompactLzma(rewrittenExpanded, token));
+            if (TryFinalizeCandidateForOriginalSlot(
+                    candidate,
+                    originalAlignedSize,
+                    rewrittenExpanded,
+                    token,
+                    out byte[] finalized))
+            {
+                return finalized;
             }
         }
 
@@ -372,11 +409,8 @@ internal static class AmiLzmaFfsEditor
         int guidedSectionOffset,
         int guidedSectionSize,
         int guidedDataOffset,
-        ReadOnlySpan<byte> rewrittenExpanded,
-        int numFastBytes,
-        CancellationToken token)
+        ReadOnlySpan<byte> packed)
     {
-        byte[] packed = EncodeLzma(rewrittenExpanded, numFastBytes, token);
         int newGuidedSize = checked(guidedDataOffset + packed.Length);
         if (newGuidedSize > AmiSecureBootSpecification.MaximumNormalU24Size)
         {
@@ -408,7 +442,7 @@ internal static class AmiLzmaFfsEditor
         ffs[..beforeLength].CopyTo(result);
         ffs.Slice(guidedSectionOffset, guidedDataOffset).CopyTo(result.AsSpan(guidedSectionOffset));
         WriteU24(result, guidedSectionOffset, newGuidedSize);
-        packed.AsSpan().CopyTo(result.AsSpan(guidedSectionOffset + guidedDataOffset));
+        packed.CopyTo(result.AsSpan(guidedSectionOffset + guidedDataOffset));
         if (suffix.Length != 0)
         {
             suffix.CopyTo(result.AsSpan(newGuidedAlignedEnd));
@@ -519,36 +553,6 @@ internal static class AmiLzmaFfsEditor
         return result.Count != 0 && cursor == stream.Length;
     }
 
-    internal static byte[] ReplaceSection(
-        ReadOnlySpan<byte> stream,
-        SectionInfo target,
-        ReadOnlySpan<byte> replacementSection)
-    {
-        if (!TryReadSections(stream, out IReadOnlyList<SectionInfo> sections) ||
-            sections.Count(section => section.Offset == target.Offset && section.Size == target.Size) != 1)
-        {
-            throw new InvalidDataException(OperationError.PersonalizationUnsupported);
-        }
-
-        using var output = new MemoryStream(checked(stream.Length - target.Size + replacementSection.Length + 16));
-        for (int index = 0; index < sections.Count; index++)
-        {
-            SectionInfo section = sections[index];
-            ReadOnlySpan<byte> bytes = section.Offset == target.Offset && section.Size == target.Size
-                ? replacementSection
-                : stream.Slice(section.Offset, section.Size);
-            output.Write(bytes);
-            if (index + 1 < sections.Count)
-            {
-                while ((output.Length & 3) != 0)
-                {
-                    output.WriteByte(0);
-                }
-            }
-        }
-        return output.ToArray();
-    }
-
     internal static byte[] BuildNormalSection(byte type, ReadOnlySpan<byte> payload)
     {
         int size = checked(AmiSecureBootSpecification.SectionHeaderBytes + payload.Length);
@@ -638,6 +642,43 @@ internal static class AmiLzmaFfsEditor
             expanded.Length);
         compressedBytes.CopyTo(packed, AmiSecureBootSpecification.LzmaHeaderBytes);
         return packed;
+    }
+
+    private static byte[] EncodeCompactLzma(byte[] expanded, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        const int dictionaryBytes = 1 << 20;
+        const int positionStateBits = 0;
+        const int literalContextBits = 3;
+        const int literalPositionBits = 0;
+        const int fastBytes = 32;
+        var encoder = new SevenZip.Compression.LZMA.Encoder();
+        encoder.SetCoderProperties(
+            [
+                SevenZip.CoderPropID.DictionarySize,
+                SevenZip.CoderPropID.PosStateBits,
+                SevenZip.CoderPropID.LitContextBits,
+                SevenZip.CoderPropID.LitPosBits,
+                SevenZip.CoderPropID.NumFastBytes,
+                SevenZip.CoderPropID.MatchFinder,
+                SevenZip.CoderPropID.EndMarker
+            ],
+            [dictionaryBytes, positionStateBits, literalContextBits, literalPositionBits, fastBytes, "bt4", false]);
+
+        using var input = new MemoryStream(expanded, writable: false);
+        using var output = new MemoryStream();
+        encoder.WriteCoderProperties(output);
+        Span<byte> uncompressedSize = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(uncompressedSize, expanded.Length);
+        output.Write(uncompressedSize);
+        encoder.Code(input, output, input.Length, -1, new CompressionCancellation(token));
+        token.ThrowIfCancellationRequested();
+        return output.ToArray();
+    }
+
+    private sealed class CompressionCancellation(CancellationToken token) : SevenZip.ICodeProgress
+    {
+        public void SetProgress(long inSize, long outSize) => token.ThrowIfCancellationRequested();
     }
 
     private static bool TryReadFfsHeaderSize(ReadOnlySpan<byte> ffs, out int headerSize)

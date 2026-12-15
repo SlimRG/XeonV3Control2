@@ -33,9 +33,31 @@ internal static class AppLog
             crashFallbackPath = string.IsNullOrWhiteSpace(fallbackCrashPath) ? null : Path.GetFullPath(fallbackCrashPath);
     }
 
-    internal static void Error(Exception exception)
+    internal static void Info(string message)
     {
-        ArgumentNullException.ThrowIfNull(exception);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        try
+        {
+            lock (Sync)
+            {
+                if (path is null)
+                {
+                    return;
+                }
+                File.AppendAllText(
+                    path,
+                    DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine,
+                    Utf8WithoutBom);
+            }
+        }
+        catch (Exception loggingError) when (IsExpectedLoggingFailure(loggingError))
+        {
+            Debug.WriteLine(loggingError);
+        }
+    }
+
+    internal static void Error(Exception exception)
+    {        ArgumentNullException.ThrowIfNull(exception);
         try
         {
             lock (Sync)

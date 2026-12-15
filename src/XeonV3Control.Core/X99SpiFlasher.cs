@@ -5,22 +5,44 @@ using System.Security.Cryptography;
 namespace XeonV3Control.Core;
 
 public sealed record FirmwareFlashResult(int ChangedSectors, int WrittenBytes, string BiosSha256);
+public sealed record FirmwareRegionFlashResult(
+    FlashRegionKind Region,
+    int ChangedSectors,
+    int WrittenBytes,
+    string RegionSha256);
+
+public sealed record LiveIntelEngineFirmwareReport(
+    uint RegionStart,
+    int RegionLength,
+    uint RegionRegister,
+    uint FlashRegionAccessPermissions,
+    IntelEngineFirmwareReport Firmware,
+    bool MatchesRepairDonor,
+    bool IsKnownRepairSource,
+    TpmBiosRepairEngineProfile? ExpectedProfile = null,
+    string? ExpectedDonorName = null,
+    string? ExpectedDonorVersion = null);
 
 /// <summary>
-/// Fail-closed Wellsburg hardware-sequencing BIOS-region writer. It never writes the flash descriptor,
-/// Intel ME, GbE or PDR regions and never changes FRAP, protected-range or chipset lock registers.
+/// Fail-closed Wellsburg hardware-sequencing writer. Normal flashing is BIOS-region only.
+/// The TPM repair path may additionally write only the exact descriptor-defined Intel Engine region,
+/// and only after board/image, FRAP, protected-range and source-state preflight. Descriptor, GbE and PDR
+/// writes remain unsupported; FRAP, protected-range and chipset lock registers are never changed.
 /// </summary>
 public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 {
     private const int SectorBytes = 4096;
-
     public FirmwareFlashResult FlashBios(
         ReadOnlySpan<byte> targetImageBytes,
         BiosImage targetImage,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<uint>? allowedSectorAddresses = null)
     {
         ArgumentNullException.ThrowIfNull(targetImage);
+        // Snapshot absolute SPI sector addresses before reading hardware. A maintenance caller
+        // can restrict the entire operation, including changes since its backup was captured.
+        HashSet<uint>? allowedSectors = allowedSectorAddresses?.ToHashSet();
         UefiDriverMutationPlanner.EnsureImageMatches(targetImageBytes, targetImage);
         EnsureControllerReady();
 
@@ -34,19 +56,25 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         byte[] currentBios = new byte[biosLength];
         ReadRange(biosStart, currentBios, cancellationToken);
         ValidateTargetIdentity(currentBios, targetBios, cancellationToken);
+        byte[] effectiveTargetBios = PreserveSafeLiveOnlyBootFirmwareVolume(
+            currentBios, targetBios, cancellationToken);
 
         var changed = new List<int>();
         for (int offset = 0; offset < biosLength; offset += SectorBytes)
         {
-            if (!currentBios.AsSpan(offset, SectorBytes).SequenceEqual(targetBios.AsSpan(offset, SectorBytes)))
+            if (!currentBios.AsSpan(offset, SectorBytes).SequenceEqual(effectiveTargetBios.AsSpan(offset, SectorBytes)))
             {
+                if (allowedSectors is not null && !allowedSectors.Contains(checked(biosStart + (uint)offset)))
+                {
+                    throw new IOException(OperationError.WriteProtected);
+                }
                 changed.Add(offset);
             }
         }
         if (changed.Count == 0)
         {
             progress?.Report(1);
-            return new(0, 0, Convert.ToHexString(SHA256.HashData(targetBios)));
+            return new(0, 0, Convert.ToHexString(SHA256.HashData(effectiveTargetBios)));
         }
 
         SpiProtectionSnapshot protectionSnapshot = ReadProtectionSnapshot();
@@ -56,6 +84,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         EnsureProtectionConfigurationUnchanged(protectionSnapshot);
 
         byte initialBiosControl = registers.ReadBiosControl();
+        EnsureSmmBiosWriteProtectionDisabled(initialBiosControl, eraseStarted: false);
         Exception? operationFailure = null;
         try
         {
@@ -67,7 +96,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 EnsureProtectionConfigurationUnchanged(protectionSnapshot);
-                EnsureBiosWriteAccess();
+                EnsureBiosWriteAccess(eraseStarted: completed > 0);
 
                 uint absolute = checked(biosStart + (uint)relativeOffset);
                 ReadRange(absolute, preflight, cancellationToken);
@@ -78,12 +107,12 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
                 // Re-read FRAP/PR0-PR4 and BIOS_CNTL immediately before the destructive command.
                 EnsureProtectionConfigurationUnchanged(protectionSnapshot);
-                EnsureBiosWriteAccess();
+                EnsureBiosWriteAccess(eraseStarted: completed > 0);
 
                 // Once erase starts, finish and verify this 4 KiB sector before observing cancellation
                 // or protection drift. Stopping between erase and program could leave the sector blank.
                 Erase4K(absolute, CancellationToken.None);
-                ReadOnlySpan<byte> sector = targetBios.AsSpan(relativeOffset, SectorBytes);
+                ReadOnlySpan<byte> sector = effectiveTargetBios.AsSpan(relativeOffset, SectorBytes);
                 for (int chunk = 0; chunk < SectorBytes; chunk += X99Platform.Spi.TransferBytes)
                 {
                     ReadOnlySpan<byte> payload = sector.Slice(chunk, X99Platform.Spi.TransferBytes);
@@ -94,7 +123,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
                     // BIOSWE can be cleared by firmware/SMM independently of SPIBAR. Re-assert only
                     // this single host-write-enable bit if needed; BLE/SMM_BWP are never changed.
-                    EnsureBiosWriteAccess();
+                    EnsureBiosWriteAccess(eraseStarted: true);
                     Program64(checked(absolute + (uint)chunk), payload, CancellationToken.None);
                 }
 
@@ -114,7 +143,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
             byte[] final = new byte[biosLength];
             ReadRange(biosStart, final, CancellationToken.None);
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(final), SHA256.HashData(targetBios)))
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(final), SHA256.HashData(effectiveTargetBios)))
             {
                 throw new IOException(OperationError.FlashVerifyFailed);
             }
@@ -132,14 +161,207 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private void EnableBiosWriteAccess(byte initial)
+
+    public LiveIntelEngineFirmwareReport ReadLiveEngineFirmware(
+        CancellationToken cancellationToken = default) =>
+        ReadLiveEngineFirmware(TpmBiosRepairEngineProfiles.GetX10(), cancellationToken);
+
+    public LiveIntelEngineFirmwareReport ReadLiveEngineFirmware(
+        TpmBiosRepairEngineDonor? expectedDonor,
+        CancellationToken cancellationToken = default)
     {
-        if ((initial & X99Platform.SmmBiosWriteProtection) != 0)
+        EnsureControllerReady();
+
+        uint regionRegister = registers.Read(
+            X99Platform.Spi.ManagementEngineRegionRegister,
+            X99Platform.Spi.DwordWidth);
+        (uint engineStart, int engineLength) = X99SpiReader.DecodeFlashRegion(
+            FlashRegionKind.ME, regionRegister);
+        if ((engineStart & (SectorBytes - 1)) != 0 || engineLength <= 0 ||
+            engineLength % X99Platform.Spi.TransferBytes != 0)
         {
-            throw new IOException(OperationError.FlashSmmWriteProtectionEnabled, new InvalidOperationException(
-                DescribeBiosControl(initial)));
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
         }
 
+        uint permissions = registers.Read(
+            X99Platform.Spi.FlashRegionAccessPermissionsRegister,
+            X99Platform.Spi.DwordWidth);
+        EnsureRegionReadPermission(permissions, FlashRegionKind.ME);
+
+        byte[] engine = new byte[engineLength];
+        ReadRange(engineStart, engine, cancellationToken);
+        IntelEngineFirmwareReport firmware = IntelEngineFirmwareInspector.InspectRegion(engine, engineStart);
+        if (!firmware.RegionPresent || firmware.RegionLength != engineLength)
+        {
+            throw new InvalidDataException(OperationError.OutputVerification);
+        }
+
+        bool matchesDonor = expectedDonor is not null &&
+            TpmBiosRepairPlanner.IsExactEngineDonor(engine, expectedDonor);
+        bool knownSource = expectedDonor is null
+            ? TpmBiosRepairPlanner.IsKnownLiveEngineSource(engine)
+            : TpmBiosRepairPlanner.IsKnownLiveEngineSource(engine, expectedDonor);
+        return new LiveIntelEngineFirmwareReport(
+            engineStart,
+            engineLength,
+            regionRegister,
+            permissions,
+            firmware,
+            matchesDonor,
+            knownSource,
+            expectedDonor?.Profile,
+            expectedDonor?.Name,
+            expectedDonor?.Version);
+    }
+
+    public FirmwareRegionFlashResult FlashEngine(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        TpmBiosRepairEngineDonor donor = TpmBiosRepairEngineProfiles.GetX10();
+        TpmBiosRepairPlan plan = TpmBiosRepairPlanner.Plan(targetImageBytes, targetImage, donor, cancellationToken);
+        return FlashEngine(targetImageBytes, targetImage, plan, donor, progress, cancellationToken);
+    }
+
+    public FirmwareRegionFlashResult FlashEngine(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        TpmBiosRepairPlan repairPlan,
+        TpmBiosRepairEngineDonor donor,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(targetImage);
+        ArgumentNullException.ThrowIfNull(repairPlan);
+        ArgumentNullException.ThrowIfNull(donor);
+        TpmBiosRepairEngineProfiles.EnsureMatchesPlan(donor, repairPlan);
+        if (repairPlan.Disposition != TpmBiosRepairDisposition.Current ||
+            !string.Equals(repairPlan.SourceImageSha256, targetImage.Sha256, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
+        }
+        UefiDriverMutationPlanner.EnsureImageMatches(targetImageBytes, targetImage);
+        EnsureControllerReady();
+
+        (uint biosStart, int biosLength) = ReadFlashRegion(X99Platform.Spi.BiosRegionRegister);
+        (uint engineStart, int engineLength) = ReadFlashRegion(X99Platform.Spi.ManagementEngineRegionRegister);
+        if ((engineStart & (SectorBytes - 1)) != 0 || engineLength <= 0 || engineLength % SectorBytes != 0 ||
+            engineStart >= biosStart)
+        {
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+        }
+
+        byte[] targetBios = SelectTargetRegion(
+            targetImageBytes, targetImage, FlashRegionKind.BIOS, biosStart, biosLength);
+        byte[] targetEngine = SelectTargetRegion(
+            targetImageBytes, targetImage, FlashRegionKind.ME, engineStart, engineLength);
+
+        if (!TpmBiosRepairPlanner.IsExactEngineDonor(targetEngine, donor))
+        {
+            throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
+        }
+
+        byte[] currentBios = new byte[biosLength];
+        ReadRange(biosStart, currentBios, cancellationToken);
+        ValidateTargetIdentity(currentBios, targetBios, cancellationToken);
+
+        SpiProtectionSnapshot protectionSnapshot = ReadProtectionSnapshot();
+        EnsureRegionReadWritePermission(protectionSnapshot.Permissions, FlashRegionKind.ME);
+
+        byte[] currentEngine = new byte[engineLength];
+        ReadRange(engineStart, currentEngine, cancellationToken);
+        if (!TpmBiosRepairPlanner.IsKnownLiveEngineSource(currentEngine, donor))
+        {
+            throw new InvalidDataException(TpmBiosRepairReason.EngineVersionUnsupported);
+        }
+
+        var changed = new List<int>();
+        for (int offset = 0; offset < engineLength; offset += SectorBytes)
+        {
+            if (!currentEngine.AsSpan(offset, SectorBytes).SequenceEqual(targetEngine.AsSpan(offset, SectorBytes)))
+            {
+                changed.Add(offset);
+            }
+        }
+
+        if (changed.Count == 0)
+        {
+            progress?.Report(1);
+            return new(
+                FlashRegionKind.ME,
+                0,
+                0,
+                Convert.ToHexString(SHA256.HashData(targetEngine)));
+        }
+
+        EnsureChangedSectorsWritable(engineStart, changed, protectionSnapshot.ProtectedRanges);
+        EnsureChangedSectorsUse4KErase(engineStart, changed);
+        EnsureProtectionConfigurationUnchanged(protectionSnapshot);
+
+        byte[] preflight = new byte[SectorBytes];
+        byte[] verify = new byte[SectorBytes];
+        int completed = 0;
+        foreach (int relativeOffset in changed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureProtectionConfigurationUnchanged(protectionSnapshot);
+
+            uint absolute = checked(engineStart + (uint)relativeOffset);
+            ReadRange(absolute, preflight, cancellationToken);
+            if (!preflight.AsSpan().SequenceEqual(currentEngine.AsSpan(relativeOffset, SectorBytes)))
+            {
+                throw new IOException(OperationError.FlashSourceChanged);
+            }
+
+            // Engine writes never toggle BIOS_CNTL. Hardware sequencing is attempted only
+            // when FRAP already grants host read/write access and no PR0-PR4 range protects
+            // the sector. Once erase starts, finish and verify the current sector before
+            // observing cancellation or protection drift.
+            EnsureProtectionConfigurationUnchanged(protectionSnapshot);
+            Erase4K(absolute, CancellationToken.None);
+
+            ReadOnlySpan<byte> sector = targetEngine.AsSpan(relativeOffset, SectorBytes);
+            for (int chunk = 0; chunk < SectorBytes; chunk += X99Platform.Spi.TransferBytes)
+            {
+                ReadOnlySpan<byte> payload = sector.Slice(chunk, X99Platform.Spi.TransferBytes);
+                if (payload.IndexOfAnyExcept(byte.MaxValue) < 0)
+                {
+                    continue;
+                }
+
+                Program64(checked(absolute + (uint)chunk), payload, CancellationToken.None);
+            }
+
+            ReadRange(absolute, verify, CancellationToken.None);
+            if (!verify.AsSpan().SequenceEqual(sector))
+            {
+                throw new IOException(OperationError.FlashVerifyFailed);
+            }
+
+            completed++;
+            progress?.Report(completed / (double)changed.Count);
+            EnsureProtectionConfigurationUnchanged(protectionSnapshot);
+        }
+
+        byte[] final = new byte[engineLength];
+        ReadRange(engineStart, final, CancellationToken.None);
+        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(final), SHA256.HashData(targetEngine)))
+        {
+            throw new IOException(OperationError.FlashVerifyFailed);
+        }
+
+        progress?.Report(1);
+        return new(
+            FlashRegionKind.ME,
+            changed.Count,
+            changed.Count * SectorBytes,
+            Convert.ToHexString(SHA256.HashData(final)));
+    }
+
+    private void EnableBiosWriteAccess(byte initial)
+    {
         if ((initial & X99Platform.BiosWriteEnable) == 0)
         {
             registers.SetBiosWriteEnable(true);
@@ -152,14 +374,10 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         EnsureBiosWriteAccess();
     }
 
-    private void EnsureBiosWriteAccess()
+    private void EnsureBiosWriteAccess(bool eraseStarted = false)
     {
         byte control = registers.ReadBiosControl();
-        if ((control & X99Platform.SmmBiosWriteProtection) != 0)
-        {
-            throw new IOException(OperationError.FlashSmmWriteProtectionEnabled, new InvalidOperationException(
-                DescribeBiosControl(control)));
-        }
+        EnsureSmmBiosWriteProtectionDisabled(control, eraseStarted);
         if ((control & X99Platform.BiosWriteEnable) != 0)
         {
             return;
@@ -167,10 +385,22 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
         registers.SetBiosWriteEnable(true);
         control = registers.ReadBiosControl();
+        EnsureSmmBiosWriteProtectionDisabled(control, eraseStarted);
         if ((control & X99Platform.BiosWriteEnable) == 0)
         {
             throw new IOException(OperationError.FlashBiosWriteEnableUnavailable, new InvalidOperationException(
                 DescribeBiosControl(control)));
+        }
+    }
+
+    private static void EnsureSmmBiosWriteProtectionDisabled(byte control, bool eraseStarted)
+    {
+        if ((control & X99Platform.SmmBiosWriteProtection) != 0)
+        {
+            string error = eraseStarted
+                ? OperationError.FlashSmmWriteProtectionAfterErase
+                : OperationError.FlashSmmWriteProtectionEnabled;
+            throw new IOException(error, new InvalidOperationException(DescribeBiosControl(control)));
         }
     }
 
@@ -217,6 +447,25 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         return source.ToArray();
     }
 
+
+    private static byte[] SelectTargetRegion(
+        ReadOnlySpan<byte> source,
+        BiosImage image,
+        FlashRegionKind kind,
+        uint expectedStart,
+        int expectedLength)
+    {
+        FlashRegion? region = image.Regions.SingleOrDefault(item => item.Kind == kind);
+        if (region is null || !region.WithinImage ||
+            region.Offset != expectedStart || region.Length != expectedLength ||
+            region.Offset < 0 || region.Offset > source.Length - region.Length)
+        {
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+        }
+
+        return source.Slice(checked((int)region.Offset), checked((int)region.Length)).ToArray();
+    }
+
     private static void ValidateTargetIdentity(
         ReadOnlySpan<byte> current,
         ReadOnlySpan<byte> target,
@@ -227,42 +476,684 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         BiosImageLoader.EnsureValidBiosImage(currentImage);
         BiosImageLoader.EnsureValidBiosImage(targetImage);
 
-        if (!StableIdentityCompatible(currentImage.FirmwareIdentity, targetImage.FirmwareIdentity))
+        if (!TopLevelFirmwareVolumeTopologyCompatible(current, currentImage, target, targetImage,
+                out string currentTopology, out string targetTopology))
         {
-            throw new InvalidDataException(OperationError.FlashIdentityMismatch);
+            var detail = new InvalidOperationException(
+                $"Current top-level FV topology: {currentTopology}; target: {targetTopology}");
+            var error = new InvalidDataException(OperationError.FlashLayoutMismatch, detail);
+            error.Data["Flash.CurrentTopLevelFvTopology"] = currentTopology;
+            error.Data["Flash.TargetTopLevelFvTopology"] = targetTopology;
+            throw error;
         }
 
-        var currentVolumes = currentImage.Volumes.Select(v => (v.Offset, v.Length, v.FileSystem)).ToArray();
-        var targetVolumes = targetImage.Volumes.Select(v => (v.Offset, v.Length, v.FileSystem)).ToArray();
-        if (!currentVolumes.SequenceEqual(targetVolumes))
+        if (!FirmwareBootCompatibilityForFlash(
+                current, currentImage, target, targetImage, token, out string compatibilityEvidence))
         {
-            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+            var detail = new InvalidOperationException(compatibilityEvidence);
+            var error = new InvalidDataException(OperationError.FlashIdentityMismatch, detail);
+            // Firmware identity is diagnostic metadata only.  Chinese X99 boards routinely share
+            // or cross-flash BIOS families, so manufacturer/model/version strings never authorize
+            // or deny a write by themselves.
+            AddIdentityDiagnostics(error, "Current", currentImage.FirmwareIdentity);
+            AddIdentityDiagnostics(error, "Target", targetImage.FirmwareIdentity);
+            error.Data["Flash.CompatibilityEvidence"] = compatibilityEvidence;
+            error.Data["Flash.CurrentTopLevelFvTopology"] = currentTopology;
+            error.Data["Flash.TargetTopLevelFvTopology"] = targetTopology;
+            throw error;
         }
     }
 
-    private static bool StableIdentityCompatible(FirmwareImageIdentity current, FirmwareImageIdentity target)
+    [Flags]
+    private enum FirmwareBootRole
     {
-        static bool RequiredEqual(string? left, string? right) =>
-            !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right) &&
-            string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
-
-        static bool OptionalEqual(string? left, string? right)
-        {
-            bool leftMissing = string.IsNullOrWhiteSpace(left);
-            bool rightMissing = string.IsNullOrWhiteSpace(right);
-            return leftMissing && rightMissing ||
-                !leftMissing && !rightMissing &&
-                string.Equals(left!.Trim(), right!.Trim(), StringComparison.OrdinalIgnoreCase);
-        }
-
-        return RequiredEqual(current.BoardManufacturer, target.BoardManufacturer) &&
-            RequiredEqual(current.BoardName, target.BoardName) &&
-            OptionalEqual(current.BoardVersion, target.BoardVersion);
+        None = 0,
+        SecurityCore = 1 << 0,
+        PeiCore = 1 << 1,
+        DxeCore = 1 << 2
     }
 
-    private (uint Start, int Length) ReadBiosRegion()
+    private readonly record struct FirmwareBootProfile(
+        bool X99PlatformEvidence,
+        bool ResetVectorPlausible,
+        bool DriverAnalysisComplete,
+        int ActiveFileCount,
+        int DriverCount,
+        FirmwareBootRole Roles,
+        IReadOnlyDictionary<long, FirmwareBootRole> RolesByVolume);
+
+    /// <summary>
+    /// Flash authorization is based on boot/platform structure, not marketing identity.  Chinese
+    /// X99 boards are commonly sold under multiple brands and compatible firmware families are
+    /// routinely cross-flashed.  BoardManufacturer/BoardName/BIOS version therefore remain only
+    /// diagnostic metadata.  The caller has already required a compatible top-level FV layout;
+    /// this second gate proves that both images contain a parseable UEFI boot chain and that the
+    /// target still carries X99/Haswell-EP platform evidence.
+    /// </summary>
+    internal static bool FirmwareBootCompatibilityForFlash(
+        ReadOnlySpan<byte> current,
+        BiosImage currentImage,
+        ReadOnlySpan<byte> target,
+        BiosImage targetImage,
+        CancellationToken token,
+        out string evidence)
     {
-        uint value = registers.Read(X99Platform.Spi.BiosRegionRegister, X99Platform.Spi.DwordWidth);
+        ArgumentNullException.ThrowIfNull(currentImage);
+        ArgumentNullException.ThrowIfNull(targetImage);
+
+        if (!TryBuildFirmwareBootProfile(target, targetImage, token, includedVolumeOffsets: null,
+                out FirmwareBootProfile targetProfile, out string targetFailure))
+        {
+            evidence = $"target-boot-structure:{targetFailure}";
+            return false;
+        }
+
+        // Validate the live image only at FV offsets that also exist in the target.  A bounded
+        // live-only boot/recovery FV is intentionally opaque and preserved byte-for-byte by the
+        // topology layer, so its internal FFS payload must not become an unrelated compatibility gate.
+        HashSet<long> targetVolumeOffsets = SelectTopLevelVolumes(targetImage.Volumes)
+            .Select(volume => volume.Offset)
+            .ToHashSet();
+        if (!TryBuildFirmwareBootProfile(current, currentImage, token, targetVolumeOffsets,
+                out FirmwareBootProfile currentProfile, out string currentFailure))
+        {
+            evidence = $"current-boot-structure:{currentFailure}";
+            return false;
+        }
+
+        // This writer is intentionally X99/C610 scoped.  Require positive platform evidence in
+        // the image that is about to become executable.  The live image is already running on the
+        // machine and is useful as a structural reference, but its brand/board strings are irrelevant.
+        if (!targetProfile.X99PlatformEvidence)
+        {
+            evidence = "target-platform-evidence:x99-or-haswell-ep-not-found";
+            return false;
+        }
+
+        if (!targetProfile.DriverAnalysisComplete || targetProfile.DriverCount == 0)
+        {
+            evidence = $"target-dxe-analysis:complete={targetProfile.DriverAnalysisComplete};drivers={targetProfile.DriverCount}";
+            return false;
+        }
+
+        // SEC/PEI/DXE may differ by GUID and implementation between compatible Chinese BIOS
+        // families, but their boot roles must remain in the corresponding top-level FV geometry.
+        // Extra live-only recovery/backup FVs are ignored because they have no target counterpart
+        // and are preserved by PreserveSafeLiveOnlyBootFirmwareVolume().
+        foreach (KeyValuePair<long, FirmwareBootRole> item in targetProfile.RolesByVolume)
+        {
+            long offset = item.Key;
+            FirmwareBootRole targetRoles = item.Value;
+            if (targetRoles == FirmwareBootRole.None)
+            {
+                continue;
+            }
+            if (!currentProfile.RolesByVolume.TryGetValue(offset, out FirmwareBootRole currentRoles) ||
+                (currentRoles & targetRoles) != targetRoles)
+            {
+                evidence =
+                    $"boot-role-placement:offset=0x{offset:X};current={FormatBootRoles(currentRoles)};target={FormatBootRoles(targetRoles)}";
+                return false;
+            }
+        }
+
+        evidence =
+            $"boot-compatibility:x99Target=1;currentX99={(currentProfile.X99PlatformEvidence ? 1 : 0)};" +
+            $"currentRoles={FormatBootRoles(currentProfile.Roles)};targetRoles={FormatBootRoles(targetProfile.Roles)};" +
+            $"currentFiles={currentProfile.ActiveFileCount};targetFiles={targetProfile.ActiveFileCount};" +
+            $"currentDrivers={currentProfile.DriverCount};targetDrivers={targetProfile.DriverCount};" +
+            $"currentReset={(currentProfile.ResetVectorPlausible ? 1 : 0)};targetReset={(targetProfile.ResetVectorPlausible ? 1 : 0)}";
+        return true;
+    }
+
+    private static bool TryBuildFirmwareBootProfile(
+        ReadOnlySpan<byte> source,
+        BiosImage image,
+        CancellationToken token,
+        IReadOnlySet<long>? includedVolumeOffsets,
+        out FirmwareBootProfile profile,
+        out string failure)
+    {
+        profile = default;
+        failure = string.Empty;
+
+        if (!ResetVectorPlausible(source))
+        {
+            failure = "reset-vector-invalid";
+            return false;
+        }
+
+        FirmwareVolume[] topLevel = SelectTopLevelVolumes(image.Volumes)
+            .Where(volume => includedVolumeOffsets is null || includedVolumeOffsets.Contains(volume.Offset))
+            .ToArray();
+        if (topLevel.Length == 0)
+        {
+            failure = "no-top-level-fv";
+            return false;
+        }
+
+        const byte FfsSecurityCore = 0x03;
+        const byte FfsPeiCore = 0x04;
+        const byte FfsDxeCore = 0x05;
+        int activeFiles = 0;
+        FirmwareBootRole allRoles = FirmwareBootRole.None;
+        var rolesByVolume = new Dictionary<long, FirmwareBootRole>();
+
+        foreach (FirmwareVolume volume in topLevel)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!volume.HeaderChecksumValid ||
+                !UefiFfsVolumeScanner.TryReadFiles(source, volume, token, out _, out IReadOnlyList<UefiFfsFileLocation> files))
+            {
+                failure = $"ffs-parse-failed@0x{volume.Offset:X}";
+                return false;
+            }
+
+            FirmwareBootRole volumeRoles = FirmwareBootRole.None;
+            foreach (UefiFfsFileLocation file in files)
+            {
+                if (file.State != FfsFileState.DataValid)
+                {
+                    continue;
+                }
+                activeFiles++;
+                volumeRoles |= file.Type switch
+                {
+                    FfsSecurityCore => FirmwareBootRole.SecurityCore,
+                    FfsPeiCore => FirmwareBootRole.PeiCore,
+                    FfsDxeCore => FirmwareBootRole.DxeCore,
+                    _ => FirmwareBootRole.None
+                };
+            }
+            rolesByVolume[volume.Offset] = volumeRoles;
+            allRoles |= volumeRoles;
+        }
+
+        FirmwareBootRole requiredRoles =
+            FirmwareBootRole.SecurityCore | FirmwareBootRole.PeiCore | FirmwareBootRole.DxeCore;
+        if ((allRoles & requiredRoles) != requiredRoles)
+        {
+            failure = $"boot-cores-missing:{FormatBootRoles(allRoles)}";
+            return false;
+        }
+
+        profile = new FirmwareBootProfile(
+            X99PlatformEvidence.IsPresent(image),
+            true,
+            !image.UefiDrivers.Incomplete,
+            activeFiles,
+            image.UefiDrivers.Drivers.Count,
+            allRoles,
+            rolesByVolume);
+        return true;
+    }
+
+    private static bool ResetVectorPlausible(ReadOnlySpan<byte> source)
+    {
+        const int ResetVectorBytes = 16;
+        if (source.Length < ResetVectorBytes)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> vector = source[^ResetVectorBytes..];
+        bool anyProgrammed = false;
+        bool hasControlTransfer = false;
+        foreach (byte value in vector)
+        {
+            if (value is not (0x00 or 0xFF))
+            {
+                anyProgrammed = true;
+            }
+            if (value is 0xE9 or 0xEA or 0xEB)
+            {
+                hasControlTransfer = true;
+            }
+        }
+        return anyProgrammed && hasControlTransfer;
+    }
+
+
+    private static string FormatBootRoles(FirmwareBootRole roles)
+    {
+        if (roles == FirmwareBootRole.None)
+        {
+            return "none";
+        }
+        var names = new List<string>(3);
+        if ((roles & FirmwareBootRole.SecurityCore) != 0) names.Add("SEC");
+        if ((roles & FirmwareBootRole.PeiCore) != 0) names.Add("PEI");
+        if ((roles & FirmwareBootRole.DxeCore) != 0) names.Add("DXE");
+        return string.Join("+", names);
+    }
+
+    private static void AddIdentityDiagnostics(
+        InvalidDataException error,
+        string prefix,
+        FirmwareImageIdentity identity)
+    {
+        error.Data[$"Flash.{prefix}.BiosManufacturer"] = identity.BiosManufacturer ?? "<missing>";
+        error.Data[$"Flash.{prefix}.BiosVersion"] = identity.BiosVersion ?? "<missing>";
+        error.Data[$"Flash.{prefix}.BoardManufacturer"] = identity.BoardManufacturer ?? "<missing>";
+        error.Data[$"Flash.{prefix}.BoardName"] = identity.BoardName ?? "<missing>";
+        error.Data[$"Flash.{prefix}.BoardVersion"] = identity.BoardVersion ?? "<missing>";
+    }
+
+    internal static bool TopLevelFirmwareVolumeTopologyCompatible(
+        ReadOnlySpan<byte> current,
+        BiosImage currentImage,
+        ReadOnlySpan<byte> target,
+        BiosImage targetImage,
+        out string currentTopology,
+        out string targetTopology)
+    {
+        FirmwareVolume[] currentVolumes = SelectTopLevelVolumes(currentImage.Volumes);
+        FirmwareVolume[] targetVolumes = SelectTopLevelVolumes(targetImage.Volumes);
+        currentTopology = DescribeTopology(current, currentVolumes);
+        targetTopology = DescribeTopology(target, targetVolumes);
+
+        if (currentVolumes.Length == 0 ||
+            HasPartialOverlap(currentVolumes) || HasPartialOverlap(targetVolumes))
+        {
+            return false;
+        }
+
+        if (currentVolumes.Length == targetVolumes.Length)
+        {
+            return FirmwareVolumeSequencesMatch(
+                current, currentVolumes, target, targetVolumes, targetStartIndex: 0);
+        }
+
+        // Some live Wellsburg images expose a second 256 KiB boot FV immediately
+        // after the first one even though the catalog image leaves that slot erased.
+        // Treat it as an opaque live-only boot peer, not as a mirror: its payload may
+        // legitimately differ.  Accept only when geometry, filesystem and the stable
+        // FV header match the first boot FV, the catalog slot is erased, and at least
+        // two later outer-FV anchors still match.  This remains deliberately narrower
+        // than accepting an arbitrary extra/missing FV.
+        if (TryGetSafeLiveOnlyBootFirmwareVolume(
+                current, currentVolumes, target, targetVolumes, out _, out _))
+        {
+            return true;
+        }
+
+        // A reported Wellsburg live BIOS-region scan left the leading boot FV
+        // undiscoverable while every later top-level FV remained byte-identifiable. The
+        // underlying cause is not assumed here. Do not
+        // disable the topology gate for that case: tolerate exactly one missing target FV,
+        // only at BIOS-region offset zero, only when at least two later top-level FVs match
+        // exactly (geometry, filesystem and stable header), and only when those matching
+        // anchors cover at least 75% of the BIOS region.  Any middle/trailing disappearance,
+        // multiple missing FVs, changed anchor header/geometry, or weakly anchored image still
+        // fails closed.
+        return LeadingBootFirmwareVolumeMissingFromCurrentIsSafelyAnchored(
+            current, currentVolumes, target, targetVolumes);
+    }
+
+    private static bool FirmwareVolumeSequencesMatch(
+        ReadOnlySpan<byte> current,
+        IReadOnlyList<FirmwareVolume> currentVolumes,
+        ReadOnlySpan<byte> target,
+        IReadOnlyList<FirmwareVolume> targetVolumes,
+        int targetStartIndex)
+    {
+        if (targetStartIndex < 0 || targetStartIndex > targetVolumes.Count ||
+            currentVolumes.Count != targetVolumes.Count - targetStartIndex)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < currentVolumes.Count; index++)
+        {
+            FirmwareVolume currentVolume = currentVolumes[index];
+            FirmwareVolume targetVolume = targetVolumes[index + targetStartIndex];
+            if (currentVolume.Offset != targetVolume.Offset ||
+                currentVolume.Length != targetVolume.Length ||
+                currentVolume.FileSystem != targetVolume.FileSystem ||
+                !TryReadStableFirmwareVolumeHeader(current, currentVolume, out byte[] currentHeader) ||
+                !TryReadStableFirmwareVolumeHeader(target, targetVolume, out byte[] targetHeader) ||
+                !currentHeader.AsSpan().SequenceEqual(targetHeader))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetSafeLiveOnlyBootFirmwareVolume(
+        ReadOnlySpan<byte> current,
+        IReadOnlyList<FirmwareVolume> currentVolumes,
+        ReadOnlySpan<byte> target,
+        IReadOnlyList<FirmwareVolume> targetVolumes,
+        out int preserveOffset,
+        out int preserveLength)
+    {
+        preserveOffset = 0;
+        preserveLength = 0;
+        const int MinimumMatchingAnchorCount = 2;
+        const int MinimumSharedCoverageNumerator = 3;
+        const int MinimumSharedCoverageDenominator = 4;
+
+        if (current.Length <= 0 || current.Length != target.Length ||
+            currentVolumes.Count != targetVolumes.Count + 1 ||
+            targetVolumes.Count < MinimumMatchingAnchorCount + 1 ||
+            currentVolumes.Count < 4)
+        {
+            return false;
+        }
+
+        FirmwareVolume firstCurrent = currentVolumes[0];
+        FirmwareVolume liveOnlyCurrent = currentVolumes[1];
+        FirmwareVolume firstTarget = targetVolumes[0];
+        if (firstCurrent.Offset != 0 || firstCurrent.Length <= 0 ||
+            liveOnlyCurrent.Offset != firstCurrent.Length ||
+            liveOnlyCurrent.Length != firstCurrent.Length ||
+            liveOnlyCurrent.FileSystem != firstCurrent.FileSystem ||
+            firstTarget.Offset != firstCurrent.Offset ||
+            firstTarget.Length != firstCurrent.Length ||
+            firstTarget.FileSystem != firstCurrent.FileSystem)
+        {
+            return false;
+        }
+
+        long liveOnlyEnd;
+        try
+        {
+            liveOnlyEnd = checked(liveOnlyCurrent.Offset + liveOnlyCurrent.Length);
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+
+        if (liveOnlyEnd > targetVolumes[1].Offset ||
+            liveOnlyCurrent.Offset < 0 || liveOnlyCurrent.Length > int.MaxValue ||
+            firstCurrent.Offset < 0 || firstCurrent.Length > int.MaxValue ||
+            liveOnlyCurrent.Offset > current.Length - liveOnlyCurrent.Length ||
+            firstCurrent.Offset > current.Length - firstCurrent.Length ||
+            liveOnlyCurrent.Offset > target.Length - liveOnlyCurrent.Length)
+        {
+            return false;
+        }
+
+        if (!TryReadStableFirmwareVolumeHeader(current, firstCurrent, out byte[] firstCurrentHeader) ||
+            !TryReadStableFirmwareVolumeHeader(current, liveOnlyCurrent, out byte[] liveOnlyHeader) ||
+            !TryReadStableFirmwareVolumeHeader(target, firstTarget, out byte[] firstTargetHeader) ||
+            !firstCurrentHeader.AsSpan().SequenceEqual(liveOnlyHeader) ||
+            !firstCurrentHeader.AsSpan().SequenceEqual(firstTargetHeader))
+        {
+            return false;
+        }
+
+        long preservedGapLength = targetVolumes[1].Offset - liveOnlyCurrent.Offset;
+        if (preservedGapLength < liveOnlyCurrent.Length || preservedGapLength > int.MaxValue)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> targetLiveOnlyGap = target.Slice(
+            checked((int)liveOnlyCurrent.Offset), checked((int)preservedGapLength));
+        for (int index = 0; index < targetLiveOnlyGap.Length; index++)
+        {
+            if (targetLiveOnlyGap[index] != 0xFF)
+            {
+                return false;
+            }
+        }
+
+        if (!FirmwareVolumeSequencesMatch(
+                current, [firstCurrent], target, [firstTarget], targetStartIndex: 0))
+        {
+            return false;
+        }
+
+        FirmwareVolume[] laterCurrent = currentVolumes.Skip(2).ToArray();
+        if (laterCurrent.Length < MinimumMatchingAnchorCount ||
+            !FirmwareVolumeSequencesMatch(
+                current, laterCurrent, target, targetVolumes, targetStartIndex: 1))
+        {
+            return false;
+        }
+
+        long sharedCoverage = 0;
+        try
+        {
+            foreach (FirmwareVolume volume in laterCurrent)
+            {
+                sharedCoverage = checked(sharedCoverage + volume.Length);
+            }
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+
+        if (sharedCoverage * MinimumSharedCoverageDenominator <
+            (long)target.Length * MinimumSharedCoverageNumerator)
+        {
+            return false;
+        }
+
+        preserveOffset = checked((int)liveOnlyCurrent.Offset);
+        preserveLength = checked((int)preservedGapLength);
+        return true;
+    }
+
+    private static byte[] PreserveSafeLiveOnlyBootFirmwareVolume(
+        ReadOnlySpan<byte> current,
+        ReadOnlySpan<byte> target,
+        CancellationToken token)
+    {
+        BiosImage currentImage = BiosImageLoader.Analyze(current, cancellationToken: token);
+        BiosImage targetImage = BiosImageLoader.Analyze(target, cancellationToken: token);
+        FirmwareVolume[] currentVolumes = SelectTopLevelVolumes(currentImage.Volumes);
+        FirmwareVolume[] targetVolumes = SelectTopLevelVolumes(targetImage.Volumes);
+        if (!TryGetSafeLiveOnlyBootFirmwareVolume(
+                current, currentVolumes, target, targetVolumes, out int preserveOffset, out int preserveLength))
+        {
+            return target.ToArray();
+        }
+
+        byte[] effectiveTarget = target.ToArray();
+        current.Slice(preserveOffset, preserveLength).CopyTo(
+            effectiveTarget.AsSpan(preserveOffset, preserveLength));
+        return effectiveTarget;
+    }
+
+    private static bool LeadingBootFirmwareVolumeMissingFromCurrentIsSafelyAnchored(
+        ReadOnlySpan<byte> current,
+        IReadOnlyList<FirmwareVolume> currentVolumes,
+        ReadOnlySpan<byte> target,
+        IReadOnlyList<FirmwareVolume> targetVolumes)
+    {
+        const int MinimumMatchingAnchorCount = 2;
+        const int MinimumSharedCoverageNumerator = 3;
+        const int MinimumSharedCoverageDenominator = 4;
+
+        if (current.Length <= 0 || current.Length != target.Length ||
+            targetVolumes.Count != currentVolumes.Count + 1 ||
+            currentVolumes.Count < MinimumMatchingAnchorCount)
+        {
+            return false;
+        }
+
+        FirmwareVolume missingLeading = targetVolumes[0];
+        if (missingLeading.Offset != 0 || missingLeading.Length <= 0 ||
+            !TryReadStableFirmwareVolumeHeader(target, missingLeading, out _))
+        {
+            return false;
+        }
+
+        FirmwareVolume firstShared = targetVolumes[1];
+        long missingEnd;
+        try
+        {
+            missingEnd = checked(missingLeading.Offset + missingLeading.Length);
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+
+        if (missingEnd > firstShared.Offset ||
+            !FirmwareVolumeSequencesMatch(
+                current, currentVolumes, target, targetVolumes, targetStartIndex: 1))
+        {
+            return false;
+        }
+
+        long sharedCoverage = 0;
+        try
+        {
+            foreach (FirmwareVolume volume in currentVolumes)
+            {
+                sharedCoverage = checked(sharedCoverage + volume.Length);
+            }
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+
+        return sharedCoverage * MinimumSharedCoverageDenominator >=
+            (long)target.Length * MinimumSharedCoverageNumerator;
+    }
+
+    private static FirmwareVolume[] SelectTopLevelVolumes(IReadOnlyList<FirmwareVolume> volumes)
+    {
+        FirmwareVolume[] ordered = volumes
+            .GroupBy(volume => (volume.Offset, volume.Length, volume.FileSystem))
+            .Select(group => group.First())
+            .OrderBy(volume => volume.Offset)
+            .ThenByDescending(volume => volume.Length)
+            .ToArray();
+        var result = new List<FirmwareVolume>(ordered.Length);
+        for (int index = 0; index < ordered.Length; index++)
+        {
+            FirmwareVolume candidate = ordered[index];
+            bool nested = false;
+            for (int outerIndex = 0; outerIndex < ordered.Length; outerIndex++)
+            {
+                if (outerIndex == index)
+                {
+                    continue;
+                }
+
+                FirmwareVolume outer = ordered[outerIndex];
+                if (StrictlyContains(outer, candidate))
+                {
+                    nested = true;
+                    break;
+                }
+            }
+
+            if (!nested)
+            {
+                result.Add(candidate);
+            }
+        }
+
+        return result.ToArray();
+    }
+
+    private static bool StrictlyContains(FirmwareVolume outer, FirmwareVolume inner)
+    {
+        if (outer.Offset < 0 || outer.Length <= 0 || inner.Offset < 0 || inner.Length <= 0 ||
+            (outer.Offset == inner.Offset && outer.Length == inner.Length))
+        {
+            return false;
+        }
+
+        try
+        {
+            long outerEnd = checked(outer.Offset + outer.Length);
+            long innerEnd = checked(inner.Offset + inner.Length);
+            return inner.Offset >= outer.Offset && innerEnd <= outerEnd;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasPartialOverlap(IReadOnlyList<FirmwareVolume> volumes)
+    {
+        for (int index = 1; index < volumes.Count; index++)
+        {
+            FirmwareVolume previous = volumes[index - 1];
+            FirmwareVolume current = volumes[index];
+            try
+            {
+                if (checked(previous.Offset + previous.Length) > current.Offset)
+                {
+                    return true;
+                }
+            }
+            catch (OverflowException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryReadStableFirmwareVolumeHeader(
+        ReadOnlySpan<byte> source,
+        FirmwareVolume volume,
+        out byte[] header)
+    {
+        header = [];
+        if (volume.Offset < 0 || volume.Length < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes ||
+            volume.Offset > source.Length - UefiFirmwareSpecification.FirmwareVolumeMinimumHeaderBytes)
+        {
+            return false;
+        }
+
+        int start = checked((int)volume.Offset);
+        ushort headerLength = BinaryPrimitives.ReadUInt16LittleEndian(
+            source[(start + UefiFirmwareSpecification.FirmwareVolumeHeaderLengthOffset)..]);
+        if (headerLength < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes ||
+            headerLength > volume.Length || start > source.Length - headerLength)
+        {
+            return false;
+        }
+
+        header = source.Slice(start, headerLength).ToArray();
+        header[UefiFirmwareSpecification.FirmwareVolumeChecksumOffset] = 0;
+        header[UefiFirmwareSpecification.FirmwareVolumeChecksumOffset + 1] = 0;
+        return true;
+    }
+
+    private static string DescribeTopology(ReadOnlySpan<byte> source, IReadOnlyList<FirmwareVolume> volumes)
+    {
+        var parts = new string[volumes.Count];
+        for (int index = 0; index < volumes.Count; index++)
+        {
+            FirmwareVolume volume = volumes[index];
+            string headerFingerprint = TryReadStableFirmwareVolumeHeader(source, volume, out byte[] header)
+                ? Convert.ToHexString(SHA256.HashData(header).AsSpan(0, 8))
+                : "invalid";
+            string contentFingerprint = volume.Offset >= 0 && volume.Length > 0 &&
+                volume.Offset <= source.Length - volume.Length && volume.Length <= int.MaxValue
+                ? Convert.ToHexString(SHA256.HashData(source.Slice(checked((int)volume.Offset), checked((int)volume.Length))).AsSpan(0, 8))
+                : "invalid";
+            parts[index] = $"0x{volume.Offset:X}+0x{volume.Length:X}:{volume.FileSystem:D}:H={headerFingerprint}:C={contentFingerprint}";
+        }
+        return string.Join(";", parts);
+    }
+
+    private (uint Start, int Length) ReadBiosRegion() =>
+        ReadFlashRegion(X99Platform.Spi.BiosRegionRegister);
+
+    private (uint Start, int Length) ReadFlashRegion(int register)
+    {
+        if (register is not (X99Platform.Spi.BiosRegionRegister or X99Platform.Spi.ManagementEngineRegionRegister))
+        {
+            throw new ArgumentOutOfRangeException(nameof(register));
+        }
+
+        uint value = registers.Read(register, X99Platform.Spi.DwordWidth);
         if ((value & X99Platform.Spi.RegionReservedBitsMask) != 0)
         {
             throw new InvalidDataException(OperationError.FlashLayoutMismatch);
@@ -290,10 +1181,32 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private static void EnsureBiosWritePermission(uint permissions)
+    private static void EnsureBiosWritePermission(uint permissions) =>
+        EnsureRegionWritePermission(permissions, FlashRegionKind.BIOS);
+
+    private static void EnsureRegionWritePermission(uint permissions, FlashRegionKind kind)
     {
-        uint biosWriteBit = 1u << (8 + (int)FlashRegionKind.BIOS);
-        if ((permissions & biosWriteBit) == 0)
+        uint writeBit = 1u << (8 + (int)kind);
+        if ((permissions & writeBit) == 0)
+        {
+            throw new IOException(OperationError.WriteProtected);
+        }
+    }
+
+    private static void EnsureRegionReadPermission(uint permissions, FlashRegionKind kind)
+    {
+        uint readBit = 1u << (int)kind;
+        if ((permissions & readBit) == 0)
+        {
+            throw new IOException(OperationError.ReadProtected);
+        }
+    }
+
+    private static void EnsureRegionReadWritePermission(uint permissions, FlashRegionKind kind)
+    {
+        uint readBit = 1u << (int)kind;
+        uint writeBit = 1u << (8 + (int)kind);
+        if ((permissions & readBit) == 0 || (permissions & writeBit) == 0)
         {
             throw new IOException(OperationError.WriteProtected);
         }
@@ -401,21 +1314,35 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 throw new InvalidDataException(OperationError.FlashLayoutMismatch);
             }
             StartCycle(address + (uint)offset, X99Platform.Spi.ReadCycleCommand, token);
-            for (int dword = 0; dword < X99Platform.Spi.TransferDwords; dword++)
+            Span<byte> dataWindow = destination.Slice(offset, X99Platform.Spi.TransferBytes);
+            if (registers is ISpiDataWindowReader bulkReader)
             {
-                uint value = registers.Read(
-                    X99Platform.Spi.FlashData0Register + dword * X99Platform.Spi.DwordWidth,
-                    X99Platform.Spi.DwordWidth);
-                BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(offset + dword * 4, 4), value);
+                bulkReader.ReadDataWindow(dataWindow);
+            }
+            else
+            {
+                for (int dword = 0; dword < X99Platform.Spi.TransferDwords; dword++)
+                {
+                    uint value = registers.Read(
+                        X99Platform.Spi.FlashData0Register + dword * X99Platform.Spi.DwordWidth,
+                        X99Platform.Spi.DwordWidth);
+                    BinaryPrimitives.WriteUInt32LittleEndian(
+                        dataWindow.Slice(dword * X99Platform.Spi.DwordWidth, X99Platform.Spi.DwordWidth),
+                        value);
+                }
             }
         }
     }
 
     private void Program64(uint address, ReadOnlySpan<byte> data, CancellationToken token)
     {
-        if (data.Length != X99Platform.Spi.TransferBytes || address % X99Platform.Spi.TransferBytes != 0)
+        if (data.Length != X99Platform.Spi.TransferBytes)
         {
-            throw new ArgumentException(nameof(data));
+            throw new ArgumentException("The transfer buffer must match the SPI transfer size.", nameof(data));
+        }
+        if (address % X99Platform.Spi.TransferBytes != 0)
+        {
+            throw new ArgumentException("The SPI address must be transfer-aligned.", nameof(address));
         }
         for (int dword = 0; dword < X99Platform.Spi.TransferDwords; dword++)
         {
@@ -432,7 +1359,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
     {
         if ((address & (SectorBytes - 1)) != 0)
         {
-            throw new ArgumentException(nameof(address));
+            throw new ArgumentException("The erase address must be sector-aligned.", nameof(address));
         }
         StartCycle(address, X99Platform.Spi.Erase4KCycleCommand, token);
     }

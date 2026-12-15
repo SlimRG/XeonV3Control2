@@ -31,8 +31,19 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
     /// <summary>Active DXE/MM firmware drivers found in standard PI firmware volumes.</summary>
     public UefiDriverReport UefiDrivers { get; init; } = UefiDriverReport.Empty;
 
+    // Offsets in this report are in the expanded section stream.
+    internal NestedTurboDxe? NestedTurboDxe { get; init; }
+
     /// <summary>Read-only Turbo Boost Unlock and Intel CPU patch inspection.</summary>
     public TurboBoostUnlockReport TurboBoostUnlock { get; init; } = TurboBoostUnlockReport.Empty;
+
+    /// <summary>Optional IA32 resume module, independent of the DXE ratio tables.</summary>
+    public TurboS3ResumeState TurboS3Resume { get; init; }
+
+    /// <summary>Inspection of compressed DXE files. Offsets are relative to the expanded data.</summary>
+    public TurboBoostUnlockReport? NestedTurboBoostUnlock => NestedTurboDxe?.Unlock;
+
+    public TurboBoostCStateDefaults CStateDefaults { get; init; }
 
     /// <summary>Read-only X99/LGA2011-3 exact-transition UEFI driver update plans.</summary>
     public IReadOnlyList<X99UefiDriverUpdatePlan> X99UefiDriverUpdates { get; init; } = [];
@@ -40,10 +51,13 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
     /// <summary>BIOS/base-board identity supported by bytes in this firmware image.</summary>
     public FirmwareImageIdentity FirmwareIdentity { get; init; } = FirmwareImageIdentity.Empty;
 
+    /// <summary>Intel ME/SPS region identity derived only from the opened image bytes.</summary>
+    public IntelEngineFirmwareReport IntelEngineFirmware { get; init; } = IntelEngineFirmwareReport.Empty;
+
     /// <summary>TPM firmware evidence derived only from the opened image bytes.</summary>
     public TpmFirmwareReport TpmFirmware { get; init; } = TpmFirmwareReport.Empty;
 
-    /// <summary>Boot-logo and startup-beeper personalization state derived from the opened image.</summary>
+    /// <summary>Startup-beeper personalization state derived from the opened image.</summary>
     public PersonalizationReport Personalization { get; init; } = PersonalizationReport.Empty;
 }
 
@@ -79,16 +93,23 @@ public static class BiosImageLoader
 
     public static async Task<BiosImage> LoadAsync(string path, CancellationToken cancellationToken = default)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            UefiFirmwareSpecification.FileIoBufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (stream.Length is < MinBiosImageBytes or > MaxImageBytes)
+        string fullPath = Path.GetFullPath(path);
+        byte[] data = await FirmwareMutationFileIo.ReadImageAsync(fullPath, cancellationToken);
+        return await Task.Run(() => Analyze(data, fullPath, cancellationToken), cancellationToken);
+    }
+
+    public static async Task<byte[]> ReadVerifiedBytesAsync(BiosImage image, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        byte[] data = await FirmwareMutationFileIo.ReadImageAsync(image.FilePath, cancellationToken);
+        string actualSha256 = Convert.ToHexString(SHA256.HashData(data));
+        if (!string.Equals(actualSha256, image.Sha256, StringComparison.Ordinal))
         {
-            throw new InvalidDataException(FirmwareValidationError.ImageSize);
+            throw new IOException(OperationError.OutputVerification);
         }
 
-        byte[] data = new byte[(int)stream.Length];
-        await stream.ReadExactlyAsync(data, cancellationToken);
-        return await Task.Run(() => Analyze(data, Path.GetFullPath(path), cancellationToken), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return data;
     }
 
     public static async Task<BiosImage> LoadValidatedAsync(string path, CancellationToken cancellationToken = default)
@@ -251,48 +272,20 @@ public static class BiosImageLoader
                 continue;
             }
 
-            ReadOnlySpan<byte> header = data[start..];
-            Guid fileSystem = new(header.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16));
-            bool standardFileSystem = IsStandardFirmwareFileSystem(fileSystem);
-            bool zeroVector = header[..UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset]
-                .IndexOfAnyExcept((byte)0) < 0;
-            bool plausibleHeader = zeroVector || standardFileSystem;
-            ulong length = BinaryPrimitives.ReadUInt64LittleEndian(
-                header[UefiFirmwareSpecification.FirmwareVolumeLengthOffset..]);
-            int headerLength = BinaryPrimitives.ReadUInt16LittleEndian(
-                header[UefiFirmwareSpecification.FirmwareVolumeHeaderLengthOffset..]);
-
-            if (length < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes || length > (ulong)header.Length ||
-                headerLength < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes ||
-                (ulong)headerLength > length || (headerLength & 1) != 0 ||
-                header[UefiFirmwareSpecification.FirmwareVolumeReservedOffset] != 0 ||
-                header[UefiFirmwareSpecification.FirmwareVolumeRevisionOffset] != UefiFirmwareSpecification.FirmwareVolumeRevision2)
+            FirmwareVolume? volume = ReadFirmwareVolumeHeader(data[start..], start, out bool invalidHeader, out bool badChecksum);
+            if (invalidHeader)
             {
-                if (plausibleHeader)
-                {
-                    issues.Add(FirmwareValidationError.InvalidVolume);
-                }
-                continue;
+                issues.Add(FirmwareValidationError.InvalidVolume);
             }
-
-            uint checksumSum = 0;
-            for (int i = 0; i < headerLength; i += sizeof(ushort))
-            {
-                checksumSum += BinaryPrimitives.ReadUInt16LittleEndian(header[i..]);
-            }
-            bool checksum = (checksumSum & ushort.MaxValue) == 0;
-            if (!checksum)
+            if (badChecksum)
             {
                 issues.Add(FirmwareValidationError.VolumeChecksum);
             }
-
-            if (!zeroVector || !standardFileSystem || !HasValidBlockMap(header[..headerLength], length))
+            if (volume is null)
             {
-                issues.Add(FirmwareValidationError.InvalidVolume);
                 continue;
             }
-
-            volumes.Add(new(start, (long)length, fileSystem, checksum));
+            volumes.Add(volume);
             if (volumes.Count >= UefiFirmwareSpecification.MaximumFirmwareVolumes)
             {
                 issues.Add(FirmwareValidationError.TooManyVolumes);
@@ -343,11 +336,19 @@ public static class BiosImageLoader
             UefiDrivers = uefiDrivers,
             TurboBoostUnlock = turboBoostUnlock,
             FirmwareIdentity = FirmwareImageIdentityInspector.Inspect(data),
+            IntelEngineFirmware = IntelEngineFirmwareInspector.Inspect(data, regions),
             TpmFirmware = TpmFirmwareInspector.Inspect(data, uefiDrivers)
         };
 
+        LzmaFirmwareVolume.TryOpen(data, image, cancellationToken, out var nestedVolume);
         image = image with
         {
+            NestedTurboDxe = nestedVolume is null ? null : NestedTurboDxe.Inspect(nestedVolume, cancellationToken),
+            CStateDefaults = AmiCStateDefaultsEditor.Inspect(data, image, cancellationToken, nestedVolume)
+        };
+        image = image with
+        {
+            TurboS3Resume = TurboS3ResumeImageUpdater.Inspect(data, image),
             Personalization = PersonalizationInspector.Inspect(data, image, cancellationToken)
         };
         image = image with
@@ -359,6 +360,48 @@ public static class BiosImageLoader
             X99UefiDriverUpdates = X99UefiDriverUpdatePlanner.Plan(data, image, cancellationToken)
         };
         return image;
+    }
+
+    internal static FirmwareVolume? ReadFirmwareVolumeHeader(
+        ReadOnlySpan<byte> header, int start, out bool invalidHeader, out bool badChecksum)
+    {
+        invalidHeader = false;
+        badChecksum = false;
+        if (header.Length < UefiFirmwareSpecification.FirmwareVolumeMinimumHeaderBytes ||
+            !header[UefiFirmwareSpecification.FirmwareVolumeSignatureOffset..]
+                .StartsWith(UefiFirmwareSpecification.FirmwareVolumeSignature))
+        {
+            invalidHeader = true;
+            return null;
+        }
+
+        Guid fileSystem = new(header.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16));
+        bool standardFileSystem = IsStandardFirmwareFileSystem(fileSystem);
+        bool zeroVector = header[..UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset]
+            .IndexOfAnyExcept((byte)0) < 0;
+        ulong length = BinaryPrimitives.ReadUInt64LittleEndian(
+            header[UefiFirmwareSpecification.FirmwareVolumeLengthOffset..]);
+        int headerLength = BinaryPrimitives.ReadUInt16LittleEndian(
+            header[UefiFirmwareSpecification.FirmwareVolumeHeaderLengthOffset..]);
+        if (length < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes || length > (ulong)header.Length ||
+            headerLength < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes ||
+            (ulong)headerLength > length || (headerLength & 1) != 0 ||
+            header[UefiFirmwareSpecification.FirmwareVolumeReservedOffset] != 0 ||
+            header[UefiFirmwareSpecification.FirmwareVolumeRevisionOffset] != UefiFirmwareSpecification.FirmwareVolumeRevision2)
+        {
+            invalidHeader = zeroVector || standardFileSystem;
+            return null;
+        }
+
+        uint checksumSum = 0;
+        for (int i = 0; i < headerLength; i += sizeof(ushort))
+        {
+            checksumSum += BinaryPrimitives.ReadUInt16LittleEndian(header[i..]);
+        }
+        badChecksum = (checksumSum & ushort.MaxValue) != 0;
+        // PI reserves ZeroVector for reset instructions, so valid volumes can contain nonzero bytes there.
+        invalidHeader = !standardFileSystem || !HasValidBlockMap(header[..headerLength], length);
+        return invalidHeader ? null : new(start, (long)length, fileSystem, !badChecksum);
     }
 
     private static bool IsStandardFirmwareFileSystem(Guid fileSystem) =>

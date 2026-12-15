@@ -13,9 +13,9 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow : Window
 {
-    // Temporary product feature gate: keep the TPM implementation intact, but do not expose
-    // it until hardware validation can resume with the required test equipment.
-    private static readonly bool TpmUiEnabled = false;
+    // TPM hardware validation is active again; keep the feature gate explicit so it can
+    // still be controlled from one place without removing the implementation.
+    private static readonly bool TpmUiEnabled = true;
 
     private LocalizationCatalog text;
     private readonly UserPreferences preferences;
@@ -29,9 +29,12 @@ public sealed partial class MainWindow : Window
     private UiOperationKind? currentOperationKind;
     private BiosImage? activeImage;
     private ImageSourceKind? activeSource;
+    private ImageSourceKind? activeOriginalSource;
     private IReadOnlyList<FirmwareRegionReadStatus> activeDumpRegions = [];
     private string? activeInputPath;
     private string? activePackageEntry;
+    private TpmBiosRepairEngineProfile intelEngineRepairProfile = TpmBiosRepairEngineProfile.X10Sps31323;
+    private TpmBiosRepairEngineDonor? intelMe9RepairDonor;
     private string? materializedWindowIconPath;
     private bool closing;
     private bool navigationSync;
@@ -48,8 +51,10 @@ public sealed partial class MainWindow : Window
         Analysis,
         SecureBoot,
         Drivers,
+        ReBar,
         TurboBoost,
         Personalization,
+        IntelMe,
         Tpm,
         Save,
         Settings
@@ -70,11 +75,18 @@ public sealed partial class MainWindow : Window
         Dumping,
         UpdatingCertificates,
         UpdatingUefiDriver,
-        RemovingCpuPatch,
         RemovingForeignUnlock,
-        UpdatingBootLogo,
         UpdatingBeeper,
-        UpdatingTpmDebugDriver,
+        UpdatingLogo,
+        UpdatingSmartFan,
+        LoadingIntelEngineDonor,
+        PreparingIntelEngineImage,
+        FlashingIntelEngine,
+        PreparingTurboBoost,
+        InstallingTurboBoostUnlock,
+        MeasuringTurboBoostComparison,
+        TuningUndervolt,
+        UpdatingTurboCheckDriver,
         SavingImage,
         FlashingImage
     }
@@ -130,8 +142,10 @@ public sealed partial class MainWindow : Window
         SetNavigationItemText(AnalysisNavigationItem, text["NavAnalysis"]);
         SetNavigationItemText(SecureBootNavigationItem, text["NavSecureBoot"]);
         SetNavigationItemText(DriversNavigationItem, text["NavDrivers"]);
+        SetNavigationItemText(ReBarNavigationItem, text["NavReBar"]);
         SetNavigationItemText(TurboBoostNavigationItem, text["NavTurboBoostUnlock"]);
         SetNavigationItemText(PersonalizationNavigationItem, text["NavPersonalization"]);
+        SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"]);
         SetNavigationItemText(TpmNavigationItem, text["NavTpm"]);
         SetNavigationItemText(SaveNavigationItem, text["NavSave"]);
         AppTitleBar.Subtitle = text["PlatformName"];
@@ -150,10 +164,17 @@ public sealed partial class MainWindow : Window
         SecureBootSubtitle.Text = text["SecureBootSubtitle"];
         DriversHeading.Text = text["UefiDriversTitle"];
         DriversSubtitle.Text = text["UefiDriversSubtitle"];
+        ReBarHeading.Text = text["NavReBar"];
+        ReBarSubtitle.Text = text["ReBarSubtitle"];
         TurboBoostHeading.Text = text["TurboBoostTitle"];
         TurboBoostSubtitle.Text = text["TurboBoostSubtitle"];
+        TurboOverviewTab.Header = text["TurboOverviewTab"];
+        TurboSettingsTab.Header = text["TurboSettingsTab"];
+        TurboPerformanceTab.Header = text["TurboPerformanceTab"];
         PersonalizationHeading.Text = text["PersonalizationTitle"];
         PersonalizationSubtitle.Text = text["PersonalizationSubtitle"];
+        IntelMeHeading.Text = text["IntelMeTitle"];
+        IntelMeSubtitle.Text = text["IntelMeSubtitle"];
         TpmHeading.Text = text["TpmTitle"];
         TpmSubtitle.Text = text["TpmSubtitle"];
         SaveHeading.Text = text["SaveTitle"];
@@ -230,8 +251,10 @@ public sealed partial class MainWindow : Window
             if (AnalysisNavigationItem.Visibility != Visibility.Collapsed ||
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
+                ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
+                IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
                 TpmNavigationItem.Visibility != Visibility.Collapsed ||
                 SaveNavigationItem.Visibility != Visibility.Collapsed || !SourcePage.AllowDrop)
             {
@@ -272,6 +295,8 @@ public sealed partial class MainWindow : Window
             ResizeWindow(UiDesign.DefaultWindowSize);
             await Task.Delay(UiDesign.AdaptiveLayoutSettleMilliseconds);
             Root.UpdateLayout();
+            await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+            Root.UpdateLayout();
             var before = OpenButton.TransformToVisual(Root).TransformPoint(new Windows.Foundation.Point());
             var operationStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseOperation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -286,12 +311,17 @@ public sealed partial class MainWindow : Window
                 Root.UpdateLayout();
 
                 if (operation is null || SourcePage.AllowDrop || OpenButton.IsEnabled || ReadButton.IsEnabled ||
-                    ContentPanel.IsEnabled || SourceNavigationItem.IsEnabled ||
+                    ContentScroller.IsEnabled || SourceNavigationItem.IsEnabled ||
                     ShellNavigation.SettingsItem is not NavigationViewItem { IsEnabled: false } ||
                     !CancelButton.IsEnabled || BusyPanel.Visibility != Visibility.Visible ||
                     StatusHost.Visibility != Visibility.Visible || Progress.IsIndeterminate)
                 {
                     throw new IOException("Operation interlock did not disable source actions and file drop.");
+                }
+
+                if (StatusHost.Background is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: byte.MaxValue, Opacity: 1 })
+                {
+                    throw new IOException("Progress panel background must be opaque.");
                 }
 
                 string busy = Path.Combine(smokeDirectory, "busy.png");
@@ -310,7 +340,7 @@ public sealed partial class MainWindow : Window
             }
             Root.UpdateLayout();
             if (operation is not null || !SourcePage.AllowDrop || !OpenButton.IsEnabled || !ReadButton.IsEnabled ||
-                !ContentPanel.IsEnabled || !SourceNavigationItem.IsEnabled ||
+                !ContentScroller.IsEnabled || !SourceNavigationItem.IsEnabled ||
                 ShellNavigation.SettingsItem is not NavigationViewItem { IsEnabled: true } ||
                 CancelButton.IsEnabled || BusyPanel.Visibility != Visibility.Collapsed ||
                 StatusHost.Visibility != Visibility.Collapsed)
@@ -322,17 +352,24 @@ public sealed partial class MainWindow : Window
             if (AnalysisPage.Visibility != Visibility.Visible || SourcePage.Visibility != Visibility.Collapsed ||
                 AnalysisNavigationItem.Visibility != Visibility.Visible || SecureBootNavigationItem.Visibility != Visibility.Visible ||
                 DriversNavigationItem.Visibility != Visibility.Visible || TurboBoostNavigationItem.Visibility != Visibility.Visible ||
+                ReBarNavigationItem.Visibility != Visibility.Visible ||
                 PersonalizationNavigationItem.Visibility != Visibility.Visible ||
-                TpmNavigationItem.Visibility != Visibility.Collapsed || SaveNavigationItem.Visibility != Visibility.Visible ||
+                TpmNavigationItem.Visibility != Visibility.Visible || SaveNavigationItem.Visibility != Visibility.Visible ||
                 !AnalysisNavigationItem.IsEnabled || !SecureBootNavigationItem.IsEnabled || !DriversNavigationItem.IsEnabled ||
                 !TurboBoostNavigationItem.IsEnabled || !PersonalizationNavigationItem.IsEnabled ||
-                TpmNavigationItem.IsEnabled || !SaveNavigationItem.IsEnabled ||
+                !TpmNavigationItem.IsEnabled || !SaveNavigationItem.IsEnabled ||
                 !ReferenceEquals(ShellNavigation.SelectedItem, AnalysisNavigationItem) ||
                 CurrentFileLabel.Visibility != Visibility.Visible || CurrentImageContextLabel.Visibility != Visibility.Collapsed ||
                 StatusHost.Visibility != Visibility.Collapsed ||
                 SourcePage.AllowDrop || StatusBar.Severity == InfoBarSeverity.Error)
             {
                 throw new IOException("Image workflow failed: " + NoticeMessage(StatusBar));
+            }
+            bool smokeHasIntelEngine = HasUsableIntelEngineRegion();
+            if (IntelMeNavigationItem.Visibility != (smokeHasIntelEngine ? Visibility.Visible : Visibility.Collapsed) ||
+                IntelMeNavigationItem.IsEnabled != smokeHasIntelEngine)
+            {
+                throw new IOException("Conditional Intel ME navigation state is invalid.");
             }
 
             NavigateTo(WorkspacePage.SecureBoot);
@@ -348,11 +385,78 @@ public sealed partial class MainWindow : Window
                 throw new IOException("UEFI drivers page failed.");
             }
 
+            NavigateTo(WorkspacePage.ReBar);
+            if (ReBarPage.Visibility != Visibility.Visible || ReBarResults.Children.Count == 0 ||
+                !ReBarNavigationItem.IsEnabled || !ReferenceEquals(ShellNavigation.SelectedItem, ReBarNavigationItem))
+            {
+                throw new IOException("ReBAR page failed.");
+            }
+            string reBar = Path.Combine(smokeDirectory, "rebar.png");
+            File.WriteAllBytes(reBar, []);
+            await UiSmoke.CaptureAsync(Root, reBar);
+
             NavigateTo(WorkspacePage.TurboBoost);
             if (TurboBoostPage.Visibility != Visibility.Visible || TurboBoostResults.Children.Count == 0 ||
                 !ReferenceEquals(ShellNavigation.SelectedItem, TurboBoostNavigationItem))
             {
                 throw new IOException("TurboBoost Unlock page failed.");
+            }
+
+            Button? FindTurboBoostAction(string key) => TurboTabElements().OfType<Button>()
+                .SingleOrDefault(button => Equals(button.Content, text[key]));
+
+            void CheckTurboBoostActions(BiosImage image)
+            {
+                bool canRemove = !image.UefiDrivers.Incomplete &&
+                    TurboCheckDriverImageUpdater.InstalledCopies(image) == 1;
+                Button? remove = FindTurboBoostAction("TurboCheckRemove");
+                if (canRemove ? remove is not { IsEnabled: true } : remove is not null)
+                {
+                    throw new IOException("TurboCheck removal action must be visible only when available.");
+                }
+
+                bool canInstall = TurboBoostSetupImageUpdater.IsPrepared(image) &&
+                    !TurboBoostUnlockImageUpdater.HasModuleConflict(image) &&
+                    !TurboBoostUnlockImageUpdater.IsInstalled(image);
+                bool canUpdate = canInstall && TurboBoostUnlockImageUpdater.CanUpdate(image);
+                Button? install = FindTurboBoostAction("TurboBoostInstallUnlock");
+                Button? update = FindTurboBoostAction("TurboBoostUpdateUnlock");
+                if (FindTurboBoostAction("TurboBoostEvaluate") is not null ||
+                    FindTurboBoostAction("TurboCompareBefore") is not { IsEnabled: true } ||
+                    FindTurboBoostAction("TurboCompareAfter") is not { IsEnabled: true } ||
+                    FindTurboBoostAction("UndervoltStart") is not { IsEnabled: true } ||
+                    (canInstall && !canUpdate ? install is not { IsEnabled: true } : install is not null) ||
+                    (canUpdate ? update is not { IsEnabled: true } : update is not null))
+                {
+                    throw new IOException("TurboBoost Unlock must expose direct installation or update without evaluation.");
+                }
+            }
+
+            if (activeImage is BiosImage smokeSource)
+            {
+                CheckTurboBoostActions(smokeSource);
+                await CheckTurboTabsAsync();
+                if (!TurboBoostSetupImageUpdater.IsPrepared(smokeSource) &&
+                    !TurboBoostUnlockImageUpdater.HasModuleConflict(smokeSource))
+                {
+                    byte[] smokeBytes = await BiosImageLoader.ReadVerifiedBytesAsync(smokeSource);
+                    if (TurboBoostSetupImageUpdater.Plan(smokeBytes, smokeSource).CanExecute)
+                    {
+                        if (FindTurboBoostAction("TurboCheckInstallOrUpdate") is not { IsEnabled: true })
+                        {
+                            throw new IOException("Initial TurboBoost preparation action is invalid.");
+                        }
+
+                        await MutateTurboCheckDriverAsync(TurboCheckDriverRequest.EnsureCurrent);
+                        if (activeImage is not BiosImage prepared ||
+                            !TurboBoostSetupImageUpdater.IsPrepared(prepared) ||
+                            FindTurboBoostAction("TurboCheckInstallOrUpdate") is not null)
+                        {
+                            throw new IOException("TurboBoost preparation did not complete.");
+                        }
+                        CheckTurboBoostActions(prepared);
+                    }
+                }
             }
 
             NavigateTo(WorkspacePage.Personalization);
@@ -361,13 +465,30 @@ public sealed partial class MainWindow : Window
             {
                 throw new IOException("Personalization page failed.");
             }
+            CheckSmartFanCard();
+
+            await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+            Root.UpdateLayout();
+            string personalization = Path.Combine(smokeDirectory, "personalization.png");
+            File.WriteAllBytes(personalization, []);
+            await UiSmoke.CaptureAsync(Root, personalization);
+
+            if (smokeHasIntelEngine)
+            {
+                NavigateTo(WorkspacePage.IntelMe);
+                if (IntelMePage.Visibility != Visibility.Visible || IntelMeResults.Children.Count == 0 ||
+                    !ReferenceEquals(ShellNavigation.SelectedItem, IntelMeNavigationItem))
+                {
+                    throw new IOException("Intel ME page failed.");
+                }
+            }
 
             NavigateTo(WorkspacePage.Tpm);
-            if (TpmNavigationItem.Visibility != Visibility.Collapsed || TpmNavigationItem.IsEnabled ||
-                TpmPage.Visibility != Visibility.Collapsed || AnalysisPage.Visibility != Visibility.Visible ||
-                !ReferenceEquals(ShellNavigation.SelectedItem, AnalysisNavigationItem))
+            if (TpmNavigationItem.Visibility != Visibility.Visible || !TpmNavigationItem.IsEnabled ||
+                TpmPage.Visibility != Visibility.Visible || AnalysisPage.Visibility != Visibility.Collapsed ||
+                TpmResults.Children.Count == 0 || !ReferenceEquals(ShellNavigation.SelectedItem, TpmNavigationItem))
             {
-                throw new IOException("Hidden TPM page became reachable.");
+                throw new IOException("TPM page failed.");
             }
 
             NavigateTo(WorkspacePage.Save);
@@ -407,6 +528,15 @@ public sealed partial class MainWindow : Window
 
             ThemePreference initialTheme = preferences.Theme;
 
+            SelectTaggedItem(ThemeComboBox, ThemePreference.Light.ToString());
+            await Task.Delay(UiDesign.ThemeChangeSettleMilliseconds);
+            Root.UpdateLayout();
+            if (Root.ActualTheme != ElementTheme.Light ||
+                StatusHost.Background is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: byte.MaxValue, Opacity: 1 })
+            {
+                throw new IOException("Progress panel background must be opaque in the light theme.");
+            }
+
             // Exercise the UEFI driver page in a forced dark theme. Driver cards are created in code,
             // so this catches regressions where a ThemeResource is accidentally resolved to a Brush snapshot.
             SelectTaggedItem(ThemeComboBox, ThemePreference.Dark.ToString());
@@ -415,6 +545,10 @@ public sealed partial class MainWindow : Window
             if (preferences.Theme != ThemePreference.Dark || Root.RequestedTheme != ElementTheme.Dark)
             {
                 throw new IOException("Runtime dark-theme switching failed.");
+            }
+            if (StatusHost.Background is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: byte.MaxValue, Opacity: 1 })
+            {
+                throw new IOException("Progress panel background must be opaque in the dark theme.");
             }
 
             CloseSettings();
@@ -454,14 +588,18 @@ public sealed partial class MainWindow : Window
             if (AnalysisNavigationItem.Visibility != Visibility.Collapsed ||
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
+                ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
+                IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
                 TpmNavigationItem.Visibility != Visibility.Collapsed ||
                 SaveNavigationItem.Visibility != Visibility.Collapsed ||
                 CurrentFileLabel.Visibility != Visibility.Collapsed ||
                 AnalysisPage.Visibility == Visibility.Visible || SecureBootPage.Visibility == Visibility.Visible ||
                 DriversPage.Visibility == Visibility.Visible || TurboBoostPage.Visibility == Visibility.Visible ||
-                PersonalizationPage.Visibility == Visibility.Visible || TpmPage.Visibility == Visibility.Visible ||
+                ReBarPage.Visibility == Visibility.Visible || ReBarResults.Children.Count != 0 ||
+                PersonalizationPage.Visibility == Visibility.Visible || IntelMePage.Visibility == Visibility.Visible ||
+                TpmPage.Visibility == Visibility.Visible ||
                 SavePage.Visibility == Visibility.Visible)
             {
                 throw new IOException("Image reset state failed.");
@@ -559,6 +697,10 @@ public sealed partial class MainWindow : Window
         {
             page = WorkspacePage.Drivers;
         }
+        else if (ReferenceEquals(args.SelectedItem, ReBarNavigationItem))
+        {
+            page = WorkspacePage.ReBar;
+        }
         else if (ReferenceEquals(args.SelectedItem, TurboBoostNavigationItem))
         {
             page = WorkspacePage.TurboBoost;
@@ -566,6 +708,10 @@ public sealed partial class MainWindow : Window
         else if (ReferenceEquals(args.SelectedItem, PersonalizationNavigationItem))
         {
             page = WorkspacePage.Personalization;
+        }
+        else if (ReferenceEquals(args.SelectedItem, IntelMeNavigationItem))
+        {
+            page = WorkspacePage.IntelMe;
         }
         else if (ReferenceEquals(args.SelectedItem, TpmNavigationItem))
         {
@@ -601,6 +747,14 @@ public sealed partial class MainWindow : Window
         ApplyResponsiveLayout(args.NewSize.Width);
     }
 
+    // Independent of ScrollViewer's own SizeChanged so the busy/status panel keeps following
+    // the window while an operation has the scroller disabled.
+    private void ContentHostSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        _ = sender;
+        ApplyResponsiveLayout(args.NewSize.Width);
+    }
+
     private void ApplyResponsiveLayout(double viewportWidth)
     {
         if (!double.IsFinite(viewportWidth) || viewportWidth <= 0)
@@ -614,7 +768,8 @@ public sealed partial class MainWindow : Window
             UiResources.Get<double>(UiResourceKeys.LayoutMediumBreakpoint),
             UiResources.Get<double>(UiResourceKeys.LayoutActionCardsTwoColumnMinWidth));
         ContentPanel.Width = layout.ContentWidth;
-        StatusHost.Width = layout.ContentWidth;
+        // The busy/status strip spans the whole content viewport; only page content is capped.
+        StatusHost.Width = viewportWidth;
 
         ContentPanel.Padding = UiResources.Get<Thickness>(layout.UseTwoColumnActions
             ? UiResourceKeys.LayoutContentPaddingWide
@@ -654,10 +809,15 @@ public sealed partial class MainWindow : Window
             page = activeImage is null ? WorkspacePage.Source : WorkspacePage.Analysis;
         }
 
-        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or
-            WorkspacePage.TurboBoost or WorkspacePage.Personalization or WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
+        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.ReBar or
+            WorkspacePage.TurboBoost or WorkspacePage.Personalization or WorkspacePage.IntelMe or WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
         {
             page = WorkspacePage.Source;
+        }
+
+        if (page == WorkspacePage.IntelMe && !HasUsableIntelEngineRegion())
+        {
+            page = activeImage is null ? WorkspacePage.Source : WorkspacePage.Analysis;
         }
 
         if (page == WorkspacePage.Settings && currentPage != WorkspacePage.Settings)
@@ -670,13 +830,21 @@ public sealed partial class MainWindow : Window
             pageScrollOffsets[currentPage] = ContentScroller.VerticalOffset;
         }
 
+        if (page == WorkspacePage.Tpm && activeImage is { } image &&
+            (currentPage != page || TpmResults.Children.Count == 0))
+        {
+            ShowTpmDetails(image.TpmFirmware);
+        }
+
         currentPage = page;
         SourcePage.Visibility = page == WorkspacePage.Source ? Visibility.Visible : Visibility.Collapsed;
         AnalysisPage.Visibility = page == WorkspacePage.Analysis ? Visibility.Visible : Visibility.Collapsed;
         SecureBootPage.Visibility = page == WorkspacePage.SecureBoot ? Visibility.Visible : Visibility.Collapsed;
         DriversPage.Visibility = page == WorkspacePage.Drivers ? Visibility.Visible : Visibility.Collapsed;
+        ReBarPage.Visibility = page == WorkspacePage.ReBar ? Visibility.Visible : Visibility.Collapsed;
         TurboBoostPage.Visibility = page == WorkspacePage.TurboBoost ? Visibility.Visible : Visibility.Collapsed;
         PersonalizationPage.Visibility = page == WorkspacePage.Personalization ? Visibility.Visible : Visibility.Collapsed;
+        IntelMePage.Visibility = page == WorkspacePage.IntelMe ? Visibility.Visible : Visibility.Collapsed;
         TpmPage.Visibility = page == WorkspacePage.Tpm ? Visibility.Visible : Visibility.Collapsed;
         SavePage.Visibility = page == WorkspacePage.Save ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == WorkspacePage.Settings ? Visibility.Visible : Visibility.Collapsed;
@@ -699,8 +867,10 @@ public sealed partial class MainWindow : Window
                 WorkspacePage.Analysis => AnalysisNavigationItem,
                 WorkspacePage.SecureBoot => SecureBootNavigationItem,
                 WorkspacePage.Drivers => DriversNavigationItem,
+                WorkspacePage.ReBar => ReBarNavigationItem,
                 WorkspacePage.TurboBoost => TurboBoostNavigationItem,
                 WorkspacePage.Personalization => PersonalizationNavigationItem,
+                WorkspacePage.IntelMe => IntelMeNavigationItem,
                 WorkspacePage.Tpm => TpmNavigationItem,
                 WorkspacePage.Save => SaveNavigationItem,
                 WorkspacePage.Settings => ShellNavigation.SettingsItem,
@@ -728,8 +898,9 @@ public sealed partial class MainWindow : Window
 
     private void UpdateFileDropAvailability()
     {
-        bool enabled = currentPage == WorkspacePage.Source && operation is null;
-        SourcePage.AllowDrop = enabled;
+        bool enabled = operation is null;
+        // The XAML handlers live on the source page; the shell drop target is window-wide.
+        SourcePage.AllowDrop = enabled && currentPage == WorkspacePage.Source;
         elevatedFileDropTarget?.SetEnabled(enabled);
     }
 
@@ -741,8 +912,12 @@ public sealed partial class MainWindow : Window
         AnalysisNavigationItem.Visibility = imageNavigationVisibility;
         SecureBootNavigationItem.Visibility = imageNavigationVisibility;
         DriversNavigationItem.Visibility = imageNavigationVisibility;
+        ReBarNavigationItem.Visibility = imageNavigationVisibility;
         TurboBoostNavigationItem.Visibility = imageNavigationVisibility;
         PersonalizationNavigationItem.Visibility = imageNavigationVisibility;
+        IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         TpmNavigationItem.Visibility = TpmUiEnabled ? imageNavigationVisibility : Visibility.Collapsed;
         SaveNavigationItem.Visibility = imageNavigationVisibility;
         EmptyPanel.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
@@ -774,13 +949,15 @@ public sealed partial class MainWindow : Window
         bool idle = operation is null;
         bool imageAvailable = activeImage is not null && activeSource is not null;
 
-        ContentPanel.IsEnabled = idle;
+        ContentScroller.IsEnabled = idle;
         SourceNavigationItem.IsEnabled = idle;
         AnalysisNavigationItem.IsEnabled = idle && imageAvailable;
         SecureBootNavigationItem.IsEnabled = idle && imageAvailable;
         DriversNavigationItem.IsEnabled = idle && imageAvailable;
+        ReBarNavigationItem.IsEnabled = idle && imageAvailable;
         TurboBoostNavigationItem.IsEnabled = idle && imageAvailable;
         PersonalizationNavigationItem.IsEnabled = idle && imageAvailable;
+        IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion();
         TpmNavigationItem.IsEnabled = TpmUiEnabled && idle && imageAvailable;
         SaveNavigationItem.IsEnabled = idle && imageAvailable;
         if (ShellNavigation.SettingsItem is NavigationViewItem settingsItem)
@@ -797,6 +974,7 @@ public sealed partial class MainWindow : Window
     {
         activeImage = null;
         activeSource = null;
+        activeOriginalSource = null;
         activeDumpRegions = [];
         activeInputPath = null;
         activePackageEntry = null;
@@ -804,14 +982,18 @@ public sealed partial class MainWindow : Window
         Results.Children.Clear();
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
-        TurboBoostResults.Children.Clear();
+        ReBarResults.Children.Clear();
+        ReBarNoticeBar.IsOpen = false;
+        ClearTurboBoostDetails();
         PersonalizationResults.Children.Clear();
+        IntelMeResults.Children.Clear();
         TpmResults.Children.Clear();
         SaveResults.Children.Clear();
         SecureBootIssueHost.Children.Clear();
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
+        IntelMeNoticeBar.IsOpen = false;
         NavigateTo(WorkspacePage.Source);
         ApplyImageAvailabilityState();
         StatusBar.IsOpen = false;
@@ -1071,6 +1253,7 @@ public sealed partial class MainWindow : Window
 
     private async void SourceDrop(object sender, DragEventArgs e)
     {
+        AppLog.Info($"WinUI drop: page={currentPage} busy={operation is not null}.");
         if (currentPage != WorkspacePage.Source || operation is not null)
         {
             return;
@@ -1084,6 +1267,7 @@ public sealed partial class MainWindow : Window
             IReadOnlyList<string> paths = items.Count == 1 && items[0] is StorageFile file && !string.IsNullOrWhiteSpace(file.Path)
                 ? [file.Path]
                 : [];
+            AppLog.Info($"WinUI drop: items={items.Count} paths={paths.Count}.");
             await ProcessDroppedFilesAsync(paths);
         }
         catch (Exception error)
@@ -1109,7 +1293,8 @@ public sealed partial class MainWindow : Window
             elevatedFileDropTarget = new ElevatedFileDropTarget(
                 hwnd,
                 IsSourcePageDropPoint,
-                paths => _ = ObserveDetachedAsync(ProcessDroppedFilesAsync(paths)));
+                paths => _ = ObserveDetachedAsync(ProcessDroppedFilesAsync(paths)),
+                OnPowerTransition);
             UpdateFileDropAvailability();
         }
         catch (Exception error)
@@ -1122,7 +1307,7 @@ public sealed partial class MainWindow : Window
 
     private bool IsSourcePageDropPoint(int x, int y)
     {
-        if (currentPage != WorkspacePage.Source || SourcePage.Visibility != Visibility.Visible || !SourcePage.AllowDrop)
+        if (operation is not null)
         {
             return false;
         }
@@ -1133,19 +1318,17 @@ public sealed partial class MainWindow : Window
             return false;
         }
 
-        Windows.Foundation.Point sourceOrigin = SourcePage.TransformToVisual(Root)
-            .TransformPoint(new Windows.Foundation.Point());
+        // Any content page accepts the drop; the navigation pane does not.
         Windows.Foundation.Point viewportOrigin = ContentScroller.TransformToVisual(Root)
             .TransformPoint(new Windows.Foundation.Point());
-
-        double leftDip = Math.Max(sourceOrigin.X, viewportOrigin.X);
-        double topDip = Math.Max(sourceOrigin.Y, viewportOrigin.Y);
-        double rightDip = Math.Min(sourceOrigin.X + SourcePage.ActualWidth,
-            viewportOrigin.X + ContentScroller.ActualWidth);
-        double bottomDip = Math.Min(sourceOrigin.Y + SourcePage.ActualHeight,
-            viewportOrigin.Y + ContentScroller.ActualHeight);
+        double leftDip = viewportOrigin.X;
+        double topDip = viewportOrigin.Y;
+        double rightDip = viewportOrigin.X + ContentScroller.ActualWidth;
+        double bottomDip = viewportOrigin.Y + ContentScroller.ActualHeight;
         if (rightDip <= leftDip || bottomDip <= topDip)
         {
+            AppLog.Info($"Drop bounds empty: viewport={viewportOrigin.X},{viewportOrigin.Y} " +
+                $"{ContentScroller.ActualWidth}x{ContentScroller.ActualHeight}");
             return false;
         }
 
@@ -1153,7 +1336,9 @@ public sealed partial class MainWindow : Window
         double top = topDip * scale;
         double right = rightDip * scale;
         double bottom = bottomDip * scale;
-        return x >= left && y >= top && x < right && y < bottom;
+        bool accepted = x >= left && y >= top && x < right && y < bottom;
+        AppLog.Info($"Drop point check {x},{y} scale={scale} bounds={left:F1},{top:F1},{right:F1},{bottom:F1} accepted={accepted}");
+        return accepted;
     }
 
     private static async Task ObserveDetachedAsync(Task task)
@@ -1172,7 +1357,7 @@ public sealed partial class MainWindow : Window
     {
         await EnqueueOnUiThreadAsync(async () =>
         {
-            if (operation is not null || currentPage != WorkspacePage.Source)
+            if (operation is not null)
             {
                 return;
             }
@@ -1182,6 +1367,21 @@ public sealed partial class MainWindow : Window
                 if (paths.Count != 1 || string.IsNullOrWhiteSpace(paths[0]))
                 {
                     throw new InvalidDataException(OperationError.DropSingleFile);
+                }
+                if (activeImage is not null)
+                {
+                    var dialog = new ContentDialog
+                    {
+                        Title = text["DropReplaceTitle"],
+                        Content = Label(text["DropReplaceImage"]),
+                        PrimaryButtonText = text["Yes"],
+                        CloseButtonText = text["Cancel"],
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary || operation is not null)
+                    {
+                        return;
+                    }
                 }
 
                 await LoadFileAsync(paths[0]);
@@ -1386,7 +1586,9 @@ public sealed partial class MainWindow : Window
         UpdateFileDropAvailability();
         StatusHost.Visibility = Visibility.Visible;
         BusyPanel.Visibility = Visibility.Visible;
-        Progress.IsIndeterminate = operationKind is not (UiOperationKind.Dumping or UiOperationKind.FlashingImage);
+        Progress.IsIndeterminate = operationKind is not (
+            UiOperationKind.Dumping or UiOperationKind.FlashingImage or UiOperationKind.FlashingIntelEngine or
+            UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
         StatusBar.IsOpen = false;
@@ -1430,6 +1632,22 @@ public sealed partial class MainWindow : Window
 
     private void CancelOperation(object sender, RoutedEventArgs e) => operation?.Cancel();
 
+    private void OnPowerTransition(bool resumed)
+    {
+        if (resumed && systemSuspending)
+        {
+            completedSleepCycles++;
+            refreshCpuStateReadings?.Invoke();
+        }
+        systemSuspending = !resumed;
+
+        // Sleep freezes the workloads used for voltage screening and benchmark scoring.
+        if (currentOperationKind is UiOperationKind.TuningUndervolt or UiOperationKind.MeasuringTurboBoostComparison)
+        {
+            operation?.Cancel();
+        }
+    }
+
     private void StatusBarClosed(InfoBar sender, InfoBarClosedEventArgs args)
     {
         _ = sender;
@@ -1463,20 +1681,32 @@ public sealed partial class MainWindow : Window
             SetNotice(SecureBootNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind is UiOperationKind.RemovingCpuPatch or
-            UiOperationKind.RemovingForeignUnlock)
+        if (operationKind == UiOperationKind.UpdatingUefiDriver && currentPage == WorkspacePage.ReBar)
+        {
+            SetNotice(ReBarNoticeBar, title, message, severity);
+            return;
+        }
+        if (operationKind is UiOperationKind.RemovingForeignUnlock or
+            UiOperationKind.PreparingTurboBoost or
+            UiOperationKind.InstallingTurboBoostUnlock or
+            UiOperationKind.MeasuringTurboBoostComparison or
+            UiOperationKind.TuningUndervolt or
+            UiOperationKind.UpdatingTurboCheckDriver)
         {
             SetNotice(TurboBoostNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind is UiOperationKind.UpdatingBootLogo or UiOperationKind.UpdatingBeeper)
+        if (operationKind is UiOperationKind.UpdatingBeeper or UiOperationKind.UpdatingLogo or
+            UiOperationKind.UpdatingSmartFan)
         {
             SetNotice(PersonalizationNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind == UiOperationKind.UpdatingTpmDebugDriver)
+        if (operationKind is UiOperationKind.LoadingIntelEngineDonor or
+            UiOperationKind.PreparingIntelEngineImage or
+            UiOperationKind.FlashingIntelEngine)
         {
-            SetNotice(TpmNoticeBar, title, message, severity);
+            SetNotice(IntelMeNoticeBar, title, message, severity);
             return;
         }
         if (operationKind is UiOperationKind.SavingImage or UiOperationKind.FlashingImage)
@@ -1517,6 +1747,10 @@ public sealed partial class MainWindow : Window
 
         activeImage = image;
         activeSource = source;
+        if (source != ImageSourceKind.UpdatedImage)
+        {
+            activeOriginalSource = source;
+        }
         activeDumpRegions = source == ImageSourceKind.UpdatedImage
             ? previousDumpRegions
             : dumpRegions?.ToArray() ?? [];
@@ -1651,15 +1885,18 @@ public sealed partial class MainWindow : Window
         Results.Children.Clear();
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
-        TurboBoostResults.Children.Clear();
+        ReBarResults.Children.Clear();
+        ReBarNoticeBar.IsOpen = false;
+        ClearTurboBoostDetails();
         PersonalizationResults.Children.Clear();
+        IntelMeResults.Children.Clear();
         TpmResults.Children.Clear();
         SaveResults.Children.Clear();
         SecureBootIssueHost.Children.Clear();
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
-        TpmNoticeBar.IsOpen = false;
+        IntelMeNoticeBar.IsOpen = false;
         SaveNoticeBar.IsOpen = false;
 
         var summary = Card(Results, text["Summary"]);
@@ -1689,9 +1926,9 @@ public sealed partial class MainWindow : Window
                 .Where(region => region.Kind != FlashRegionKind.ME)
                 .ToArray();
 
-            // Intel ME is intentionally outside the application's modification scope.
-            // Keep the internal PartialSpi metadata truthful, but do not surface ME-only
-            // read restrictions as a user-facing problem.
+            // An unreadable Engine region is not fatal for a BIOS dump. Keep PartialSpi
+            // metadata truthful, hide the Intel ME page for that dump, and surface only
+            // unreadable regions that prevent normal BIOS analysis/modification.
             bool managementEngineIsTheOnlyUnreadableRegion =
                 unreadableRegions.Length > 0 && relevantUnreadableRegions.Length == 0;
             if (!managementEngineIsTheOnlyUnreadableRegion)
@@ -1709,13 +1946,13 @@ public sealed partial class MainWindow : Window
         SecureBootReport secureBootReport = image.ManagedSecureBoot ?? image.SecureBoot;
         ShowSecureBootOverview(secureBootReport);
         ShowDriverOverview(image.UefiDrivers);
-        ShowTurboBoostOverview(image.TurboBoostUnlock);
+        ShowTurboBoostOverview(image);
         ShowPersonalizationOverview(image.Personalization);
+        RenderIntelMePage();
         ShowPersonalizationDetails(image.Personalization);
         if (TpmUiEnabled)
         {
             ShowTpmOverview(image.TpmFirmware);
-            ShowTpmDetails(image.TpmFirmware);
         }
         ShowSaveDetails(image);
 
@@ -1757,7 +1994,8 @@ public sealed partial class MainWindow : Window
 
         ShowSecureBootDetails(secureBootReport, image.ManagedSecureBoot is not null);
         ShowDriverDetails(image.UefiDrivers);
-        ShowTurboBoostDetails(image.TurboBoostUnlock);
+        ShowReBarDetails(image);
+        ShowTurboBoostDetails(image);
     }
 
     private void ShowFirmwareImageIdentity()

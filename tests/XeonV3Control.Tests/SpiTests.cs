@@ -28,6 +28,19 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    public void UsesOptimizedDataWindowTransportWhenAvailable()
+    {
+        var registers = new Registers();
+        var optimized = new OptimizedRegisters(registers);
+
+        FirmwareReadSnapshot snapshot = new X99SpiReader(optimized).ReadFirmware(null, CancellationToken.None);
+
+        CollectionAssert.AreEqual(registers.Flash, snapshot.Data);
+        Assert.AreEqual(registers.Cycles, optimized.DataWindowReads);
+        Assert.AreEqual(0, optimized.IndividualDataRegisterReads);
+    }
+
+    [TestMethod]
     public void UnreadableManagementEngineProducesExplicitPartialSpiImage()
     {
         var fake = new Registers
@@ -45,6 +58,24 @@ public sealed class SpiTests
         Assert.IsTrue(snapshot.Data.AsSpan((int)me.Start, me.Length).ToArray().All(value => value == byte.MaxValue));
         Assert.IsTrue(snapshot.Regions.Single(region => region.Kind == FlashRegionKind.Descriptor).Readable);
         Assert.IsTrue(snapshot.Regions.Single(region => region.Kind == FlashRegionKind.BIOS).Readable);
+    }
+
+    [TestMethod]
+    public void PersistentManagementEngineCycleErrorStillProducesVerifiedPartialSpiShape()
+    {
+        var fake = new Registers { CycleErrorAddress = Registers.MeStart };
+
+        FirmwareReadSnapshot snapshot = new X99SpiReader(fake).ReadFirmware(null, CancellationToken.None);
+
+        Assert.AreEqual(FirmwareReadScope.PartialSpi, snapshot.Scope);
+        FirmwareRegionReadStatus me = snapshot.Regions.Single(region => region.Kind == FlashRegionKind.ME);
+        FirmwareRegionReadStatus bios = snapshot.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        Assert.IsFalse(me.Readable);
+        Assert.IsTrue(bios.Readable);
+        Assert.IsTrue(snapshot.Data.AsSpan((int)me.Start, me.Length).ToArray().All(value => value == byte.MaxValue));
+        CollectionAssert.AreEqual(
+            fake.Flash.AsSpan((int)bios.Start, bios.Length).ToArray(),
+            snapshot.Data.AsSpan((int)bios.Start, bios.Length).ToArray());
     }
 
     [TestMethod]
@@ -114,6 +145,22 @@ public sealed class SpiTests
             new X99SpiReader(fake).ReadFirmware(null, CancellationToken.None));
 
         Assert.AreEqual(OperationError.SpiBusy, error.Message);
+        Assert.AreEqual(0, fake.Cycles);
+    }
+
+    [TestMethod]
+    public void StaleCompletionStatusIsRejectedBeforeStartingNewCycle()
+    {
+        var fake = new Registers
+        {
+            Status = X99Platform.Spi.DescriptorValid | X99Platform.Spi.CycleDone,
+            IgnoreCompletionStatusClear = true
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiReader(fake).ReadFirmware(null, CancellationToken.None));
+
+        Assert.AreEqual(OperationError.SpiStatusClearFailed, error.Message);
         Assert.AreEqual(0, fake.Cycles);
     }
 
@@ -214,6 +261,17 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    public void ManagementEngineRegionUsesItsOwnDescriptorIndex()
+    {
+        uint register = EncodeRegion(WritableRegisters.EngineStart, WritableRegisters.EngineEndExclusive);
+
+        var region = X99SpiReader.DecodeFlashRegion(FlashRegionKind.ME, register);
+
+        Assert.AreEqual(WritableRegisters.EngineStart, region.Start);
+        Assert.AreEqual(WritableRegisters.EngineLength, region.Length);
+    }
+
+    [TestMethod]
     public void RegionAboveHardwareSequencingAddressLimitIsRejected()
     {
         uint register = EncodeRegion(Registers.BiosStart, X99Platform.Spi.MaximumHardwareSequenceAddressExclusive + 0x1000);
@@ -236,6 +294,402 @@ public sealed class SpiTests
         Assert.Throws<InvalidDataException>(() => X99SpiReader.DecodeBiosRegion(register));
     }
 
+    [TestMethod]
+    public async Task FlashCompatibilityIgnoresBoardAndBiosFamilyMetadataWhenBootStructureMatches()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] full = await File.ReadAllBytesAsync(path);
+        BiosImage fullImage = BiosImageLoader.Analyze(full);
+        FlashRegion biosRegion = fullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = full.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(bios);
+
+        FirmwareImageIdentity alternateIdentity = new(
+            "American Megatrends, Inc.",
+            "SOME_OTHER_CHINESE_X99_BIOS",
+            null,
+            "Another vendor",
+            "Another compatible X99 board",
+            "rev.X",
+            null);
+        BiosImage currentImage = targetImage with { FirmwareIdentity = alternateIdentity };
+
+        bool compatible = X99SpiFlasher.FirmwareBootCompatibilityForFlash(
+            bios, currentImage, bios, targetImage, CancellationToken.None, out string evidence);
+
+        Assert.IsTrue(compatible, evidence);
+        StringAssert.Contains(evidence, "boot-compatibility:");
+        Assert.IsFalse(evidence.Contains("board", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public async Task FlashCompatibilityAcceptsCx99De78ToX9F8PWhenBootStructureMatches()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] full = await File.ReadAllBytesAsync(path);
+        BiosImage fullImage = BiosImageLoader.Analyze(full);
+        FlashRegion biosRegion = fullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = full.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(bios);
+        BiosImage currentImage = targetImage with
+        {
+            FirmwareIdentity = new FirmwareImageIdentity(
+                "American Megatrends, Inc.", "CX99DE78", null, null, null, null, null)
+        };
+
+        bool compatible = X99SpiFlasher.FirmwareBootCompatibilityForFlash(
+            bios, currentImage, bios, targetImage, CancellationToken.None, out string evidence);
+
+        Assert.IsTrue(compatible, evidence);
+        StringAssert.Contains(evidence, "x99Target=1");
+    }
+
+    [TestMethod]
+    public async Task FlashCompatibilityRejectsTargetWithErasedResetVector()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] full = await File.ReadAllBytesAsync(path);
+        BiosImage fullImage = BiosImageLoader.Analyze(full);
+        FlashRegion biosRegion = fullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] current = full.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        byte[] target = current.ToArray();
+        target.AsSpan(target.Length - 16, 16).Fill(0xFF);
+        BiosImage currentImage = BiosImageLoader.Analyze(current);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+
+        bool compatible = X99SpiFlasher.FirmwareBootCompatibilityForFlash(
+            current, currentImage, target, targetImage, CancellationToken.None, out string evidence);
+
+        Assert.IsFalse(compatible);
+        StringAssert.Contains(evidence, "target-boot-structure:reset-vector-invalid");
+    }
+
+    [TestMethod]
+    public async Task FlashCompatibilityRejectsTargetWithoutX99PlatformEvidence()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] full = await File.ReadAllBytesAsync(path);
+        BiosImage fullImage = BiosImageLoader.Analyze(full);
+        FlashRegion biosRegion = fullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = full.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage currentImage = BiosImageLoader.Analyze(bios);
+        BiosImage targetImage = currentImage with
+        {
+            Markers = [],
+            TurboBoostUnlock = TurboBoostUnlockReport.Empty
+        };
+
+        bool compatible = X99SpiFlasher.FirmwareBootCompatibilityForFlash(
+            bios, currentImage, bios, targetImage, CancellationToken.None, out string evidence);
+
+        Assert.IsFalse(compatible);
+        StringAssert.Contains(evidence, "target-platform-evidence:x99-or-haswell-ep-not-found");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonIgnoresNestedFirmwareVolumeDiscoveryDifferences()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        FirmwareVolume outer = FindFirstTopLevelVolume(image.Volumes);
+        Assert.IsTrue(outer.Length >= 0x1000);
+        var nested = new FirmwareVolume(
+            outer.Offset + 0x100,
+            0x100,
+            Guid.Parse("11111111-2222-3333-4444-555555555555"),
+            true);
+        BiosImage withNestedDiscovery = image with
+        {
+            Volumes = image.Volumes.Concat([nested]).ToArray()
+        };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            source, image, source, withNestedDiscovery, out _, out _);
+
+        Assert.IsTrue(compatible,
+            "Nested FV discovery differences inside an otherwise identical top-level FV must not block flashing.");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonStillRejectsTopLevelFirmwareVolumeGeometryChange()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        FirmwareVolume first = FindFirstTopLevelVolume(image.Volumes);
+        FirmwareVolume changed = first with { Length = first.Length - 0x100 };
+        FirmwareVolume[] volumes = image.Volumes
+            .Select(volume => volume == first ? changed : volume)
+            .ToArray();
+        BiosImage changedLayout = image with { Volumes = volumes };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            source, image, source, changedLayout, out _, out _);
+
+        Assert.IsFalse(compatible);
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonStillRejectsTopLevelFirmwareVolumeHeaderChange()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        FirmwareVolume first = FindFirstTopLevelVolume(image.Volumes);
+        byte[] target = source.ToArray();
+        int attributesOffset = checked((int)first.Offset) + UefiFirmwareSpecification.FirmwareVolumeAttributesOffset;
+        target[attributesOffset] ^= 0x01;
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            source, image, target, image, out _, out _);
+
+        Assert.IsFalse(compatible);
+    }
+
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonIgnoresDuplicateVolumeDiscoveryRecords()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        FirmwareVolume duplicate = image.Volumes[0];
+        BiosImage withDuplicate = image with
+        {
+            Volumes = image.Volumes.Concat([duplicate]).ToArray()
+        };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            source, image, source, withDuplicate, out _, out _);
+
+        Assert.IsTrue(compatible,
+            "Duplicate discovery records for the same FV must not be treated as a different flash layout.");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonAllowsStructurallyMatchingLiveOnlyBootFvInErasedTargetSlot()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage full = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = full.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] target = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        FirmwareVolume[] targetTopLevel = FindTopLevelVolumes(targetImage.Volumes);
+        Assert.AreEqual(3, targetTopLevel.Length);
+        Assert.AreEqual(0L, targetTopLevel[0].Offset);
+        Assert.AreEqual(0x40000L, targetTopLevel[0].Length);
+        Assert.IsTrue(target.AsSpan(0x40000, 0x40000).ToArray().All(value => value == 0xFF));
+
+        byte[] current = target.ToArray();
+        current.AsSpan(0, 0x40000).CopyTo(current.AsSpan(0x40000, 0x40000));
+        BiosImage currentImage = BiosImageLoader.Analyze(current);
+        FirmwareVolume[] currentTopLevel = FindTopLevelVolumes(currentImage.Volumes);
+        Assert.AreEqual(4, currentTopLevel.Length);
+        Assert.AreEqual(0x40000L, currentTopLevel[1].Offset);
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            current, currentImage, target, targetImage, out string currentTopology, out string targetTopology);
+
+        Assert.IsTrue(compatible,
+            $"A structurally matching live-only boot FV in an erased catalog slot must be tolerated when later anchors match. " +
+            $"Current={currentTopology}; target={targetTopology}");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonAllowsContentDifferentLiveOnlyBootFvWhenStableHeaderMatches()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage full = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = full.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] target = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+
+        byte[] current = target.ToArray();
+        current.AsSpan(0, 0x40000).CopyTo(current.AsSpan(0x40000, 0x40000));
+        current[0x40000 + 0x1000] ^= 0x01;
+        BiosImage currentImage = BiosImageLoader.Analyze(current);
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            current, currentImage, target, targetImage, out _, out _);
+
+        Assert.IsTrue(compatible,
+            "A live-only boot FV may carry different payload bytes when geometry, filesystem, stable header, erased target slot and later anchors all match.");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonRejectsLiveOnlyExtraFvWhenTargetSlotIsNotErased()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage full = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = full.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] target = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        target[0x88000] = 0x00; // any non-erased byte anywhere in the catalog gap must block the exception
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+
+        byte[] current = target.ToArray();
+        current.AsSpan(0, 0x40000).CopyTo(current.AsSpan(0x40000, 0x40000));
+        BiosImage currentImage = BiosImageLoader.Analyze(current);
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            current, currentImage, target, targetImage, out _, out _);
+
+        Assert.IsFalse(compatible,
+            "The live-only boot-FV exception must not activate unless the corresponding target slot is fully erased.");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonAllowsSingleMissingLeadingBootFvWhenLaterAnchorsMatch()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage analyzedFullImage = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = analyzedFullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(bios);
+        FirmwareVolume[] topLevel = FindTopLevelVolumes(targetImage.Volumes);
+        Assert.AreEqual(3, topLevel.Length);
+        Assert.AreEqual(0L, topLevel[0].Offset);
+
+        long missingEnd = checked(topLevel[0].Offset + topLevel[0].Length);
+        BiosImage currentImage = targetImage with
+        {
+            Volumes = targetImage.Volumes
+                .Where(volume => volume.Offset < topLevel[0].Offset || volume.Offset >= missingEnd)
+                .ToArray()
+        };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            bios, currentImage, bios, targetImage, out string currentTopology, out string targetTopology);
+
+        Assert.IsTrue(compatible,
+            $"A single undiscoverable leading boot FV must be tolerated when two later outer FVs match exactly. " +
+            $"Current={currentTopology}; target={targetTopology}");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonRejectsMissingMiddleTopLevelFv()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage analyzedFullImage = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = analyzedFullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(bios);
+        FirmwareVolume[] topLevel = FindTopLevelVolumes(targetImage.Volumes);
+        Assert.AreEqual(3, topLevel.Length);
+
+        long missingEnd = checked(topLevel[1].Offset + topLevel[1].Length);
+        BiosImage currentImage = targetImage with
+        {
+            Volumes = targetImage.Volumes
+                .Where(volume => volume.Offset < topLevel[1].Offset || volume.Offset >= missingEnd)
+                .ToArray()
+        };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            bios, currentImage, bios, targetImage, out _, out _);
+
+        Assert.IsFalse(compatible, "A missing middle/top-level FV must remain a hard layout mismatch.");
+    }
+
+    [TestMethod]
+    public async Task FlashTopologyComparisonRejectsMissingLeadingFvsWithOnlyOneSharedAnchor()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] fullImage = await File.ReadAllBytesAsync(path);
+        BiosImage analyzedFullImage = BiosImageLoader.Analyze(fullImage);
+        FlashRegion biosRegion = analyzedFullImage.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+        byte[] bios = fullImage.AsSpan(checked((int)biosRegion.Offset), checked((int)biosRegion.Length)).ToArray();
+        BiosImage targetImage = BiosImageLoader.Analyze(bios);
+        FirmwareVolume[] topLevel = FindTopLevelVolumes(targetImage.Volumes);
+        Assert.AreEqual(3, topLevel.Length);
+
+        long secondEnd = checked(topLevel[1].Offset + topLevel[1].Length);
+        BiosImage currentImage = targetImage with
+        {
+            Volumes = targetImage.Volumes
+                .Where(volume => volume.Offset >= secondEnd)
+                .ToArray()
+        };
+
+        bool compatible = X99SpiFlasher.TopLevelFirmwareVolumeTopologyCompatible(
+            bios, currentImage, bios, targetImage, out _, out _);
+
+        Assert.IsFalse(compatible,
+            "The leading-FV repair exception must not activate when fewer than two exact outer-FV anchors remain.");
+    }
+
+    private static FirmwareVolume[] FindTopLevelVolumes(IReadOnlyList<FirmwareVolume> volumes)
+    {
+        return volumes
+            .GroupBy(volume => (volume.Offset, volume.Length, volume.FileSystem))
+            .Select(group => group.First())
+            .Where(candidate =>
+            {
+                long candidateEnd = checked(candidate.Offset + candidate.Length);
+                return !volumes.Any(outer =>
+                    outer != candidate &&
+                    outer.Offset >= 0 && outer.Length > 0 &&
+                    outer.Offset <= candidate.Offset &&
+                    checked(outer.Offset + outer.Length) >= candidateEnd &&
+                    (outer.Offset != candidate.Offset || outer.Length != candidate.Length));
+            })
+            .OrderBy(volume => volume.Offset)
+            .ThenByDescending(volume => volume.Length)
+            .ToArray();
+    }
+
+    private static FirmwareVolume FindFirstTopLevelVolume(IReadOnlyList<FirmwareVolume> volumes)
+    {
+        foreach (FirmwareVolume candidate in volumes.OrderBy(volume => volume.Offset))
+        {
+            long candidateEnd = checked(candidate.Offset + candidate.Length);
+            bool nested = volumes.Any(outer =>
+                outer != candidate &&
+                outer.Offset >= 0 && outer.Length > 0 &&
+                outer.Offset <= candidate.Offset &&
+                checked(outer.Offset + outer.Length) >= candidateEnd &&
+                (outer.Offset != candidate.Offset || outer.Length != candidate.Length));
+            if (!nested)
+            {
+                return candidate;
+            }
+        }
+
+        throw new AssertFailedException("No top-level firmware volume found in test image.");
+    }
+
+
+    [TestMethod]
+    public async Task FlasherPreservesContentDifferentLiveOnlyBootFvInsteadOfErasingIt()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] target = await File.ReadAllBytesAsync(path);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        BiosImageLoader.EnsureValidBiosImage(targetImage);
+
+        byte[] current = target.ToArray();
+        int biosBase = checked((int)WritableRegisters.BiosStart);
+        current.AsSpan(biosBase, 0x40000).CopyTo(current.AsSpan(biosBase + 0x40000, 0x40000));
+        current[biosBase + 0x40000 + 0x1000] ^= 0x01;
+        current[biosBase + 0x88000] = 0x5A; // opaque live byte inside the otherwise-erased catalog gap
+        var registers = new WritableRegisters(current);
+
+        FirmwareFlashResult result = new X99SpiFlasher(registers).FlashBios(target, targetImage);
+
+        Assert.AreEqual(0, result.ChangedSectors,
+            "The structurally matching live-only boot FV must be preserved rather than erased to match the catalog gap.");
+        Assert.AreEqual(0, registers.EraseCycles);
+        CollectionAssert.AreEqual(current, registers.Flash);
+        Assert.AreNotEqual(registers.Flash[biosBase + 0x1000], registers.Flash[biosBase + 0x40000 + 0x1000],
+            "The preservation path must not require live-only FV content to mirror the first boot FV.");
+        Assert.AreEqual(0x5A, registers.Flash[biosBase + 0x88000],
+            "Opaque live bytes in the erased catalog gap must be preserved with the live-only boot FV.");
+    }
 
     [TestMethod]
     public async Task FlasherWritesOnlyChangedBiosSectorsAndVerifiesFinalImage()
@@ -243,9 +697,9 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
         Assert.IsTrue(plan.CanExecute);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         BiosImageLoader.EnsureValidBiosImage(targetImage);
         var registers = new WritableRegisters(source);
@@ -259,13 +713,52 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task FlasherEnforcesAbsoluteSectorAllowListBeforeAnyErase(int mode)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var allowed = new HashSet<uint>();
+        for (int offset = (int)WritableRegisters.BiosStart; offset < source.Length; offset += 4096)
+        {
+            if (!source.AsSpan(offset, 4096).SequenceEqual(target.AsSpan(offset, 4096)))
+                allowed.Add((uint)offset);
+        }
+        Assert.IsTrue(allowed.Count > 1);
+        if (mode == 0) allowed.Clear();
+        if (mode == 1) allowed.Remove(allowed.Max());
+        var registers = new WritableRegisters(source);
+        if (mode == 2)
+        {
+            FirmwareFlashResult result = new X99SpiFlasher(registers).FlashBios(target, targetImage,
+                allowedSectorAddresses: allowed);
+            Assert.AreEqual(allowed.Count, result.ChangedSectors);
+            CollectionAssert.AreEqual(target, registers.Flash);
+        }
+        else
+        {
+            Assert.Throws<IOException>(() => new X99SpiFlasher(registers).FlashBios(target, targetImage,
+                allowedSectorAddresses: allowed));
+            Assert.AreEqual(0, registers.EraseCycles);
+            Assert.AreEqual((byte)0x08, registers.BiosControl);
+            CollectionAssert.AreEqual(source, registers.Flash);
+        }
+    }
+
+    [TestMethod]
     public async Task FlasherAllowsUnlockedProtectionConfigurationWhenItRemainsStable()
     {
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source)
         {
@@ -285,8 +778,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source);
         registers.OnFirstErase = () => registers.Permissions ^= X99Platform.Spi.DescriptorRegionReadAccess;
@@ -310,8 +803,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source);
         int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
@@ -333,8 +826,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source)
         {
@@ -356,8 +849,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         BiosImageLoader.EnsureValidBiosImage(targetImage);
         var registers = new WritableRegisters(source);
@@ -381,8 +874,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source) { BiosControl = 0x08 };
 
@@ -398,8 +891,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source)
         {
@@ -420,8 +913,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source)
         {
@@ -433,7 +926,43 @@ public sealed class SpiTests
 
         Assert.AreEqual(OperationError.FlashSmmWriteProtectionEnabled, error.Message);
         Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
         CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SmmBwpAfterEraseStopsProgrammingAndReportsInterruption(bool appearsWhenBiosWeIsReenabled)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source) { BiosControl = X99Platform.BiosLockEnable };
+        registers.OnFirstErase = () =>
+        {
+            if (appearsWhenBiosWeIsReenabled)
+            {
+                registers.BiosControl = (byte)(registers.BiosControl & ~X99Platform.BiosWriteEnable);
+                registers.OnBiosWriteEnabled = () => registers.BiosControl |= X99Platform.SmmBiosWriteProtection;
+            }
+            else
+            {
+                registers.BiosControl |= X99Platform.SmmBiosWriteProtection;
+            }
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashSmmWriteProtectionAfterErase, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.AreEqual((byte)(X99Platform.BiosLockEnable | X99Platform.SmmBiosWriteProtection),
+            registers.BiosControl);
     }
 
     [TestMethod]
@@ -442,8 +971,8 @@ public sealed class SpiTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
-        TpmDebugDriverPlan plan = TpmDebugDriverImageUpdater.Plan(source, sourceImage);
-        byte[] target = TpmDebugDriverImageUpdater.Apply(source, plan);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
         BiosImage targetImage = BiosImageLoader.Analyze(target);
         var registers = new WritableRegisters(source)
         {
@@ -455,6 +984,125 @@ public sealed class SpiTests
             new X99SpiFlasher(registers).FlashBios(target, targetImage));
 
         Assert.AreEqual(OperationError.FlashBiosWriteEnableUnavailable, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+
+    [TestMethod]
+    public async Task LiveEngineReaderReportsDescriptorDefinedSourceWithoutWriting()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        var registers = new WritableRegisters(source) { BiosControl = 0x08 };
+
+        LiveIntelEngineFirmwareReport live = new X99SpiFlasher(registers).ReadLiveEngineFirmware();
+
+        Assert.AreEqual(WritableRegisters.EngineStart, live.RegionStart);
+        Assert.AreEqual(WritableRegisters.EngineLength, live.RegionLength);
+        Assert.AreEqual(sourceImage.IntelEngineFirmware.RegionSha256, live.Firmware.RegionSha256);
+        Assert.AreEqual("3.1.3.72", live.Firmware.Version);
+        Assert.IsTrue(live.IsKnownRepairSource);
+        Assert.IsFalse(live.MatchesRepairDonor);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual((byte)0x08, registers.BiosControl);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task LiveEngineReaderRequiresMeReadPermissionBeforeDataCycles()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        var registers = new WritableRegisters(source);
+        registers.Permissions &= ~(1u << (int)FlashRegionKind.ME);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).ReadLiveEngineFirmware());
+
+        Assert.AreEqual(OperationError.ReadProtected, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task EngineFlasherWritesOnlyDescriptorDefinedEngineRegionWithoutBiosWe()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        TpmBiosRepairPlan repairPlan = TpmBiosRepairPlanner.Plan(source, sourceImage);
+        Assert.AreEqual(TpmBiosRepairDisposition.Ready, repairPlan.Disposition);
+        byte[] target = TpmBiosRepairImageUpdater.Apply(source, repairPlan);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        BiosImageLoader.EnsureValidBiosImage(targetImage);
+        var registers = new WritableRegisters(source) { BiosControl = 0x08 };
+
+        FirmwareRegionFlashResult result = new X99SpiFlasher(registers).FlashEngine(target, targetImage);
+
+        Assert.AreEqual(FlashRegionKind.ME, result.Region);
+        Assert.IsTrue(result.ChangedSectors > 0);
+        Assert.AreEqual((byte)0x08, registers.BiosControl, "Engine flashing must not toggle BIOSWE.");
+        CollectionAssert.AreEqual(target, registers.Flash);
+        CollectionAssert.AreEqual(
+            source.AsSpan((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength).ToArray(),
+            registers.Flash.AsSpan((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength).ToArray());
+    }
+
+    [TestMethod]
+    public async Task EngineFlasherRequiresMeReadAndWritePermissionBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = TpmBiosRepairImageUpdater.Apply(source, TpmBiosRepairPlanner.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.ME));
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashEngine(target, targetImage));
+
+        Assert.AreEqual(OperationError.WriteProtected, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task EngineFlasherRejectsUnknownLiveEngineBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = TpmBiosRepairImageUpdater.Apply(source, TpmBiosRepairPlanner.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.Flash[(int)WritableRegisters.EngineStart + 0x2000] ^= 0x01;
+
+        InvalidDataException error = Assert.Throws<InvalidDataException>(() =>
+            new X99SpiFlasher(registers).FlashEngine(target, targetImage));
+
+        Assert.AreEqual(TpmBiosRepairReason.EngineVersionUnsupported, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+    }
+
+    [TestMethod]
+    public async Task EngineFlasherRejectsProtectedRangeOverlapBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = TpmBiosRepairImageUpdater.Apply(source, TpmBiosRepairPlanner.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.ProtectedRanges[0] = EncodeProtectedRange(
+            WritableRegisters.EngineStart, WritableRegisters.EngineStart + 4096u);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashEngine(target, targetImage));
+
+        Assert.AreEqual(OperationError.WriteProtected, error.Message);
         Assert.AreEqual(0, registers.EraseCycles);
         CollectionAssert.AreEqual(source, registers.Flash);
     }
@@ -480,8 +1128,11 @@ public sealed class SpiTests
         ((endField & X99Platform.Spi.RegionFieldMask) << 16);
 
 
-    private sealed class WritableRegisters : IX99SpiFlashAccess
+    private sealed class WritableRegisters : IX99SpiFlashAccess, ISpiDataWindowReader
     {
+        internal const uint EngineStart = 0x00001000;
+        internal const int EngineLength = 0x007FF000;
+        internal const uint EngineEndExclusive = EngineStart + EngineLength;
         internal const uint BiosStart = 0x00800000;
         internal const int BiosLength = 0x00800000;
         internal const uint BiosEndExclusive = BiosStart + BiosLength;
@@ -500,14 +1151,25 @@ public sealed class SpiTests
         internal byte[] Flash { get; }
         internal uint[] ProtectedRanges { get; } = new uint[X99Platform.Spi.ProtectedRangeCount];
         internal int EraseCycles { get; private set; }
+        internal int ProgramCycles { get; private set; }
         internal uint Status { get => status; set => status = value; }
-        internal uint Permissions { get; set; } = 1u << (8 + (int)FlashRegionKind.BIOS);
+        internal uint Permissions { get; set; } =
+            (1u << (int)FlashRegionKind.ME) |
+            (1u << (8 + (int)FlashRegionKind.ME)) |
+            (1u << (8 + (int)FlashRegionKind.BIOS));
         internal Action? OnFirstErase { get; set; }
+        internal Action? OnBiosWriteEnabled { get; set; }
         internal byte BiosControl { get; set; } = 0x08;
         internal bool RejectBiosWriteEnable { get; set; }
         internal bool FailFirstEraseCycle { get; set; }
 
         public byte ReadBiosControl() => BiosControl;
+
+        public void ReadDataWindow(Span<byte> destination)
+        {
+            Assert.AreEqual(X99Platform.Spi.TransferBytes, destination.Length);
+            dataWindow.AsSpan().CopyTo(destination);
+        }
 
         public void SetBiosWriteEnable(bool enabled)
         {
@@ -519,6 +1181,10 @@ public sealed class SpiTests
             BiosControl = enabled
                 ? (byte)(BiosControl | X99Platform.BiosWriteEnable)
                 : (byte)(BiosControl & ~X99Platform.BiosWriteEnable);
+            if (enabled)
+            {
+                OnBiosWriteEnabled?.Invoke();
+            }
         }
 
         public uint Read(int offset, int width)
@@ -537,6 +1203,11 @@ public sealed class SpiTests
             {
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
                 return EncodeRegion(BiosStart, BiosEndExclusive);
+            }
+            if (offset == X99Platform.Spi.ManagementEngineRegionRegister)
+            {
+                Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
+                return EncodeRegion(EngineStart, EngineEndExclusive);
             }
             if (offset >= X99Platform.Spi.ProtectedRange0Register &&
                 offset <= X99Platform.Spi.ProtectedRange4Register)
@@ -589,14 +1260,21 @@ public sealed class SpiTests
                 }
                 else if (value == X99Platform.Spi.ProgramCycleCommand)
                 {
-                    Assert.IsTrue((BiosControl & X99Platform.BiosWriteEnable) != 0,
-                        "Program cycle must not start with BIOSWE=0.");
+                    ProgramCycles++;
+                    if (address >= BiosStart)
+                    {
+                        Assert.IsTrue((BiosControl & X99Platform.BiosWriteEnable) != 0,
+                            "BIOS program cycle must not start with BIOSWE=0.");
+                    }
                     dataWindow.AsSpan().CopyTo(Flash.AsSpan(checked((int)address), X99Platform.Spi.TransferBytes));
                 }
                 else if (value == X99Platform.Spi.Erase4KCycleCommand)
                 {
-                    Assert.IsTrue((BiosControl & X99Platform.BiosWriteEnable) != 0,
-                        "Erase cycle must not start with BIOSWE=0.");
+                    if (address >= BiosStart)
+                    {
+                        Assert.IsTrue((BiosControl & X99Platform.BiosWriteEnable) != 0,
+                            "BIOS erase cycle must not start with BIOSWE=0.");
+                    }
                     Assert.AreEqual(0u, address & 0xFFFu);
                     EraseCycles++;
                     if (firstErase && FailFirstEraseCycle)
@@ -620,6 +1298,31 @@ public sealed class SpiTests
                 return;
             }
             throw new AssertFailedException($"Unexpected writable-register write at 0x{offset:X} width {width}.");
+        }
+    }
+
+    private sealed class OptimizedRegisters(Registers inner) : ISpiRegisters, ISpiDataWindowReader
+    {
+        internal int DataWindowReads { get; private set; }
+        internal int IndividualDataRegisterReads { get; private set; }
+
+        public uint Read(int offset, int width)
+        {
+            if (offset >= X99Platform.Spi.FlashData0Register &&
+                offset <= X99Platform.Spi.FlashDataLastRegister)
+            {
+                IndividualDataRegisterReads++;
+            }
+            return inner.Read(offset, width);
+        }
+
+        public void Write(int offset, int width, uint value) => inner.Write(offset, width, value);
+
+        public void ReadDataWindow(Span<byte> destination)
+        {
+            Assert.AreEqual(X99Platform.Spi.TransferBytes, destination.Length);
+            inner.Flash.AsSpan(checked((int)inner.Address), destination.Length).CopyTo(destination);
+            DataWindowReads++;
         }
     }
 
@@ -674,6 +1377,7 @@ public sealed class SpiTests
         public int CycleErrorsRemaining;
         public uint? CycleErrorAddress;
         public uint? AccessErrorAddress;
+        public bool IgnoreCompletionStatusClear;
         public int Cycles;
         public uint Address;
         public uint FirstAddress;
@@ -712,7 +1416,10 @@ public sealed class SpiTests
                 case X99Platform.Spi.HardwareStatusRegister:
                     Assert.AreEqual(X99Platform.Spi.WordWidth, width);
                     Assert.AreEqual(0u, value & ~X99Platform.Spi.CompletionStatusWriteOneToClear);
-                    Status &= ~value;
+                    if (!IgnoreCompletionStatusClear)
+                    {
+                        Status &= ~value;
+                    }
                     break;
                 case X99Platform.Spi.FlashAddressRegister:
                     Assert.AreEqual(X99Platform.Spi.DwordWidth, width);

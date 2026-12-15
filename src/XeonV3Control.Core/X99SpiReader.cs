@@ -10,6 +10,12 @@ public interface ISpiRegisters
     void Write(int offset, int width, uint value);
 }
 
+/// <summary>Optional transport optimization for reading the complete 64-byte SPI data window.</summary>
+public interface ISpiDataWindowReader
+{
+    void ReadDataWindow(Span<byte> destination);
+}
+
 /// <summary>Minimal additional capability required for a BIOS-region write.
 /// Implementations may change only BIOS_CNTL.BIOSWE; security policy bits stay read-only.</summary>
 public interface IX99SpiFlashAccess : ISpiRegisters
@@ -213,26 +219,29 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
         for (int offset = 0; offset < destination.Length; offset += X99Platform.Spi.TransferBytes)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if ((registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth) &
-                 X99Platform.Spi.CycleInProgress) != 0)
-            {
-                throw new IOException(OperationError.SpiBusy);
-            }
 
             // Only controller state required for an SPI read cycle is touched. No erase/write opcode,
             // BIOS_CNTL, FRAP, protected range or lock register is modified.
             uint address = checked(start + (uint)offset);
             ExecuteReadCycle(address);
 
-            for (int word = 0; word < X99Platform.Spi.TransferDwords; word++)
+            Span<byte> dataWindow = destination.Slice(offset, X99Platform.Spi.TransferBytes);
+            if (registers is ISpiDataWindowReader bulkReader)
             {
-                BinaryPrimitives.WriteUInt32LittleEndian(
-                    destination.Slice(
-                        offset + word * X99Platform.Spi.DwordWidth,
-                        X99Platform.Spi.DwordWidth),
-                    registers.Read(
-                        X99Platform.Spi.FlashData0Register + word * X99Platform.Spi.DwordWidth,
-                        X99Platform.Spi.DwordWidth));
+                bulkReader.ReadDataWindow(dataWindow);
+            }
+            else
+            {
+                for (int word = 0; word < X99Platform.Spi.TransferDwords; word++)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(
+                        dataWindow.Slice(
+                            word * X99Platform.Spi.DwordWidth,
+                            X99Platform.Spi.DwordWidth),
+                        registers.Read(
+                            X99Platform.Spi.FlashData0Register + word * X99Platform.Spi.DwordWidth,
+                            X99Platform.Spi.DwordWidth));
+                }
             }
 
             if (offset % X99Platform.Spi.ProgressReportIntervalBytes == 0)
@@ -256,10 +265,23 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
 
             // HSFS is a 16-bit register on Wellsburg. Clear only the RW1C completion bits
             // with a 16-bit access before every transaction; byte writes are not used here.
+            uint completionStatus = before & X99Platform.Spi.CompletionStatusWriteOneToClear;
             registers.Write(
                 X99Platform.Spi.HardwareStatusRegister,
                 X99Platform.Spi.WordWidth,
-                before & X99Platform.Spi.CompletionStatusWriteOneToClear);
+                completionStatus);
+
+            // A stale FDONE would make WaitForRead accept the previous transaction and copy
+            // the old FDATA window. Verify the RW1C write before changing FADDR or asserting
+            // FGO so every accepted completion belongs to the transaction below.
+            uint cleared = registers.Read(
+                X99Platform.Spi.HardwareStatusRegister,
+                X99Platform.Spi.WordWidth);
+            if ((cleared & X99Platform.Spi.CompletionStatusWriteOneToClear) != 0)
+            {
+                throw CreateReadFailure(OperationError.SpiStatusClearFailed, address, cleared, attempt);
+            }
+
             registers.Write(
                 X99Platform.Spi.FlashAddressRegister,
                 X99Platform.Spi.DwordWidth,
@@ -328,12 +350,24 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
         (error is IOException && error.Message == OperationError.SpiCycleError) ||
         (error is TimeoutException && error.Message == OperationError.SpiTimeout);
 
-    public static (uint Start, int Length) DecodeBiosRegion(uint value)
+    public static (uint Start, int Length) DecodeBiosRegion(uint value) =>
+        DecodeFlashRegion(FlashRegionKind.BIOS, value);
+
+    public static (uint Start, int Length) DecodeFlashRegion(FlashRegionKind kind, uint value)
     {
-        SpiRegionDefinition? region = DecodeRegion(1, value);
-        if (region is null || region.Kind != FlashRegionKind.BIOS)
+        int index = (int)kind;
+        if (index is < 0 or >= X99Platform.Spi.FlashRegionCount)
         {
-            throw new InvalidDataException(FirmwareValidationError.InvalidBiosRegion);
+            throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+
+        SpiRegionDefinition? region = DecodeRegion(index, value);
+        if (region is null || region.Kind != kind)
+        {
+            throw new InvalidDataException(
+                kind == FlashRegionKind.BIOS
+                    ? FirmwareValidationError.InvalidBiosRegion
+                    : FirmwareValidationError.InvalidDescriptor);
         }
 
         return (region.Start, region.Length);

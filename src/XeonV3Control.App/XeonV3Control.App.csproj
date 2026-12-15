@@ -47,6 +47,7 @@
   </Target>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets/Badge*.png" LogicalName="TurboBoot.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Assets/XeonV3Control.ico" LogicalName="XeonV3Control.window-icon" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />

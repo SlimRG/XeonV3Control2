@@ -213,7 +213,7 @@ public static class FirmwarePackageLoader
         {
             stream.Position = start;
             using IArchive archive = ArchiveFactory.OpenArchive(stream, options);
-            ValidateArchiveMetadata(archive);
+            ValidateArchiveMetadata(archive, context.Token);
             if (archive.IsSolid || archive.Type == ArchiveType.SevenZip)
             {
                 using IReader reader = archive.ExtractAllEntries();
@@ -224,6 +224,7 @@ public static class FirmwarePackageLoader
                 foreach (IArchiveEntry entry in archive.Entries)
                 {
                     context.Token.ThrowIfCancellationRequested();
+                    context.RegisterEntry();
                     if (entry.IsDirectory)
                     {
                         continue;
@@ -265,21 +266,21 @@ public static class FirmwarePackageLoader
         };
     }
 
-    private static void ValidateArchiveMetadata(IArchive archive)
+    private static void ValidateArchiveMetadata(IArchive archive, CancellationToken token)
     {
         int entries = 0;
         long expandedBytes = 0;
         foreach (IArchiveEntry entry in archive.Entries)
         {
-            if (entry.IsDirectory)
-            {
-                continue;
-            }
-
+            token.ThrowIfCancellationRequested();
             entries++;
             if (entries > MaximumEntries)
             {
                 throw new InvalidDataException(OperationError.PackageLimits);
+            }
+            if (entry.IsDirectory)
+            {
+                continue;
             }
 
             long? size = SafeEntrySize(entry);
@@ -303,6 +304,7 @@ public static class FirmwarePackageLoader
         while (reader.MoveToNextEntry())
         {
             context.Token.ThrowIfCancellationRequested();
+            context.RegisterEntry();
             IEntry entry = reader.Entry;
             if (entry.IsDirectory)
             {
@@ -342,7 +344,6 @@ public static class FirmwarePackageLoader
         int depth,
         InspectionContext context)
     {
-        context.RegisterEntry();
         if (encrypted)
         {
             return;
@@ -508,12 +509,13 @@ public static class FirmwarePackageLoader
             using var inflater = new ZLibStream(input, CompressionMode.Decompress);
             volume = ReadBounded(inflater, checked((int)Math.Min(MaximumExpandedBytes, int.MaxValue)), context);
         }
-        catch (Exception error) when (error is InvalidDataException or IOException)
+        catch (Exception error) when (error is (InvalidDataException or IOException) &&
+            error.Message != OperationError.PackageLimits)
         {
             throw new InvalidDataException(OperationError.PackageUnreadable, error);
         }
 
-        IReadOnlyList<DellPfsEntry> entries = ParseDellPfsEntries(volume);
+        IReadOnlyList<DellPfsEntry> entries = ParseDellPfsEntries(volume, context);
         Dictionary<string, string> names = ParseDellPfsNames(entries);
         bool namedSystemBiosFound = false;
         foreach (DellPfsEntry entry in entries)
@@ -589,7 +591,7 @@ public static class FirmwarePackageLoader
         return false;
     }
 
-    private static IReadOnlyList<DellPfsEntry> ParseDellPfsEntries(byte[] volume)
+    private static IReadOnlyList<DellPfsEntry> ParseDellPfsEntries(byte[] volume, InspectionContext context)
     {
         if (volume.Length < 32 || !volume.AsSpan(0, 8).SequenceEqual(s_dellPfsHeaderTag))
         {
@@ -628,6 +630,8 @@ public static class FirmwarePackageLoader
         int position = 0;
         while (position < payload.Length)
         {
+            context.Token.ThrowIfCancellationRequested();
+            context.RegisterEntry();
             if (position + 0x38 > payload.Length)
             {
                 throw new InvalidDataException(OperationError.PackageUnreadable);
@@ -659,10 +663,6 @@ public static class FirmwarePackageLoader
             string guid = DellGuid(payload.Slice(position, 16));
             entries.Add(new DellPfsEntry(guid, data));
             position = checked(position + (int)totalSize);
-            if (entries.Count > MaximumEntries)
-            {
-                throw new InvalidDataException(OperationError.PackageLimits);
-            }
         }
         return entries;
     }

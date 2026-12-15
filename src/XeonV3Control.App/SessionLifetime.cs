@@ -11,12 +11,15 @@ internal enum TemporaryBiosArtifact
     ForeignUnlockRemoval,
     UefiDriverUpdate,
     PackageImport,
-    LargeBootLogo,
-    SmallAmiLogo,
     BeeperDisabled,
     BeeperEnabled,
-    TpmDebugInstall,
-    TpmDebugRemoval
+    StartupLogo,
+    TpmBiosRepair,
+    TurboCheckInstall,
+    TurboCheckUpdate,
+    TurboCheckRemoval,
+    TurboBoostPrepared,
+    TurboBoostUnlock
 }
 
 public sealed class SessionLifetime : IDisposable
@@ -96,12 +99,15 @@ public sealed class SessionLifetime : IDisposable
             TemporaryBiosArtifact.ForeignUnlockRemoval => ApplicationIdentity.ForeignUnlockRemovedArtifactPrefix,
             TemporaryBiosArtifact.UefiDriverUpdate => ApplicationIdentity.UefiDriverUpdatedArtifactPrefix,
             TemporaryBiosArtifact.PackageImport => ApplicationIdentity.PackageImportArtifactPrefix,
-            TemporaryBiosArtifact.LargeBootLogo => ApplicationIdentity.LargeBootLogoArtifactPrefix,
-            TemporaryBiosArtifact.SmallAmiLogo => ApplicationIdentity.SmallAmiLogoArtifactPrefix,
             TemporaryBiosArtifact.BeeperDisabled => ApplicationIdentity.BeeperDisabledArtifactPrefix,
             TemporaryBiosArtifact.BeeperEnabled => ApplicationIdentity.BeeperEnabledArtifactPrefix,
-            TemporaryBiosArtifact.TpmDebugInstall => ApplicationIdentity.TpmDebugInstalledArtifactPrefix,
-            TemporaryBiosArtifact.TpmDebugRemoval => ApplicationIdentity.TpmDebugRemovedArtifactPrefix,
+            TemporaryBiosArtifact.StartupLogo => ApplicationIdentity.StartupLogoArtifactPrefix,
+            TemporaryBiosArtifact.TpmBiosRepair => ApplicationIdentity.TpmBiosRepairedArtifactPrefix,
+            TemporaryBiosArtifact.TurboCheckInstall => ApplicationIdentity.TurboCheckInstalledArtifactPrefix,
+            TemporaryBiosArtifact.TurboCheckUpdate => ApplicationIdentity.TurboCheckUpdatedArtifactPrefix,
+            TemporaryBiosArtifact.TurboCheckRemoval => ApplicationIdentity.TurboCheckRemovedArtifactPrefix,
+            TemporaryBiosArtifact.TurboBoostPrepared => ApplicationIdentity.TurboBoostPreparedArtifactPrefix,
+            TemporaryBiosArtifact.TurboBoostUnlock => ApplicationIdentity.TurboBoostUnlockArtifactPrefix,
             _ => throw new ArgumentOutOfRangeException(nameof(artifact))
         };
         return Path.Combine(directory,

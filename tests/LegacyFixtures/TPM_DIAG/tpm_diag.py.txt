@@ -1,0 +1,1149 @@
+#!/usr/bin/env python3
+"""
+XeonV3Control2 / TPM_DIAG - read-only C610/X99 TPM + PCH diagnostic.
+
+This script runs on the investigated PC. It can operate standalone or coordinate
+with the laptop/ESP32 collector over the LAN.
+
+Read-only by construction:
+- exact pinned ThrottleStop_x64.sys SHA-256 and size are enforced;
+- physical-memory READ IOCTL 0x80006498 only;
+- PCI-config READ IOCTL 0x800064A0 only;
+- fixed allowlists for Wellsburg D31:F0 and TPM TIS/PTP registers;
+- no physical-memory write IOCTL, no PCI write IOCTL, no arbitrary address CLI.
+
+The script records LGMR (D31:F0 + 98h) as generic LPC state, but does not use it
+as the TPM selector: Intel C610/X99 documents FED40000h-FED4FFFFh separately
+as the dedicated TPM-on-LPC range. C610 selects TPM over LPC vs SPI using a PCH
+soft strap; the public datasheet does not identify a safe runtime selector bit.
+
+With a laptop collector, the optional forced test keeps the proven 100-second
+schedule: 10 s IDLE, then 9 x (5 s READ + 5 s IDLE), with acknowledged LAN
+phase changes before every READ/IDLE interval.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import ctypes
+from ctypes import wintypes
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import socket
+import time
+from typing import Optional
+
+from lan_sync import DEFAULT_PORT, ReliableUdpSender, discover_laptop
+
+
+EXPECTED_SHA256 = "16F83F056177C4EC24C7E99D01CA9D9D6713BD0497EEEDB777A3FFEFA99C97F0"
+EXPECTED_SIZE = 50216
+IOCTL_READ_PHYSICAL = 0x80006498
+IOCTL_READ_PCI_CONFIG = 0x800064A0
+
+TPM_TIS_BASE = 0xFED40000
+TPM_LOCALITY_STRIDE = 0x1000
+TPM_LOCALITY_COUNT = 5
+TPM_REGISTER_LAYOUT = {
+    "ACCESS": (0x0000, 1),
+    "STS": (0x0018, 4),
+    "DID_VID": (0x0F00, 4),
+    "INTERFACE_ID": (0x0030, 4),
+    "RID": (0x0F04, 1),
+}
+
+REGISTERS = {
+    "TPM_ACCESS": (TPM_TIS_BASE + 0x0000, 1),
+    "TPM_STS": (TPM_TIS_BASE + 0x0018, 4),
+    "TPM_DID_VID": (TPM_TIS_BASE + 0x0F00, 4),
+    "TPM_INTERFACE_ID": (TPM_TIS_BASE + 0x0030, 4),
+    "TPM_RID": (TPM_TIS_BASE + 0x0F04, 1),
+}
+for _locality in range(TPM_LOCALITY_COUNT):
+    _base = TPM_TIS_BASE + (_locality * TPM_LOCALITY_STRIDE)
+    for _reg_name, (_offset, _width) in TPM_REGISTER_LAYOUT.items():
+        REGISTERS[f"L{_locality}_{_reg_name}"] = (_base + _offset, _width)
+ALLOWED_READS = frozenset(REGISTERS.values())
+
+PCI_REGISTERS = {
+    "LPC_VID_DID": (0x00, 4),
+    "LPC_COMMAND_STATUS": (0x04, 4),
+    "PIRQ_ABCD": (0x60, 4),
+    "SIRQ_CNTL": (0x64, 1),
+    "PIRQ_EFGH": (0x68, 4),
+    "LPC_IO_DEC": (0x80, 2),
+    "LPC_EN": (0x82, 2),
+    "GEN1_DEC": (0x84, 4),
+    "GEN2_DEC": (0x88, 4),
+    "GEN3_DEC": (0x8C, 4),
+    "GEN4_DEC": (0x90, 4),
+    "LGMR": (0x98, 4),
+    "BIOS_CNTL": (0xDC, 1),
+    "RCBA": (0xF0, 4),
+}
+ALLOWED_PCI_READS = frozenset(PCI_REGISTERS.values())
+
+INITIAL_IDLE_SECONDS = 10.0
+BURST_SECONDS = 5.0
+IDLE_SECONDS = 5.0
+BURST_COUNT = 9
+MEASURED_TEST_SECONDS = INITIAL_IDLE_SECONDS + BURST_COUNT * (
+    BURST_SECONDS + IDLE_SECONDS
+)
+
+SC_MANAGER_CONNECT = 0x0001
+SC_MANAGER_CREATE_SERVICE = 0x0002
+SERVICE_QUERY_STATUS = 0x0004
+SERVICE_START = 0x0010
+SERVICE_STOP = 0x0020
+DELETE = 0x00010000
+SERVICE_KERNEL_DRIVER = 0x00000001
+SERVICE_DEMAND_START = 0x00000003
+SERVICE_ERROR_NORMAL = 0x00000001
+SERVICE_CONTROL_STOP = 0x00000001
+
+GENERIC_READ = 0x80000000
+FILE_SHARE_READ = 0x00000001
+OPEN_EXISTING = 3
+FILE_ATTRIBUTE_NORMAL = 0x00000080
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+ERROR_SERVICE_ALREADY_RUNNING = 1056
+ERROR_SERVICE_NOT_ACTIVE = 1062
+
+
+class SERVICE_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("dwServiceType", wintypes.DWORD),
+        ("dwCurrentState", wintypes.DWORD),
+        ("dwControlsAccepted", wintypes.DWORD),
+        ("dwWin32ExitCode", wintypes.DWORD),
+        ("dwServiceSpecificExitCode", wintypes.DWORD),
+        ("dwCheckPoint", wintypes.DWORD),
+        ("dwWaitHint", wintypes.DWORD),
+    ]
+
+
+@dataclass
+class BurstResult:
+    index: int
+    start_s: float
+    end_s: float
+    attempted: int
+    succeeded: int
+    errors: int
+    values: Counter[int]
+
+
+def require_windows_admin() -> None:
+    if os.name != "nt":
+        raise RuntimeError("This hardware test runs only on Windows.")
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        raise RuntimeError("Run CMD/Terminal as Administrator.")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest().upper()
+
+
+def resolve_driver(explicit: Optional[str]) -> Path:
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit))
+    script_dir = Path(__file__).resolve().parent
+    project_root = script_dir.parent
+    candidates.extend(
+        [
+            project_root / "third_party" / "ThrottleStop" / "ThrottleStop_x64.sys",
+            Path(
+                r"D:\Experiments\XeonV3Control2"
+                r"\third_party\ThrottleStop\ThrottleStop_x64.sys"
+            ),
+            script_dir / "ThrottleStop_x64.sys",
+        ]
+    )
+
+    for candidate in candidates:
+        candidate = candidate.expanduser()
+        if not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        actual_hash = sha256_file(resolved)
+        if actual_hash != EXPECTED_SHA256:
+            raise RuntimeError(
+                "ThrottleStop_x64.sys SHA-256 mismatch.\n"
+                f"File:     {resolved}\n"
+                f"Expected: {EXPECTED_SHA256}\n"
+                f"Actual:   {actual_hash}"
+            )
+        actual_size = resolved.stat().st_size
+        if actual_size != EXPECTED_SIZE:
+            raise RuntimeError(
+                f"ThrottleStop_x64.sys size mismatch: "
+                f"expected {EXPECTED_SIZE}, got {actual_size}."
+            )
+        return resolved
+
+    searched = "\n".join(f"  - {candidate}" for candidate in candidates)
+    raise FileNotFoundError(
+        "Pinned ThrottleStop_x64.sys not found. Searched:\n" + searched
+    )
+
+
+class WinApi:
+    def __init__(self) -> None:
+        self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        self.advapi32.OpenSCManagerW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+        ]
+        self.advapi32.OpenSCManagerW.restype = wintypes.HANDLE
+
+        self.advapi32.CreateServiceW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+        ]
+        self.advapi32.CreateServiceW.restype = wintypes.HANDLE
+
+        self.advapi32.StartServiceW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPCWSTR),
+        ]
+        self.advapi32.StartServiceW.restype = wintypes.BOOL
+
+        self.advapi32.ControlService.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(SERVICE_STATUS),
+        ]
+        self.advapi32.ControlService.restype = wintypes.BOOL
+
+        self.advapi32.DeleteService.argtypes = [wintypes.HANDLE]
+        self.advapi32.DeleteService.restype = wintypes.BOOL
+
+        self.advapi32.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        self.advapi32.CloseServiceHandle.restype = wintypes.BOOL
+
+        self.kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        self.kernel32.CreateFileW.restype = wintypes.HANDLE
+
+        self.kernel32.DeviceIoControl.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.LPVOID,
+        ]
+        self.kernel32.DeviceIoControl.restype = wintypes.BOOL
+
+        self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+class ThrottleStopReadOnly:
+    def __init__(self, driver_path: Path) -> None:
+        self.driver_path = driver_path
+        self.api = WinApi()
+        suffix = f"{os.getpid():08X}_{random.randrange(0x10000):04X}"
+        self.service_name = f"XeonV3TpmForce_{suffix}"
+        self.scm = None
+        self.service = None
+        self.device = None
+        self.driver_hold = None
+        self.started = False
+
+    def __enter__(self) -> "ThrottleStopReadOnly":
+        hold = self.api.kernel32.CreateFileW(
+            str(self.driver_path),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        if hold == INVALID_HANDLE_VALUE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.driver_hold = hold
+
+        self.scm = self.api.advapi32.OpenSCManagerW(
+            None,
+            None,
+            SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE,
+        )
+        if not self.scm:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        access = SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE
+        self.service = self.api.advapi32.CreateServiceW(
+            self.scm,
+            self.service_name,
+            self.service_name,
+            access,
+            SERVICE_KERNEL_DRIVER,
+            SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL,
+            str(self.driver_path),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        if not self.service:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        if not self.api.advapi32.StartServiceW(self.service, 0, None):
+            err = ctypes.get_last_error()
+            if err != ERROR_SERVICE_ALREADY_RUNNING:
+                raise ctypes.WinError(err)
+        self.started = True
+
+        # Contract used by the already-tested XeonV3Control diagnostic path:
+        # a unique service name owns a matching DOS device name.
+        device_path = rf"\\.\{self.service_name}"
+        deadline = time.monotonic() + 3.0
+        while True:
+            handle = self.api.kernel32.CreateFileW(
+                device_path,
+                GENERIC_READ,
+                0,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            if handle != INVALID_HANDLE_VALUE:
+                self.device = handle
+                break
+            err = ctypes.get_last_error()
+            if time.monotonic() >= deadline:
+                raise ctypes.WinError(err)
+            time.sleep(0.05)
+
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self.device not in (None, INVALID_HANDLE_VALUE):
+            self.api.kernel32.CloseHandle(self.device)
+            self.device = None
+
+        if self.service:
+            if self.started:
+                status = SERVICE_STATUS()
+                ok = self.api.advapi32.ControlService(
+                    self.service,
+                    SERVICE_CONTROL_STOP,
+                    ctypes.byref(status),
+                )
+                if not ok:
+                    err = ctypes.get_last_error()
+                    if err != ERROR_SERVICE_NOT_ACTIVE:
+                        print(f"[WARN] Stop service failed: WinError {err}")
+
+            if not self.api.advapi32.DeleteService(self.service):
+                print(
+                    f"[WARN] Delete service failed: "
+                    f"WinError {ctypes.get_last_error()}"
+                )
+
+            self.api.advapi32.CloseServiceHandle(self.service)
+            self.service = None
+
+        if self.scm:
+            self.api.advapi32.CloseServiceHandle(self.scm)
+            self.scm = None
+
+        if self.driver_hold not in (None, INVALID_HANDLE_VALUE):
+            self.api.kernel32.CloseHandle(self.driver_hold)
+            self.driver_hold = None
+
+    def _read_physical(self, address: int, width: int) -> int:
+        if (address, width) not in ALLOWED_READS:
+            raise ValueError(
+                f"Physical read is not allowlisted: 0x{address:X}/{width}"
+            )
+        if width not in (1, 2, 4, 8):
+            raise ValueError("Unsupported read width.")
+
+        in_address = ctypes.c_uint64(address)
+        out_buffer = (ctypes.c_ubyte * width)()
+        returned = wintypes.DWORD(0)
+
+        ok = self.api.kernel32.DeviceIoControl(
+            self.device,
+            IOCTL_READ_PHYSICAL,
+            ctypes.byref(in_address),
+            ctypes.sizeof(in_address),
+            ctypes.byref(out_buffer),
+            width,
+            ctypes.byref(returned),
+            None,
+        )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if returned.value != width:
+            raise RuntimeError(
+                f"Physical read returned {returned.value} bytes, "
+                f"expected {width}"
+            )
+
+        return int.from_bytes(bytes(out_buffer), "little")
+
+    def _read_pci_config(self, offset: int, width: int) -> int:
+        if (offset, width) not in ALLOWED_PCI_READS:
+            raise ValueError(
+                f"PCI read is not allowlisted: D31:F0 + 0x{offset:X}/{width}"
+            )
+        if width not in (1, 2, 4):
+            raise ValueError("Unsupported PCI read width.")
+
+        # ThrottleStop protocol used by XeonV3Control2:
+        # bits 7:0 bus, 15:8 device, 23:16 function, 63:32 register offset.
+        encoded = ((int(offset) & 0xFFFFFFFF) << 32) | (31 << 8)
+        in_buffer = ctypes.c_uint64(encoded)
+        out_buffer = (ctypes.c_ubyte * width)()
+        returned = wintypes.DWORD(0)
+
+        ok = self.api.kernel32.DeviceIoControl(
+            self.device,
+            IOCTL_READ_PCI_CONFIG,
+            ctypes.byref(in_buffer),
+            ctypes.sizeof(in_buffer),
+            ctypes.byref(out_buffer),
+            width,
+            ctypes.byref(returned),
+            None,
+        )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if returned.value != width:
+            raise RuntimeError(
+                f"PCI read returned {returned.value} bytes, expected {width}"
+            )
+        return int.from_bytes(bytes(out_buffer), "little")
+
+    def read_register(self, name: str) -> int:
+        address, width = REGISTERS[name]
+        return self._read_physical(address, width)
+
+    def tpm_snapshot(self) -> dict[str, object]:
+        localities: list[dict[str, object]] = []
+        for locality in range(TPM_LOCALITY_COUNT):
+            row: dict[str, object] = {"locality": locality}
+            for reg_name, (_, width) in TPM_REGISTER_LAYOUT.items():
+                key = f"L{locality}_{reg_name}"
+                try:
+                    value = self.read_register(key)
+                    row[reg_name] = f"0x{value:0{width * 2}X}"
+                except Exception as exc:
+                    row[reg_name] = f"ERROR: {exc}"
+            localities.append(row)
+        return {"localities": localities}
+
+    def pch_snapshot(self) -> dict[str, object]:
+        values: dict[str, object] = {}
+        raw: dict[str, int] = {}
+        for name, (offset, width) in PCI_REGISTERS.items():
+            try:
+                value = self._read_pci_config(offset, width)
+                raw[name] = value
+                values[name] = f"0x{value:0{width * 2}X}"
+            except Exception as exc:
+                values[name] = f"ERROR: {exc}"
+
+        lgmr = raw.get("LGMR")
+        if lgmr is None:
+            lgmr_info = {
+                "available": False,
+                "reason": "LGMR could not be read",
+            }
+        else:
+            enabled = bool(lgmr & 1)
+            base = lgmr & 0xFFFF0000
+            lgmr_info = {
+                "available": True,
+                "raw": f"0x{lgmr:08X}",
+                "enabled": enabled,
+                "base": f"0x{base:08X}",
+                "generic_lpc_window": (
+                    f"0x{base:08X}-0x{base + 0xFFFF:08X}" if enabled else None
+                ),
+                "interpretation": (
+                    "LGMR is generic LPC memory decode state only; Intel C610 maps "
+                    "FED40000h-FED4FFFFh separately as the dedicated TPM-on-LPC range."
+                ),
+            }
+
+        return {
+            "pci_d31_f0": values,
+            "lgmr": lgmr_info,
+            "tpm_route": {
+                "tis_window": "0xFED40000-0xFED4FFFF",
+                "documented_target": "TPM on LPC",
+                "lgmr_controls_tis": False,
+                "transport_selector": "PCH soft strap: LPC or SPI",
+                "transport_selector_decoded": False,
+                "reason": (
+                    "Public C610/X99 documentation states that a PCH soft strap selects "
+                    "TPM over LPC or SPI, but does not identify a safe runtime selector bit."
+                ),
+            },
+        }
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "pch": self.pch_snapshot(),
+            "tpm": self.tpm_snapshot(),
+        }
+
+
+def read_burst(
+    device: ThrottleStopReadOnly,
+    index: int,
+    test_t0: float,
+    duration_s: float,
+    rate: float,
+) -> BurstResult:
+    start = time.monotonic()
+    deadline = start + duration_s
+    attempted = 0
+    succeeded = 0
+    errors = 0
+    values: Counter[int] = Counter()
+
+    interval = 1.0 / rate
+    next_due = start
+
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            break
+
+        attempted += 1
+        try:
+            value = device.read_register("TPM_DID_VID")
+            succeeded += 1
+            values[value] += 1
+        except Exception:
+            errors += 1
+
+        next_due += interval
+        now = time.monotonic()
+        if next_due > now:
+            time.sleep(next_due - now)
+        else:
+            next_due = now
+
+    end = time.monotonic()
+    return BurstResult(
+        index=index,
+        start_s=start - test_t0,
+        end_s=end - test_t0,
+        attempted=attempted,
+        succeeded=succeeded,
+        errors=errors,
+        values=values,
+    )
+
+
+def phase_sleep(seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.1))
+
+
+def hex_histogram(values: Counter[int], limit: int = 16) -> list[dict]:
+    total = sum(values.values())
+    rows = []
+    for value, count in values.most_common(limit):
+        rows.append(
+            {
+                "value": f"0x{value:08X}",
+                "count": count,
+                "fraction": 0.0 if total == 0 else count / total,
+            }
+        )
+    return rows
+
+
+def write_bursts_csv(path: Path, bursts: list[BurstResult]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "burst",
+                "start_s",
+                "end_s",
+                "attempted",
+                "succeeded",
+                "errors",
+                "actual_reads_per_s",
+                "most_common_did_vid",
+                "most_common_count",
+            ]
+        )
+        for burst in bursts:
+            duration = max(0.000001, burst.end_s - burst.start_s)
+            if burst.values:
+                value, count = burst.values.most_common(1)[0]
+                value_text = f"0x{value:08X}"
+            else:
+                value_text = ""
+                count = 0
+
+            writer.writerow(
+                [
+                    burst.index,
+                    f"{burst.start_s:.6f}",
+                    f"{burst.end_s:.6f}",
+                    burst.attempted,
+                    burst.succeeded,
+                    burst.errors,
+                    f"{burst.succeeded / duration:.2f}",
+                    value_text,
+                    count,
+                ]
+            )
+
+
+def send_and_log(
+    sender: ReliableUdpSender,
+    log_writer,
+    kind: str,
+    **fields,
+):
+    sent_wall_ns = time.time_ns()
+    ack = sender.send(kind, **fields)
+    accepted = bool(ack.payload.get("accepted", True))
+    error = str(ack.payload.get("error", ""))
+
+    log_writer.writerow(
+        [
+            sent_wall_ns,
+            time.time_ns(),
+            kind,
+            fields.get("phase", ""),
+            fields.get("phase_index", 0),
+            sender.seq,
+            f"{ack.rtt_ms:.3f}",
+            accepted,
+            error,
+            ack.remote[0],
+            ack.remote[1],
+        ]
+    )
+
+    if not accepted:
+        raise RuntimeError(f"Laptop rejected {kind}: {error}")
+
+    return ack
+
+
+def _snapshot_pch_detail(snapshot: dict[str, object], key: str) -> dict[str, object]:
+    pch = snapshot.get("pch")
+    if not isinstance(pch, dict):
+        return {"available": False, "reason": "PCH snapshot missing"}
+    value = pch.get(key)
+    return value if isinstance(value, dict) else {"available": False, "reason": f"{key} missing"}
+
+
+def _write_snapshot_report(
+    out_dir: Path,
+    *,
+    mode: str,
+    driver_path: Path,
+    driver_sha: str,
+    before: dict[str, object],
+    after: Optional[dict[str, object]] = None,
+    laptop_ip: Optional[str] = None,
+    sync_port: int = DEFAULT_PORT,
+    rate: Optional[float] = None,
+    bursts: Optional[list[BurstResult]] = None,
+) -> None:
+    bursts = bursts or []
+    after = after or before
+
+    all_values: Counter[int] = Counter()
+    attempted = succeeded = errors = 0
+    burst_rows: list[dict[str, object]] = []
+    for burst in bursts:
+        all_values.update(burst.values)
+        attempted += burst.attempted
+        succeeded += burst.succeeded
+        errors += burst.errors
+        duration = max(0.000001, burst.end_s - burst.start_s)
+        burst_rows.append(
+            {
+                "index": burst.index,
+                "start_s": round(burst.start_s, 6),
+                "end_s": round(burst.end_s, 6),
+                "attempted": burst.attempted,
+                "succeeded": burst.succeeded,
+                "errors": burst.errors,
+                "actual_reads_per_s": round(burst.succeeded / duration, 2),
+                "values": hex_histogram(burst.values),
+            }
+        )
+
+    all_ff = succeeded > 0 and all_values.get(0xFFFFFFFF, 0) == succeeded
+    concrete = any(value not in (0x00000000, 0xFFFFFFFF) for value in all_values)
+    lgmr = _snapshot_pch_detail(before, "lgmr")
+    tpm_route = _snapshot_pch_detail(before, "tpm_route")
+
+    summary: dict[str, object] = {
+        "test": "XeonV3Control2 TPM_DIAG",
+        "mode": mode,
+        "pc_hostname": socket.gethostname(),
+        "driver": {
+            "path": str(driver_path),
+            "sha256": driver_sha,
+            "expected_sha256": EXPECTED_SHA256,
+            "physical_read_ioctl": f"0x{IOCTL_READ_PHYSICAL:08X}",
+            "pci_read_ioctl": f"0x{IOCTL_READ_PCI_CONFIG:08X}",
+            "write_operations_present": False,
+        },
+        "snapshot_before": before,
+        "snapshot_after": after,
+        "lgmr": lgmr,
+        "tpm_route": tpm_route,
+    }
+
+    if mode == "esp32_lan":
+        summary.update(
+            {
+                "laptop_ip": laptop_ip,
+                "sync_port": sync_port,
+                "measured_phase_seconds": MEASURED_TEST_SECONDS,
+                "requested_reads_per_s": rate,
+                "forced_reads": {
+                    "attempted": attempted,
+                    "succeeded": succeeded,
+                    "errors": errors,
+                    "all_successful_reads_are_ffffffff": all_ff,
+                    "concrete_values_seen": concrete,
+                    "did_vid_values": hex_histogram(all_values),
+                    "bursts": burst_rows,
+                },
+                "lan_sync": {
+                    "mode": "acknowledged UDP phase switching",
+                    "property": (
+                        "Each READ/IDLE phase starts only after the laptop collector "
+                        "ACKs the corresponding phase command."
+                    ),
+                },
+            }
+        )
+
+    (out_dir / "tpm_diag_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    report = [
+        "XeonV3Control2 TPM_DIAG — PC report",
+        "===================================",
+        f"mode: {mode}",
+        f"pc_hostname: {socket.gethostname()}",
+        f"driver: {driver_path}",
+        f"driver_sha256: {driver_sha}",
+        f"physical_read_ioctl: 0x{IOCTL_READ_PHYSICAL:08X}",
+        f"pci_read_ioctl: 0x{IOCTL_READ_PCI_CONFIG:08X}",
+        "write_operations_present: False",
+        "",
+        "PCH TPM route context:",
+        f"  TIS window: {tpm_route.get('tis_window', '0xFED40000-0xFED4FFFF')}",
+        f"  documented target: {tpm_route.get('documented_target', 'TPM on LPC')}",
+        f"  transport selector: {tpm_route.get('transport_selector', 'PCH soft strap')}",
+        f"  selector decoded by this tool: {tpm_route.get('transport_selector_decoded', False)}",
+        f"  note: {tpm_route.get('reason', '')}",
+        "",
+        "PCH LGMR generic LPC state (not the TPM selector):",
+    ]
+    if lgmr.get("available"):
+        report.extend(
+            [
+                f"  raw: {lgmr.get('raw')}",
+                f"  enabled: {lgmr.get('enabled')}",
+                f"  base: {lgmr.get('base')}",
+                f"  generic window: {lgmr.get('generic_lpc_window')}",
+                f"  interpretation: {lgmr.get('interpretation')}",
+            ]
+        )
+    else:
+        report.append(f"  unavailable: {lgmr.get('reason', 'unknown')}")
+
+    def append_snapshot(title: str, snap: dict[str, object]) -> None:
+        report.extend(["", title])
+        pch = snap.get("pch")
+        if isinstance(pch, dict):
+            pci = pch.get("pci_d31_f0")
+            if isinstance(pci, dict):
+                report.append("  PCH D31:F0:")
+                for name, value in pci.items():
+                    report.append(f"    {name}: {value}")
+        tpm = snap.get("tpm")
+        if isinstance(tpm, dict):
+            localities = tpm.get("localities")
+            if isinstance(localities, list):
+                report.append("  TPM TIS localities:")
+                for row in localities:
+                    if not isinstance(row, dict):
+                        continue
+                    locality = row.get("locality", "?")
+                    values = ", ".join(
+                        f"{key}={value}"
+                        for key, value in row.items()
+                        if key != "locality"
+                    )
+                    report.append(f"    L{locality}: {values}")
+
+    append_snapshot("Snapshot before:", before)
+    if after is not before:
+        append_snapshot("Snapshot after:", after)
+
+    if mode == "esp32_lan":
+        report.extend(
+            [
+                "",
+                "Forced TPM_DID_VID reads:",
+                f"  laptop: {laptop_ip}:{sync_port}",
+                f"  measured phase seconds: {MEASURED_TEST_SECONDS}",
+                f"  requested reads/s: {rate}",
+                f"  attempted: {attempted}",
+                f"  succeeded: {succeeded}",
+                f"  errors: {errors}",
+                f"  all successful reads are FFFFFFFF: {all_ff}",
+                f"  concrete DID_VID seen: {concrete}",
+                "  DID_VID histogram:",
+            ]
+        )
+        for row in hex_histogram(all_values):
+            report.append(
+                f"    {row['value']}: {row['count']} ({row['fraction']:.3%})"
+            )
+        report.extend(
+            [
+                "",
+                "LAN synchronization:",
+                "  Every phase command is ACKed by the laptop before the PC starts it.",
+                "  Compare sync_events.csv with the laptop capture/network_events.csv.",
+            ]
+        )
+
+    report.extend(
+        [
+            "",
+            "Interpretation limit:",
+            "  On C610, FED40000h-FED4FFFFh is a dedicated TPM-on-LPC mapping and is",
+            "  separate from LGMR. This tool therefore does not treat LGMR=0 as proof",
+            "  that TPM TIS is disabled. LPC-vs-SPI TPM transport is soft-strap-selected",
+            "  and the public C610 datasheet does not expose a safe runtime selector bit.",
+        ]
+    )
+
+    (out_dir / "tpm_diag_report.txt").write_text(
+        "\n".join(report) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _run_snapshot_only(
+    driver_path: Path,
+    driver_sha: str,
+    out_root: Path,
+) -> Path:
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    out_dir = out_root / f"tpm_diag_{stamp}"
+    out_dir.mkdir(parents=True, exist_ok=False)
+
+    with ThrottleStopReadOnly(driver_path) as device:
+        snapshot = device.snapshot()
+
+    _write_snapshot_report(
+        out_dir,
+        mode="snapshot_only",
+        driver_path=driver_path,
+        driver_sha=driver_sha,
+        before=snapshot,
+    )
+    return out_dir
+
+
+def _run_esp32_lan(
+    *,
+    driver_path: Path,
+    driver_sha: str,
+    out_root: Path,
+    laptop: str,
+    sync_port: int,
+    rate: float,
+) -> Path:
+    if laptop.lower() == "auto":
+        print("Discovering laptop collector...")
+        laptop_ip, discovery = discover_laptop(sync_port)
+        print(f"Found laptop: {laptop_ip} ({discovery.get('hostname', 'unknown')})")
+    else:
+        laptop_ip = socket.gethostbyname(laptop)
+
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    out_dir = out_root / f"tpm_diag_esp32_{stamp}"
+    out_dir.mkdir(parents=True, exist_ok=False)
+
+    sender = ReliableUdpSender(remote_host=laptop_ip, remote_port=sync_port)
+    bursts: list[BurstResult] = []
+    before: dict[str, object] = {}
+    after: dict[str, object] = {}
+    stopped = False
+
+    sync_path = out_dir / "sync_events.csv"
+    with sync_path.open("w", newline="", encoding="utf-8") as sync_file:
+        sync_writer = csv.writer(sync_file)
+        sync_writer.writerow(
+            [
+                "sent_wall_ns",
+                "ack_wall_ns",
+                "kind",
+                "phase",
+                "phase_index",
+                "seq",
+                "rtt_ms",
+                "accepted",
+                "error",
+                "laptop_ip",
+                "laptop_port",
+            ]
+        )
+
+        try:
+            hello = send_and_log(
+                sender,
+                sync_writer,
+                "HELLO",
+                pc_hostname=socket.gethostname(),
+            )
+            print(f"LAN sync OK: {laptop_ip}:{sync_port}, RTT {hello.rtt_ms:.2f} ms")
+
+            with ThrottleStopReadOnly(driver_path) as device:
+                before = device.snapshot()
+                lgmr = _snapshot_pch_detail(before, "lgmr")
+                route = _snapshot_pch_detail(before, "tpm_route")
+                if lgmr.get("available"):
+                    print(
+                        "PCH LGMR (generic LPC only): "
+                        f"raw={lgmr.get('raw')} enabled={lgmr.get('enabled')} "
+                        f"base={lgmr.get('base')}"
+                    )
+                print(
+                    "TPM route: "
+                    f"{route.get('transport_selector', 'PCH soft strap')} - "
+                    "exact selector is intentionally not guessed"
+                )
+
+                start_ack = send_and_log(
+                    sender,
+                    sync_writer,
+                    "START",
+                    measured_seconds=MEASURED_TEST_SECONDS,
+                    rate=rate,
+                )
+                print(f"Laptop START ACK: {start_ack.rtt_ms:.2f} ms. ESP32 counters reset.")
+
+                # Outside the measured 100-second phase schedule.
+                time.sleep(0.6)
+                test_t0 = time.monotonic()
+
+                ack = send_and_log(
+                    sender,
+                    sync_writer,
+                    "PHASE",
+                    phase="IDLE",
+                    phase_index=0,
+                    duration_s=INITIAL_IDLE_SECONDS,
+                )
+                print(f"[  0.0.. 10.0] IDLE baseline (sync RTT {ack.rtt_ms:.2f} ms)")
+                phase_sleep(INITIAL_IDLE_SECONDS)
+
+                for index in range(1, BURST_COUNT + 1):
+                    phase_start = time.monotonic() - test_t0
+                    ack = send_and_log(
+                        sender,
+                        sync_writer,
+                        "PHASE",
+                        phase="READ",
+                        phase_index=index,
+                        duration_s=BURST_SECONDS,
+                    )
+                    print(
+                        f"[{phase_start:5.1f}..{phase_start + BURST_SECONDS:5.1f}] "
+                        f"READ {index}/{BURST_COUNT} (sync RTT {ack.rtt_ms:.2f} ms)"
+                    )
+                    bursts.append(
+                        read_burst(
+                            device=device,
+                            index=index,
+                            test_t0=test_t0,
+                            duration_s=BURST_SECONDS,
+                            rate=rate,
+                        )
+                    )
+
+                    phase_start = time.monotonic() - test_t0
+                    ack = send_and_log(
+                        sender,
+                        sync_writer,
+                        "PHASE",
+                        phase="IDLE",
+                        phase_index=index,
+                        duration_s=IDLE_SECONDS,
+                    )
+                    print(
+                        f"[{phase_start:5.1f}..{phase_start + IDLE_SECONDS:5.1f}] "
+                        f"IDLE {index}/{BURST_COUNT} (sync RTT {ack.rtt_ms:.2f} ms)"
+                    )
+                    phase_sleep(IDLE_SECONDS)
+
+                after = device.snapshot()
+
+                send_and_log(
+                    sender,
+                    sync_writer,
+                    "STOP",
+                    reason="PC test completed normally",
+                )
+                stopped = True
+
+        except BaseException:
+            if not stopped:
+                try:
+                    send_and_log(
+                        sender,
+                        sync_writer,
+                        "STOP",
+                        reason="PC test aborted by exception",
+                    )
+                except Exception:
+                    pass
+            raise
+        finally:
+            sender.close()
+
+    write_bursts_csv(out_dir / "mmio_bursts.csv", bursts)
+    _write_snapshot_report(
+        out_dir,
+        mode="esp32_lan",
+        driver_path=driver_path,
+        driver_sha=driver_sha,
+        before=before,
+        after=after,
+        laptop_ip=laptop_ip,
+        sync_port=sync_port,
+        rate=rate,
+        bursts=bursts,
+    )
+    return out_dir
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only C610/X99 PCH + discrete TPM diagnostic."
+    )
+    parser.add_argument(
+        "--snapshot-only",
+        action="store_true",
+        help="Read PCH D31:F0 and TPM TIS localities without ESP32/LAN workload.",
+    )
+    parser.add_argument(
+        "--laptop",
+        default="auto",
+        help='Laptop IP or "auto" for UDP discovery in ESP32 mode. Default: auto.',
+    )
+    parser.add_argument("--sync-port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--driver")
+    parser.add_argument(
+        "--rate",
+        type=float,
+        default=1000.0,
+        help="Target TPM_DID_VID reads/s during READ phase (10..2000).",
+    )
+    parser.add_argument("--out", default="captures")
+    args = parser.parse_args()
+
+    if not (10.0 <= args.rate <= 2000.0):
+        raise SystemExit("--rate must be between 10 and 2000.")
+
+    require_windows_admin()
+    driver_path = resolve_driver(args.driver)
+    driver_sha = sha256_file(driver_path)
+    out_root = Path(args.out)
+
+    if args.snapshot_only:
+        out_dir = _run_snapshot_only(driver_path, driver_sha, out_root)
+        print()
+        print("TPM/PCH snapshot finished.")
+        print(f"Results: {out_dir.resolve()}")
+        print("  tpm_diag_report.txt")
+        print("  tpm_diag_summary.json")
+        return 0
+
+    out_dir = _run_esp32_lan(
+        driver_path=driver_path,
+        driver_sha=driver_sha,
+        out_root=out_root,
+        laptop=args.laptop,
+        sync_port=args.sync_port,
+        rate=args.rate,
+    )
+    print()
+    print("TPM/PCH + ESP32 test finished.")
+    print(f"Results: {out_dir.resolve()}")
+    print("  tpm_diag_report.txt")
+    print("  tpm_diag_summary.json")
+    print("  mmio_bursts.csv")
+    print("  sync_events.csv")
+    print("Combine these with the laptop capture directory.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

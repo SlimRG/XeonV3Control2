@@ -1,0 +1,155 @@
+#ifndef TURBO_UNLOCK_VOLTAGE_MAILBOX_H
+#define TURBO_UNLOCK_VOLTAGE_MAILBOX_H
+
+#define MAX_SOCKETS 4
+#define MAX_CORES 18
+#define UV_DOMAIN_COUNT 2
+#define AP_TIMEOUT_US 250000
+#define MAILBOX_POLL_LIMIT 100000
+#define TARGET_SIGNATURE UINT32_C(0x306F2)
+#define MSR_BIOS_SIGN_ID UINT32_C(0x8B)
+#define MSR_OC_MAILBOX UINT32_C(0x150)
+#define MSR_FLEX_RATIO UINT32_C(0x194)
+#define MSR_PLATFORM_INFO UINT32_C(0xCE)
+#define RATIO_LIMIT_WRITABLE (UINT64_C(1) << 28)
+#define OC_LOCK (UINT64_C(1) << 20)
+#define MAILBOX_BUSY (UINT64_C(1) << 63)
+
+typedef enum { UvCommandOk, UvBusyBefore, UvBusyAfter, UvRejected } UV_COMMAND_STATUS;
+
+typedef struct {
+    uint32_t A, B, C, D;
+} CPU_REGISTERS;
+
+typedef struct {
+    uint32_t Id;
+    size_t Processor;
+} CORE;
+
+// Probe each physical core once, preferring its BSP thread where available.
+static int RememberCore(CORE cores[MAX_CORES], size_t *count, uint32_t id, size_t processor, size_t bsp)
+{
+    size_t i = 0;
+    while (i < *count && cores[i].Id != id) ++i;
+    if (i == *count) {
+        if (i == MAX_CORES) return 0;
+        cores[i] = (CORE){id, processor};
+        ++*count;
+    }
+    if (processor == bsp) cores[i].Processor = processor;
+    return 1;
+}
+
+#ifdef TURBO_UNLOCK_TEST
+static CPU_REGISTERS Cpuid(uint32_t leaf);
+static int UvPackageId(uint32_t *id);
+static uint64_t ReadMsr(uint32_t index);
+static void WriteMsr(uint32_t index, uint64_t value);
+#else
+static CPU_REGISTERS Cpuid(uint32_t leaf)
+{
+    CPU_REGISTERS result;
+    __asm__ volatile ("cpuid" : "=a" (result.A), "=b" (result.B), "=c" (result.C), "=d" (result.D)
+                      : "a" (leaf), "c" (0U) : "memory");
+    return result;
+}
+
+static int UvPackageId(uint32_t *id)
+{
+    if (Cpuid(0).A < 0xB) return 0;
+    CPU_REGISTERS r;
+    __asm__ volatile ("cpuid" : "=a" (r.A), "=b" (r.B), "=c" (r.C), "=d" (r.D)
+                      : "a" (0xBU), "c" (1U) : "memory");
+    if (((r.C >> 8) & 0xFFU) != 2 || !(r.B & 0xFFFFU)) return 0;
+    *id = r.D >> (r.A & 31U);
+    return 1;
+}
+
+static uint64_t ReadMsr(uint32_t index)
+{
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a" (low), "=d" (high) : "c" (index) : "memory");
+    return ((uint64_t)high << 32) | low;
+}
+
+static void WriteMsr(uint32_t index, uint64_t value)
+{
+    __asm__ volatile ("wrmsr" : : "c" (index), "a" ((uint32_t)value), "d" ((uint32_t)(value >> 32)) : "memory");
+}
+
+#endif
+
+static int UvSupportedCpu(CPU_REGISTERS vendor, CPU_REGISTERS signature)
+{
+    return vendor.A >= 6 && vendor.B == 0x756E6547 && vendor.D == 0x49656E69 && vendor.C == 0x6C65746E &&
+           signature.A == TARGET_SIGNATURE && (signature.D & (1U << 5)) && !(signature.C & (1U << 31));
+}
+
+static uint32_t ReadMicrocode(void)
+{
+    WriteMsr(MSR_BIOS_SIGN_ID, 0);
+    Cpuid(1);
+    return (uint32_t)(ReadMsr(MSR_BIOS_SIGN_ID) >> 32);
+}
+
+static int ReadIdleMailbox(uint64_t *response)
+{
+    for (size_t poll = 0; poll < MAILBOX_POLL_LIMIT; ++poll) {
+        *response = ReadMsr(MSR_OC_MAILBOX);
+        if ((*response & MAILBOX_BUSY) == 0) return 1;
+        __asm__ volatile ("pause");
+    }
+    return 0;
+}
+
+#define UV_MASK UINT32_C(0xFFE00000)
+#define UV_OVERRIDE UINT32_C(0x00100000)
+#define UV_VERIFY_MASK (UV_MASK | UV_OVERRIDE)
+typedef struct { uint32_t Id; int32_t Mv[UV_DOMAIN_COUNT]; uint32_t Reserved; } UV_ENTRY;
+static const uint32_t mUvDomains[UV_DOMAIN_COUNT] = {0, 2};
+
+static int UvValid(int32_t mv, size_t domain)
+{
+    return mv <= 0 && mv >= (domain == 0 ? -SETUP_CORE_LIMIT : -SETUP_CACHE_LIMIT);
+}
+static uint32_t UvEncode(int32_t mv)
+{
+    return ((uint32_t)(-((-mv * 1024 + 500) / 1000)) & 0x7FFU) << 21;
+}
+static UV_COMMAND_STATUS UvExchange(uint32_t domain, uint32_t command, uint32_t payload,
+    uint32_t *result, uint8_t *completion)
+{
+    uint64_t response;
+    if (!ReadIdleMailbox(&response)) return UvBusyBefore;
+    WriteMsr(MSR_OC_MAILBOX, MAILBOX_BUSY | ((uint64_t)domain << 40) | ((uint64_t)command << 32) | payload);
+    if (!ReadIdleMailbox(&response)) return UvBusyAfter;
+    *completion = (uint8_t)(response >> 32);
+    *result = (uint32_t)response;
+    return *completion == 0 ? UvCommandOk : UvRejected;
+}
+
+static UV_COMMAND_STATUS UvProgramOffset(size_t index, uint32_t target, uint8_t *changed, uint8_t *completion)
+{
+    // The MP service can terminate an AP at any instruction. Record the pending
+    // domain before WRMSR so a timeout during the transaction also triggers rollback.
+    uint8_t before = *changed;
+    *changed |= (uint8_t)(1U << index);
+    uint32_t response;
+    UV_COMMAND_STATUS status = UvExchange(mUvDomains[index], 0x11, target, &response, completion);
+    if (status == UvBusyBefore) *changed = before;
+    return status;
+}
+
+static UV_COMMAND_STATUS UvReadRatio(uint64_t platformInfo, uint8_t *ratio)
+{
+    uint32_t response;
+    uint8_t completion;
+    UV_COMMAND_STATUS status = UvExchange(0, 0x01, 0, &response, &completion);
+    if (status == UvCommandOk) {
+        uint8_t base = (uint8_t)(platformInfo >> 8);
+        *ratio = base && (uint8_t)response > base ? (uint8_t)response : 0;
+    }
+    return status;
+}
+
+#endif

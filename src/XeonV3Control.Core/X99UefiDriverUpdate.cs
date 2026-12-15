@@ -63,12 +63,6 @@ public sealed record X99UefiDriverUpdatePlan(
 /// </summary>
 public static class X99UefiDriverUpdatePlanner
 {
-    private const uint BroadwellEProcessorSignature = 0x000406F1;
-    private static readonly HashSet<string> X99Markers = new(StringComparer.Ordinal)
-    {
-        "X99", "HUANANZHI", "MACHINIST", "JINGSHA"
-    };
-
     public static IReadOnlyList<X99UefiDriverUpdatePlan> Plan(
         ReadOnlySpan<byte> source,
         BiosImage image,
@@ -122,17 +116,8 @@ public static class X99UefiDriverUpdatePlanner
     internal static byte[] LoadCandidate(string candidateId) =>
         X99UefiDriverUpdateCatalog.LoadCandidate(candidateId);
 
-    internal static bool HasX99PlatformEvidence(BiosImage image)
-    {
-        ArgumentNullException.ThrowIfNull(image);
-        if (image.TurboBoostUnlock.Microcodes.Any(microcode =>
-                microcode.ProcessorSignature is TurboBoostUnlockReport.XeonE5V3ProcessorSignature or BroadwellEProcessorSignature))
-        {
-            return true;
-        }
-
-        return image.Markers.Any(marker => X99Markers.Contains(marker));
-    }
+    internal static bool HasX99PlatformEvidence(BiosImage image) =>
+        X99PlatformEvidence.IsPresent(image);
 
     private static X99UefiDriverUpdatePlan PlanDriver(
         ReadOnlySpan<byte> source,

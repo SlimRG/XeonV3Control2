@@ -2,148 +2,9 @@ using System.Security.Cryptography;
 
 namespace XeonV3Control.Core;
 
-/// <summary>Fail-closed boot-logo and startup-beeper mutations for recognized AMI X99 layouts.</summary>
+/// <summary>Fail-closed startup-beeper mutation for recognized AMI X99 layouts.</summary>
 public static class PersonalizationImageUpdater
 {
-    private const int MaximumReplacementBmpBytes = 8 * 1024 * 1024;
-
-    public static async Task<BiosImage> ReplaceBootLogoFileAsync(
-        string sourcePath,
-        string destinationPath,
-        BiosImage sourceImage,
-        BootLogoKind kind,
-        string replacementBmpPath,
-        CancellationToken token = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(replacementBmpPath);
-        byte[] replacement = await ReadReplacementBmpAsync(replacementBmpPath, token);
-        return await ReplaceBootLogoAsync(
-            sourcePath, destinationPath, sourceImage, kind, replacement, token);
-    }
-
-    public static Task<BiosImage> ReplaceBootLogoAsync(
-        string sourcePath,
-        string destinationPath,
-        BiosImage sourceImage,
-        BootLogoKind kind,
-        ReadOnlyMemory<byte> replacementBmp,
-        CancellationToken token = default) =>
-        ReplaceBootLogoBytesAsync(
-            sourcePath, destinationPath, sourceImage, kind, replacementBmp, token);
-
-    private static async Task<BiosImage> ReplaceBootLogoBytesAsync(
-        string sourcePath,
-        string destinationPath,
-        BiosImage sourceImage,
-        BootLogoKind kind,
-        ReadOnlyMemory<byte> replacementBmp,
-        CancellationToken token)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
-        ArgumentNullException.ThrowIfNull(sourceImage);
-
-        byte[] source = await FirmwareMutationFileIo.ReadImageAsync(sourcePath, token);
-        FirmwareMutationFileIo.VerifySha256(source, sourceImage.Sha256, OperationError.PersonalizationSourceChanged);
-
-        byte[] replacement = replacementBmp.ToArray();
-        if (replacement.Length < PersonalizationInspector.BmpInfo.MinimumHeaderBytes ||
-            replacement.Length > MaximumReplacementBmpBytes)
-        {
-            throw new InvalidDataException(OperationError.PersonalizationInvalidBmp);
-        }
-        if (!PersonalizationInspector.BmpInfo.TryParse(replacement, out PersonalizationInspector.BmpInfo replacementInfo))
-        {
-            throw new InvalidDataException(OperationError.PersonalizationInvalidBmp);
-        }
-
-        if (!PersonalizationInspector.TryReadLogoBmp(
-                source,
-                sourceImage,
-                kind,
-                token,
-                out AmiLzmaFfsEditor.LocatedFile located,
-                out AmiLzmaFfsEditor.SectionInfo rawSection,
-                out _,
-                out PersonalizationInspector.BmpInfo currentInfo))
-        {
-            throw new InvalidDataException(OperationError.PersonalizationUnsupported);
-        }
-        if (replacementInfo.Width != currentInfo.Width ||
-            replacementInfo.Height != currentInfo.Height ||
-            replacementInfo.TopDown != currentInfo.TopDown ||
-            replacementInfo.BitsPerPixel != currentInfo.BitsPerPixel ||
-            replacementInfo.Compression != currentInfo.Compression ||
-            replacementInfo.DibHeaderSize != currentInfo.DibHeaderSize ||
-            replacementInfo.PixelOffset != currentInfo.PixelOffset ||
-            replacementInfo.FileSize != currentInfo.FileSize)
-        {
-            throw new InvalidDataException(OperationError.PersonalizationBmpFormatMismatch);
-        }
-
-        byte[] sourceFfs = source.AsSpan(located.File.Offset, located.File.Size).ToArray();
-        byte[] candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStream(
-            sourceFfs,
-            expanded =>
-            {
-                if (!AmiLzmaFfsEditor.TryReadSections(expanded, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> sections))
-                {
-                    throw new InvalidDataException(OperationError.PersonalizationUnsupported);
-                }
-                AmiLzmaFfsEditor.SectionInfo[] rawBmps = sections
-                    .Where(item => item.Type == AmiSecureBootSpecification.RawSectionType &&
-                        item.HeaderSize == AmiSecureBootSpecification.SectionHeaderBytes &&
-                        item.Size > item.HeaderSize + PersonalizationInspector.BmpInfo.MinimumHeaderBytes &&
-                        expanded[item.Offset + item.HeaderSize] == (byte)'B' &&
-                        expanded[item.Offset + item.HeaderSize + 1] == (byte)'M')
-                    .ToArray();
-                if (rawBmps.Length != 1 || rawBmps[0].Offset != rawSection.Offset || rawBmps[0].Size != rawSection.Size)
-                {
-                    throw new InvalidDataException(OperationError.PersonalizationSourceChanged);
-                }
-                byte[] replacementSection = AmiLzmaFfsEditor.BuildNormalSection(
-                    AmiSecureBootSpecification.RawSectionType,
-                    replacement);
-                return AmiLzmaFfsEditor.ReplaceSection(expanded, rawBmps[0], replacementSection);
-            },
-            token);
-
-        byte[] updated = ApplyReplacement(source, sourceImage, located, candidate, token);
-        BiosImage inspected = BiosImageLoader.Analyze(updated, Path.GetFullPath(destinationPath), token);
-        BiosImageLoader.EnsureValidBiosImage(inspected);
-        BootLogoInfo result = kind == BootLogoKind.SmallAmi
-            ? inspected.Personalization.SmallLogo
-            : inspected.Personalization.LargeLogo;
-        BootLogoInfo untouchedBefore = kind == BootLogoKind.SmallAmi
-            ? sourceImage.Personalization.LargeLogo
-            : sourceImage.Personalization.SmallLogo;
-        BootLogoInfo untouchedAfter = kind == BootLogoKind.SmallAmi
-            ? inspected.Personalization.LargeLogo
-            : inspected.Personalization.SmallLogo;
-        bool untouchedLogoChanged =
-            untouchedBefore.Status == PersonalizationFeatureStatus.Available &&
-            (untouchedAfter.Status != PersonalizationFeatureStatus.Available ||
-             !string.Equals(untouchedBefore.BmpSha256, untouchedAfter.BmpSha256, StringComparison.OrdinalIgnoreCase));
-        if (result.Status != PersonalizationFeatureStatus.Available ||
-            result.Width != replacementInfo.Width ||
-            result.Height != replacementInfo.Height ||
-            result.BitsPerPixel != replacementInfo.BitsPerPixel ||
-            !string.Equals(result.BmpSha256, Convert.ToHexString(SHA256.HashData(replacement)), StringComparison.OrdinalIgnoreCase) ||
-            untouchedLogoChanged ||
-            inspected.Personalization.Beeper.Status != sourceImage.Personalization.Beeper.Status)
-        {
-            throw new InvalidDataException(OperationError.PersonalizationOutputInvalid);
-        }
-
-        await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destinationPath, updated, token);
-        BiosImage diskImage = await BiosImageLoader.LoadValidatedAsync(destinationPath, token);
-        if (!string.Equals(diskImage.Sha256, inspected.Sha256, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException(OperationError.PersonalizationOutputInvalid);
-        }
-        return diskImage;
-    }
-
     public static async Task<BiosImage> SetStartupBeeperDisabledAsync(
         string sourcePath,
         string destinationPath,
@@ -166,103 +27,62 @@ public static class PersonalizationImageUpdater
                 out byte[] sourceExpanded,
                 out int functionOffset,
                 out StartupBeeperStatus currentStatus) ||
-            currentStatus is not (StartupBeeperStatus.Enabled or StartupBeeperStatus.Disabled))
+            currentStatus is not (StartupBeeperStatus.Enabled or StartupBeeperStatus.Disabled or StartupBeeperStatus.LegacyPatch) ||
+            (currentStatus == StartupBeeperStatus.LegacyPatch && disabled))
         {
             throw new InvalidDataException(OperationError.PersonalizationBeeperUnsupported);
         }
-        bool currentlyDisabled = currentStatus == StartupBeeperStatus.Disabled;
-        if (currentlyDisabled == disabled)
+        if (currentStatus == (disabled ? StartupBeeperStatus.Disabled : StartupBeeperStatus.Enabled))
         {
             throw new InvalidDataException(OperationError.PersonalizationBeeperAlreadySet);
         }
 
-        int patchOffset = checked(peSection.Offset + peSection.HeaderSize + functionOffset);
-        byte[] sourceFfs = source.AsSpan(located.File.Offset, located.File.Size).ToArray();
-        byte[] candidate;
+        int targetOffset = functionOffset;
+        IReadOnlyList<byte[]> patches;
         if (disabled)
         {
             if (!PersonalizationInspector.TryBuildBeeperDisablePatches(
-                    sourceExpanded, peSection, functionOffset, out IReadOnlyList<byte[]> patches))
+                    sourceExpanded, peSection, functionOffset, out patches))
             {
                 throw new InvalidDataException(OperationError.PersonalizationBeeperUnsupported);
             }
-
-            candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
-                sourceFfs,
-                expanded =>
-                {
-                    if (!expanded.AsSpan().SequenceEqual(sourceExpanded))
-                    {
-                        throw new InvalidDataException(OperationError.PersonalizationSourceChanged);
-                    }
-
-                    var variants = new List<byte[]>(patches.Count);
-                    foreach (byte[] patch in patches)
-                    {
-                        if (patchOffset < 0 || patchOffset > expanded.Length - patch.Length)
-                        {
-                            continue;
-                        }
-                        byte[] rewritten = expanded.ToArray();
-                        patch.CopyTo(rewritten, patchOffset);
-                        variants.Add(rewritten);
-                    }
-                    if (variants.Count == 0)
-                    {
-                        throw new InvalidDataException(OperationError.PersonalizationBeeperUnsupported);
-                    }
-                    return variants;
-                },
-                token);
         }
         else
         {
-            if (!PersonalizationInspector.TryBuildBeeperEnablePatches(
-                    sourceExpanded, peSection, functionOffset, out IReadOnlyList<byte[]> enablePatches))
+            if (!PersonalizationInspector.TryBuildBeeperEnablePatch(
+                    sourceExpanded, peSection, functionOffset, out targetOffset, out byte[] restore))
             {
                 throw new InvalidDataException(OperationError.PersonalizationBeeperUnsupported);
             }
-
-            candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
-                sourceFfs,
-                expanded =>
-                {
-                    if (!expanded.AsSpan().SequenceEqual(sourceExpanded))
-                    {
-                        throw new InvalidDataException(OperationError.PersonalizationSourceChanged);
-                    }
-
-                    var variants = new List<byte[]>(enablePatches.Count);
-                    foreach (byte[] enablePatch in enablePatches)
-                    {
-                        if (patchOffset < 0 || patchOffset > expanded.Length - enablePatch.Length)
-                        {
-                            continue;
-                        }
-                        byte[] rewritten = expanded.ToArray();
-                        enablePatch.CopyTo(rewritten, patchOffset);
-                        variants.Add(rewritten);
-                    }
-                    if (variants.Count == 0)
-                    {
-                        throw new InvalidDataException(OperationError.PersonalizationBeeperUnsupported);
-                    }
-                    return variants;
-                },
-                token);
+            patches = [restore];
         }
+
+        int patchOffset = checked(peSection.Offset + peSection.HeaderSize + targetOffset);
+        byte[] candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
+            source.AsSpan(located.File.Offset, located.File.Size),
+            expanded =>
+            {
+                if (!expanded.AsSpan().SequenceEqual(sourceExpanded))
+                {
+                    throw new InvalidDataException(OperationError.PersonalizationSourceChanged);
+                }
+                var variants = new List<byte[]>(patches.Count);
+                foreach (byte[] patch in patches)
+                {
+                    token.ThrowIfCancellationRequested();
+                    byte[] rewritten = expanded.ToArray();
+                    patch.CopyTo(rewritten, patchOffset);
+                    variants.Add(rewritten);
+                }
+                return variants;
+            },
+            token, exhaustive: false);
 
         byte[] updated = ApplyReplacement(source, sourceImage, located, candidate, token);
         BiosImage inspected = BiosImageLoader.Analyze(updated, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(inspected);
         StartupBeeperStatus expectedStatus = disabled ? StartupBeeperStatus.Disabled : StartupBeeperStatus.Enabled;
-        bool largeLogoChanged = sourceImage.Personalization.LargeLogo.Status == PersonalizationFeatureStatus.Available &&
-            (inspected.Personalization.LargeLogo.Status != PersonalizationFeatureStatus.Available ||
-             !string.Equals(sourceImage.Personalization.LargeLogo.BmpSha256, inspected.Personalization.LargeLogo.BmpSha256, StringComparison.OrdinalIgnoreCase));
-        bool smallLogoChanged = sourceImage.Personalization.SmallLogo.Status == PersonalizationFeatureStatus.Available &&
-            (inspected.Personalization.SmallLogo.Status != PersonalizationFeatureStatus.Available ||
-             !string.Equals(sourceImage.Personalization.SmallLogo.BmpSha256, inspected.Personalization.SmallLogo.BmpSha256, StringComparison.OrdinalIgnoreCase));
-        if (inspected.Personalization.Beeper.Status != expectedStatus || largeLogoChanged || smallLogoChanged)
+        if (inspected.Personalization.Beeper.Status != expectedStatus)
         {
             throw new InvalidDataException(OperationError.PersonalizationOutputInvalid);
         }
@@ -390,28 +210,4 @@ public static class PersonalizationImageUpdater
         return output;
     }
 
-    private static async Task<byte[]> ReadReplacementBmpAsync(string path, CancellationToken token)
-    {
-        string fullPath = Path.GetFullPath(path);
-        var info = new FileInfo(fullPath);
-        info.Refresh();
-        if (!info.Exists || info.Length < PersonalizationInspector.BmpInfo.MinimumHeaderBytes ||
-            info.Length > MaximumReplacementBmpBytes)
-        {
-            throw new InvalidDataException(OperationError.PersonalizationInvalidBmp);
-        }
-        byte[] bytes = new byte[checked((int)info.Length)];
-        await using var stream = new FileStream(
-            fullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            UefiFirmwareSpecification.FileIoBufferBytes,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        await stream.ReadExactlyAsync(bytes, token);
-        return bytes;
-    }
 }
-
-
-

@@ -7,10 +7,16 @@
     <EmbeddedResource Include="Certificates/*" />
     <EmbeddedResource Include="Firmware/*.json" />
     <EmbeddedResource Include="Firmware/DriverUpdates/*.ffs" />
-    <EmbeddedResource Include="Firmware/TpmDebug/*.ffs" />
+    <EmbeddedResource Include="Firmware/ReBar/*.ffs" />
+    <EmbeddedResource Include="Firmware/ReBar/LICENSE.txt" />
+    <EmbeddedResource Include="Firmware/TpmRepair/X10X99/*" />
+    <EmbeddedResource Include="Firmware/TurboCheck/*.ffs" />
+    <EmbeddedResource Include="Firmware/SmartFan/*.ffs" />
+    <EmbeddedResource Include="Firmware/TurboUnlock/*.ffs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SharpCompress" />
+    <PackageReference Include="LZMA-SDK" />
   </ItemGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">

@@ -1,0 +1,255 @@
+#ifndef TURBO_UNLOCK_SETUP_MENU_H
+#define TURBO_UNLOCK_SETUP_MENU_H
+
+#include "SetupFormData.h"
+
+typedef struct HII_DATABASE HII_DATABASE;
+struct HII_DATABASE {
+    EFI_STATUS (EFIAPI *NewPackageList)(HII_DATABASE *, const void *, EFI_HANDLE, void **);
+};
+
+typedef struct HII_ROUTING HII_ROUTING;
+struct HII_ROUTING {
+    void *BeforeBlockToConfig[3];
+    EFI_STATUS (EFIAPI *BlockToConfig)(HII_ROUTING *, const CHAR16 *, const uint8_t *, size_t, CHAR16 **, const CHAR16 **);
+    EFI_STATUS (EFIAPI *ConfigToBlock)(HII_ROUTING *, const CHAR16 *, uint8_t *, size_t *, const CHAR16 **);
+};
+
+typedef struct HII_STRING HII_STRING;
+struct HII_STRING {
+    void *NewString, *GetString;
+    EFI_STATUS (EFIAPI *SetString)(HII_STRING *, void *, uint16_t, const char *, const CHAR16 *, const void *);
+};
+
+typedef struct HII_ACCESS HII_ACCESS;
+struct HII_ACCESS {
+    EFI_STATUS (EFIAPI *ExtractConfig)(HII_ACCESS *, const CHAR16 *, const CHAR16 **, CHAR16 **);
+    EFI_STATUS (EFIAPI *RouteConfig)(HII_ACCESS *, const CHAR16 *, const CHAR16 **);
+    EFI_STATUS (EFIAPI *Callback)(HII_ACCESS *, size_t, uint16_t, uint8_t, void *, size_t *);
+};
+
+static const EFI_GUID mHiiDatabaseGuid = {0xEF9FC172,0xA1B2,0x4693,{0xB3,0x27,0x6D,0x32,0xFC,0x41,0x60,0x42}};
+static const EFI_GUID mHiiRoutingGuid = {0x587E72D7,0xCC50,0x4F79,{0x82,0x09,0xCA,0x29,0x1F,0xC1,0xA1,0x0F}};
+static const EFI_GUID mHiiStringGuid = {0x0FD96974,0x23AA,0x4CDC,{0xB9,0xCB,0x98,0xD1,0x77,0x50,0x32,0x2A}};
+static const EFI_GUID mHiiAccessGuid = {0x330D4706,0xF2A0,0x4E4F,{0xA3,0x69,0xB6,0x6F,0xA8,0xD5,0x43,0x85}};
+static const EFI_GUID mDevicePathGuid = {0x09576E91,0x6D3F,0x11D2,{0x8E,0x39,0x00,0xA0,0xC9,0x69,0x72,0x3B}};
+
+static const struct {
+    uint8_t Vendor[4];
+    EFI_GUID Guid;
+    uint8_t End[4];
+} mSetupDevicePath = {{1,4,20,0}, SETUP_GUID, {0x7F,0xFF,4,0}};
+_Static_assert(sizeof(mSetupDevicePath) == 24, "Setup vendor device path layout");
+
+static EFI_SYSTEM_TABLE *mSetupSystem;
+static HII_ROUTING *mRouting;
+static HII_STRING *mHiiString;
+static void *mSetupForm;
+static uint32_t mSetupIds[MAX_SOCKETS];
+static size_t mSetupCount;
+static int mReportedSource = -1;
+
+static int SetupSetText(uint16_t id, const CHAR16 *text)
+{
+    return mSetupForm != NULL && mHiiString != NULL && mHiiString->SetString != NULL &&
+        !EFI_ERROR(mHiiString->SetString(mHiiString, mSetupForm, id, "en-US", text, NULL));
+}
+
+static CHAR16 *SetupHex(CHAR16 *out, uint32_t value, size_t digits)
+{
+    for (size_t i = digits; i != 0; --i) *out++ = "0123456789abcdef"[(value >> ((i - 1) * 4)) & 15];
+    return out;
+}
+
+static CHAR16 *SetupHexBytes(CHAR16 *out, const void *buffer, size_t size)
+{
+    const uint8_t *bytes = buffer;
+    for (size_t i = 0; i < size; ++i) out = SetupHex(out, bytes[i], 2);
+    return out;
+}
+
+static CHAR16 *SetupConfigHeader(CHAR16 *out)
+{
+    out = SetupHexBytes(Append(out, "GUID="), &mSetupGuid, sizeof(mSetupGuid));
+    out = Append(out, "&NAME=");
+    for (size_t i = 0; mSetupName[i] != 0; ++i) out = SetupHex(out, mSetupName[i], 4);
+    return SetupHexBytes(Append(out, "&PATH="), &mSetupDevicePath, sizeof(mSetupDevicePath));
+}
+
+static CHAR16 SetupLower(CHAR16 character)
+{
+    return character >= 'A' && character <= 'Z' ? character + ('a' - 'A') : character;
+}
+
+static const CHAR16 *SetupMatchHeader(const CHAR16 *request, const CHAR16 *header, const CHAR16 *end)
+{
+    for (; header != end; ++request, ++header) {
+        if (*request == 0 || SetupLower(*request) != SetupLower(*header)) return NULL;
+    }
+    return *request == 0 || *request == '&' ? request : NULL;
+}
+
+static void SetupReadMenu(SETUP_VALUES *values)
+{
+    SETUP_SETTINGS settings;
+    SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, &settings);
+    *values = settings.Values;
+    if (values->Undervolt == UvPerSocket) {
+        if (SetupIdsMatch(&settings, mSetupCount, mSetupIds)) {
+            for (size_t i = 0; i < mSetupCount; ++i) {
+                size_t saved = 0;
+                while (settings.PackageIds[saved] != mSetupIds[i]) ++saved;
+                for (size_t d = 0; d < 2; ++d) values->Socket[i][d] = settings.Values.Socket[saved][d];
+            }
+        } else {
+            values->Undervolt = UvOff;
+            for (size_t i = 0; i < MAX_SOCKETS; ++i) values->Socket[i][0] = values->Socket[i][1] = 0;
+            source = SetupInvalid;
+        }
+    }
+    if ((int)source != mReportedSource) {
+        CHAR16 description[96];
+        *Append(description, source == SetupImage ? "BIOS image" : source == SetupNvram ?
+            "UEFI" : "Invalid profile - review and save") = 0;
+        if (SetupSetText(SetupSourceToken, description)) mReportedSource = (int)source;
+    }
+}
+
+static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request, const CHAR16 **progress, CHAR16 **results)
+{
+    (void)access;
+    if (progress == NULL || results == NULL) return EFI_INVALID_PARAMETER;
+    *progress = request;
+    *results = NULL;
+    CHAR16 whole[192];
+    CHAR16 *end = SetupConfigHeader(whole);
+    const CHAR16 *suffix = request == NULL ? NULL : SetupMatchHeader(request, whole, end);
+    if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
+    SETUP_VALUES values;
+    SetupReadMenu(&values);
+    if (suffix != NULL && *suffix != 0)
+        return mRouting->BlockToConfig(mRouting, request, (const uint8_t *)&values, sizeof(values), results, progress);
+
+    *SetupHex(Append(end, "&OFFSET=0&WIDTH="), sizeof(values), 4) = 0;
+    const CHAR16 *unused;
+    EFI_STATUS status = mRouting->BlockToConfig(mRouting, whole, (const uint8_t *)&values, sizeof(values), results, &unused);
+    if (status == EFI_SUCCESS) *progress = suffix;
+    return status;
+}
+
+static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configuration, const CHAR16 **progress)
+{
+    (void)access;
+    if (progress == NULL || configuration == NULL) return EFI_INVALID_PARAMETER;
+    *progress = configuration;
+    CHAR16 header[160];
+    CHAR16 *end = SetupConfigHeader(header);
+    const CHAR16 *suffix = SetupMatchHeader(configuration, header, end);
+    if (suffix == NULL) return EFI_NOT_FOUND;
+    if (*suffix == 0) return EFI_INVALID_PARAMETER;
+    SETUP_SETTINGS settings = mSetupDefaults;
+    SetupReadMenu(&settings.Values);
+    size_t size = sizeof(settings.Values);
+    EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings.Values, &size, progress);
+    if (EFI_ERROR(status)) return status;
+    if (*progress == NULL || **progress != 0 || !SetupValuesValid(&settings.Values) ||
+        (settings.Values.Undervolt == UvPerSocket && mSetupCount == 0)) {
+        *progress = suffix;
+        return EFI_INVALID_PARAMETER;
+    }
+
+    SetupReadBoot(mSetupSystem);
+    EFI_RUNTIME_SERVICES *runtime = mSetupSystem->RuntimeServices;
+    if (settings.Values.Undervolt == UvPerSocket) {
+        settings.Count = (uint8_t)mSetupCount;
+        for (size_t i = 0; i < mSetupCount; ++i) settings.PackageIds[i] = mSetupIds[i];
+    }
+    status = runtime->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES, sizeof(settings), &settings);
+    if (EFI_ERROR(status)) *progress = configuration;
+    else SetupReadMenu(&settings.Values);
+    return status;
+}
+
+static EFI_STATUS EFIAPI SetupCallback(HII_ACCESS *access, size_t action, uint16_t question,
+    uint8_t type, void *value, size_t *request)
+{
+    (void)access;
+    (void)action;
+    (void)question;
+    (void)type;
+    (void)value;
+    (void)request;
+    return EFI_UNSUPPORTED;
+}
+
+static HII_ACCESS mSetupAccess = {SetupExtract, SetupRoute, SetupCallback};
+
+static void SetupRegister(EFI_SYSTEM_TABLE *system)
+{
+    EFI_BOOT_SERVICES *boot = system->BootServices;
+    EFI_RUNTIME_SERVICES *runtime = system->RuntimeServices;
+    if (mSetupForm != NULL || runtime == NULL || runtime->SetVariable == NULL || runtime->GetVariable == NULL ||
+        boot->InstallMultipleProtocolInterfaces == NULL || boot->UninstallMultipleProtocolInterfaces == NULL) return;
+    void *database = NULL, *routing = NULL, *strings = NULL;
+    if (boot->LocateProtocol(&mHiiDatabaseGuid, NULL, &database) != EFI_SUCCESS || database == NULL ||
+        boot->LocateProtocol(&mHiiRoutingGuid, NULL, &routing) != EFI_SUCCESS || routing == NULL) return;
+    HII_DATABASE *hii = database;
+    mRouting = routing;
+    if (hii->NewPackageList == NULL || mRouting->BlockToConfig == NULL || mRouting->ConfigToBlock == NULL) return;
+    if (boot->LocateProtocol(&mHiiStringGuid, NULL, &strings) == EFI_SUCCESS) mHiiString = strings;
+
+    mSetupSystem = system;
+    mSetupCount = 0;
+    TOPOLOGY topology;
+    EFI_MP_SERVICES *mp;
+    if (GetTopology(boot, &mp, &topology) == NULL && SetupPackageIds(mp, &topology, mSetupIds))
+        mSetupCount = topology.Count;
+    mSetupPackages[SetupPerSocketCondition] = mSetupCount != 0 ? 0x47 : 0x46;
+    for (size_t i = 0; i < MAX_SOCKETS; ++i) {
+        uint8_t suppress = i < mSetupCount ? 0x47 : 0x46;
+        mSetupPackages[mSetupSlotConditions[i]] = suppress;
+        mSetupPackages[mSetupCpuConditions[i]] = suppress;
+    }
+    mSetupPackages[mSetupCpuConditions[MAX_SOCKETS]] = mSetupCount ? 0x46 : 0x47;
+
+    EFI_HANDLE handle = NULL;
+    if (boot->InstallMultipleProtocolInterfaces(&handle, &mDevicePathGuid, &mSetupDevicePath, &mHiiAccessGuid,
+        &mSetupAccess, &mSetupGuid, &mSetupForm, NULL) != EFI_SUCCESS) return;
+    if (hii->NewPackageList(hii, mSetupPackages, handle, &mSetupForm) != EFI_SUCCESS || mSetupForm == NULL) {
+        boot->UninstallMultipleProtocolInterfaces(handle, &mSetupGuid, &mSetupForm, &mHiiAccessGuid,
+            &mSetupAccess, &mDevicePathGuid, &mSetupDevicePath, NULL);
+        mSetupForm = NULL;
+        return;
+    }
+    SETUP_VALUES values;
+    SetupReadMenu(&values);
+}
+
+static void SetupBootStatus(const BOOT_RESULT *result)
+{
+    if (mSetupForm == NULL) return;
+    CHAR16 text[160];
+    const TOPOLOGY *topology = result->Topology;
+    if (mSetupCount == 0) {
+        *Append(text, result->Error != NULL ? result->Error : result->Applied ? "Applied" : "See full report") = 0;
+        SetupSetText(mSetupCpuTokens[MAX_SOCKETS], text);
+    }
+    for (size_t i = 0; i < mSetupCount; ++i) {
+        CHAR16 *out = text;
+        if (result->Error != NULL) out = Append(out, result->Error);
+        else if (topology == NULL || topology->Count != mSetupCount) out = Append(out, "Topology changed");
+        else {
+            const SOCKET *socket = &topology->Sockets[topology->Order[i]];
+            if (socket->Stage == Applied) out = Append(out, "Applied  ");
+            out = AppendActivation(out, socket, socket->Stage);
+            if (socket->Stage == RestoreFailed && socket->Apply != NotRun)
+                out = AppendActivation(Append(out, " after "), socket, socket->Apply);
+        }
+        *out = 0;
+        SetupSetText(mSetupCpuTokens[i], text);
+    }
+    *Append(text, result->S3) = 0;
+    SetupSetText(SetupS3Token, text);
+}
+
+#endif

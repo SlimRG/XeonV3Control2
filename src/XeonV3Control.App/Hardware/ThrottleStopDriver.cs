@@ -9,7 +9,7 @@ using XeonV3Control.Core;
 namespace XeonV3Control.App.Hardware;
 
 /// <summary>Owns a unique service; never attaches to or reconfigures ThrottleStop's service.</summary>
-internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
+internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataWindowReader, IDisposable
 {
     private const uint ReadPhysicalMemoryIoctl = 0x80006498;
     private const uint WritePhysicalMemoryIoctl = 0x8000649C;
@@ -28,6 +28,12 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
 
     private readonly string service = ApplicationIdentity.DriverServicePrefix + Guid.NewGuid().ToString("N");
     private readonly string directory;
+    private static readonly byte[] EmptyIoctlOutput = [];
+
+    private readonly object physicalIoSync = new();
+    private readonly byte[] physicalReadAddress = new byte[DriverProtocolAddressBytes];
+    private readonly byte[] physicalReadOutput = new byte[X99Platform.Spi.DwordWidth];
+    private readonly byte[] physicalWriteInput = new byte[DriverProtocolAddressBytes + X99Platform.Spi.DwordWidth];
     private Action<string>? trace;
     private SafeFileHandle? device;
     private FileStream? lockedDriver;
@@ -36,6 +42,8 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
     private ulong spiBar;
     private uint biosRegionStart;
     private uint biosRegionEndExclusive;
+    private uint engineRegionStart;
+    private uint engineRegionEndExclusive;
     private uint pendingFlashAddress;
     private bool pendingFlashAddressValid;
 
@@ -96,6 +104,27 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
             (driver.biosRegionStart, int biosLength) = X99SpiReader.DecodeBiosRegion(biosRegion);
             driver.biosRegionEndExclusive = checked(driver.biosRegionStart + (uint)biosLength);
             diagnostic?.Invoke($"SPI.BIOS=0x{driver.biosRegionStart:X8}-0x{driver.biosRegionEndExclusive:X8}");
+
+            // FREG2 is an optional destructive-write capability, not a prerequisite for opening
+            // TS.sys for the existing BIOS-region reader/writer. Boards without a mapped Engine
+            // region must retain normal BIOS functionality; the Engine flasher performs its own
+            // mandatory FREG2 validation before any destructive cycle.
+            try
+            {
+                uint engineRegion = driver.Read(
+                    X99Platform.Spi.ManagementEngineRegionRegister, X99Platform.Spi.DwordWidth);
+                (driver.engineRegionStart, int engineLength) =
+                    X99SpiReader.DecodeFlashRegion(FlashRegionKind.ME, engineRegion);
+                driver.engineRegionEndExclusive = checked(driver.engineRegionStart + (uint)engineLength);
+                diagnostic?.Invoke(
+                    $"SPI.ENGINE=0x{driver.engineRegionStart:X8}-0x{driver.engineRegionEndExclusive:X8}");
+            }
+            catch (InvalidDataException error)
+            {
+                driver.engineRegionStart = 0;
+                driver.engineRegionEndExclusive = 0;
+                diagnostic?.Invoke("SPI.ENGINE=unavailable " + error.Message);
+            }
             return driver;
         }
         catch
@@ -103,6 +132,99 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
             driver.Dispose();
             throw;
         }
+    }
+
+    // Separate CPU-only session; do not depend on an accessible SPI descriptor.
+    internal static ThrottleStopDriver OpenForVoltage(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException(OperationError.AdministratorRequired);
+        ValidateVoltageCpu();
+        var driver = new ThrottleStopDriver();
+        try { driver.Load(token); return driver; }
+        catch { driver.Dispose(); throw; }
+    }
+
+    internal static void ValidateVoltageCpu()
+    {
+        if (!X86Base.IsSupported) throw new NotSupportedException(OperationError.UndervoltPlatformUnsupported);
+        var vendor = X86Base.CpuId(0, 0);
+        var cpu = X86Base.CpuId(1, 0);
+        // CPUID.1.ECX[31] (hypervisor present) is not a gate here: it is informational only.
+        // The OC mailbox probe decides availability, because a hypervisor can be present while
+        // the mailbox still answers. Whether the mailbox really answers is proven before the
+        // first voltage write: idle/completion-code checks on every read, write-then-readback
+        // comparison, OC Lock and non-adaptive-mode rejection. On the target PC the Hyper-V/VBS
+        // hypervisor did intercept MSR 0x150, so a rejected probe while this bit is set is
+        // reported with instructions to disable core isolation and the hypervisor.
+        if (vendor.Ebx != X99Platform.IntelVendorEbx || vendor.Edx != X99Platform.IntelVendorEdx ||
+            vendor.Ecx != X99Platform.IntelVendorEcx || cpu.Eax != 0x306F2 ||
+            (cpu.Edx & (1 << 5)) == 0)
+            throw new NotSupportedException(OperationError.UndervoltPlatformUnsupported);
+    }
+
+    // CPUID.1.ECX[31]. Used only to explain a rejected OC mailbox probe, never to block by itself.
+    internal static bool HypervisorPresent()
+    {
+        if (!X86Base.IsSupported) return false;
+        return (X86Base.CpuId(1, 0).Ecx & int.MinValue) != 0;
+    }
+
+    internal ulong ReadVoltageMsr(uint index)
+    {
+        if (index is not (0xCE or 0xE7 or 0xE8 or 0x150 or 0x194 or 0x19C or 0x1A2 or 0x1AD or 0x1AE or 0x1AF or 0x1B1
+            or 0x606 or 0x610 or 0x611 or 0x613 or 0x614))
+            throw new ArgumentOutOfRangeException(nameof(index));
+        byte[] input = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(input, index);
+        return BinaryPrimitives.ReadUInt64LittleEndian(Ioctl(0x80006448, input, 8));
+    }
+
+    private const uint PortIoIoctl = 0x80006430;
+
+    // The driver's port I/O entry takes the port in a two-byte input buffer.
+    // For reads the output length selects the width; for writes the input
+    // length does (5, 6 or 8 = one, two or four bytes plus the port).
+    internal uint ReadPort(ushort port, int width)
+    {
+        if (width is not (1 or 2 or 4)) throw new ArgumentOutOfRangeException(nameof(width));
+        byte[] input = new byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(input, port);
+        byte[] output = Ioctl(PortIoIoctl, input, width);
+        return width switch
+        {
+            1 => output[0],
+            2 => BinaryPrimitives.ReadUInt16LittleEndian(output),
+            _ => BinaryPrimitives.ReadUInt32LittleEndian(output)
+        };
+    }
+
+    internal void WritePort(ushort port, int width, uint value)
+    {
+        if (width is not (1 or 2 or 4)) throw new ArgumentOutOfRangeException(nameof(width));
+        byte[] input = new byte[width == 1 ? 5 : width == 2 ? 6 : 8];
+        BinaryPrimitives.WriteUInt16LittleEndian(input, port);
+        if (width == 1) input[4] = (byte)value;
+        else if (width == 2) BinaryPrimitives.WriteUInt16LittleEndian(input.AsSpan(4), (ushort)value);
+        else BinaryPrimitives.WriteUInt32LittleEndian(input.AsSpan(4), value);
+        _ = Ioctl(PortIoIoctl, input, 0);
+    }
+
+    internal void WriteVoltageMailbox(ulong command)
+    {
+        // FVID queries and writes are limited to IA Core and CLR Cache.
+        uint domain = (uint)(command >> 40) & 7;
+        uint op = (uint)(command >> 32) & 0xFF;
+        if ((command & 0x7FFFF80000000000UL) != 0 || (command >> 63) != 1 ||
+            domain is not (0 or 2) || op is not (0x10 or 0x11) ||
+            (op == 0x10 && (uint)command != 0))
+            throw new ArgumentOutOfRangeException(nameof(command));
+        byte[] input = new byte[12];
+        BinaryPrimitives.WriteUInt32LittleEndian(input, 0x150);
+        BinaryPrimitives.WriteUInt64LittleEndian(input.AsSpan(4), command);
+        _ = Ioctl(0x8000644C, input, 0);
     }
 
     private void Load(CancellationToken cancellationToken)
@@ -195,14 +317,22 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
             : BinaryPrimitives.ReadUInt32LittleEndian(data);
     }
 
-    private static byte[] BuildPciConfigAddress(uint offset, int trailingBytes)
+    private static byte[] BuildPciConfigAddress(uint offset, int trailingBytes) =>
+        BuildPciConfigAddress(
+            X99Platform.LpcBusNumber,
+            X99Platform.LpcDeviceNumber,
+            X99Platform.LpcFunctionNumber,
+            offset,
+            trailingBytes);
+
+    private static byte[] BuildPciConfigAddress(byte bus, byte deviceNumber, byte functionNumber, uint offset, int trailingBytes)
     {
         byte[] input = new byte[DriverProtocolAddressBytes + trailingBytes];
         BinaryPrimitives.WriteUInt64LittleEndian(input,
             ((ulong)offset << PciRegisterOffsetShift) |
-            ((ulong)X99Platform.LpcFunctionNumber << PciFunctionShift) |
-            ((ulong)X99Platform.LpcDeviceNumber << PciDeviceShift) |
-            ((ulong)X99Platform.LpcBusNumber << PciBusShift));
+            ((ulong)functionNumber << PciFunctionShift) |
+            ((ulong)deviceNumber << PciDeviceShift) |
+            ((ulong)bus << PciBusShift));
         return input;
     }
 
@@ -224,20 +354,64 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
             throw new InvalidOperationException(OperationError.RegisterDenied);
         }
 
-        byte[] input = new byte[DriverProtocolAddressBytes];
-        BinaryPrimitives.WriteUInt64LittleEndian(input, spiBar + (uint)offset);
-        byte[] data = Ioctl(ReadPhysicalMemoryIoctl, input, width);
+        lock (physicalIoSync)
+        {
+            return ReadPhysicalMemoryLocked(spiBar + (uint)offset, width);
+        }
+    }
+
+    public void ReadDataWindow(Span<byte> destination)
+    {
+        if (destination.Length != X99Platform.Spi.TransferBytes || spiBar == 0)
+        {
+            throw new InvalidOperationException(OperationError.RegisterDenied);
+        }
+
+        // FDATA0..FDATA15 are 32-bit MMIO registers. Keep every hardware access at the
+        // documented DWORD width; wider physical reads can return repeatable but invalid
+        // data on Wellsburg. Reuse the driver buffers to avoid per-register allocations.
+        lock (physicalIoSync)
+        {
+            for (int offset = 0; offset < destination.Length; offset += X99Platform.Spi.DwordWidth)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(
+                    destination.Slice(offset, X99Platform.Spi.DwordWidth),
+                    ReadPhysicalMemoryLocked(
+                        spiBar + X99Platform.Spi.FlashData0Register + checked((uint)offset),
+                        X99Platform.Spi.DwordWidth));
+            }
+        }
+    }
+
+    private uint ReadPhysicalMemoryLocked(ulong address, int width)
+    {
+        if (width is not (X99Platform.Spi.WordWidth or X99Platform.Spi.DwordWidth))
+        {
+            throw new ArgumentOutOfRangeException(nameof(width));
+        }
+
+        BinaryPrimitives.WriteUInt64LittleEndian(physicalReadAddress, address);
+        IoctlInto(ReadPhysicalMemoryIoctl, physicalReadAddress, physicalReadOutput, width);
         return width == X99Platform.Spi.WordWidth
-            ? BinaryPrimitives.ReadUInt16LittleEndian(data)
-            : BinaryPrimitives.ReadUInt32LittleEndian(data);
+            ? BinaryPrimitives.ReadUInt16LittleEndian(physicalReadOutput)
+            : BinaryPrimitives.ReadUInt32LittleEndian(physicalReadOutput);
+    }
+
+    // Reads an arbitrary physical DWORD (S3 stage page, ACPI NVS and similar).
+    internal uint ReadPhysicalDword(ulong address)
+    {
+        lock (physicalIoSync)
+        {
+            return ReadPhysicalMemoryLocked(address, X99Platform.Spi.DwordWidth);
+        }
     }
 
     public void Write(int offset, int width, uint value)
     {
         bool controlAllowed = offset == X99Platform.Spi.HardwareControlRegister && width == X99Platform.Spi.WordWidth &&
             ((value == X99Platform.Spi.ReadCycleCommand && pendingFlashAddressValid) ||
-             (value == X99Platform.Spi.ProgramCycleCommand && IsPendingBiosWrite(X99Platform.Spi.TransferBytes)) ||
-             (value == X99Platform.Spi.Erase4KCycleCommand && IsPendingBiosErase()));
+             (value == X99Platform.Spi.ProgramCycleCommand && IsPendingPermittedWrite(X99Platform.Spi.TransferBytes)) ||
+             (value == X99Platform.Spi.Erase4KCycleCommand && IsPendingPermittedErase()));
         bool allowed =
             (offset == X99Platform.Spi.HardwareStatusRegister && width == X99Platform.Spi.WordWidth &&
              (value & ~X99Platform.Spi.CompletionStatusWriteOneToClear) == 0) ||
@@ -252,35 +426,77 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
             throw new InvalidOperationException(OperationError.RegisterDenied);
         }
 
-        byte[] input = new byte[DriverProtocolAddressBytes + width];
-        BinaryPrimitives.WriteUInt64LittleEndian(input, spiBar + (uint)offset);
-        for (int n = 0; n < width; n++)
+        lock (physicalIoSync)
         {
-            input[DriverProtocolAddressBytes + n] = (byte)(value >> (n * BitsPerByte));
-        }
-        _ = Ioctl(WritePhysicalMemoryIoctl, input, 0);
-        if (offset == X99Platform.Spi.FlashAddressRegister)
-        {
-            pendingFlashAddress = value;
-            pendingFlashAddressValid = true;
-        }
-        else if (offset == X99Platform.Spi.HardwareControlRegister)
-        {
-            pendingFlashAddressValid = false;
+            BinaryPrimitives.WriteUInt64LittleEndian(physicalWriteInput, spiBar + (uint)offset);
+            for (int n = 0; n < width; n++)
+            {
+                physicalWriteInput[DriverProtocolAddressBytes + n] = (byte)(value >> (n * BitsPerByte));
+            }
+            IoctlInto(
+                WritePhysicalMemoryIoctl,
+                physicalWriteInput,
+                DriverProtocolAddressBytes + width,
+                EmptyIoctlOutput,
+                0);
+            if (offset == X99Platform.Spi.FlashAddressRegister)
+            {
+                pendingFlashAddress = value;
+                pendingFlashAddressValid = true;
+            }
+            else if (offset == X99Platform.Spi.HardwareControlRegister)
+            {
+                pendingFlashAddressValid = false;
+            }
         }
     }
 
-    private bool IsPendingBiosWrite(int bytes) => bytes > 0 && pendingFlashAddressValid &&
-        biosRegionEndExclusive > biosRegionStart && biosRegionEndExclusive - biosRegionStart >= checked((uint)bytes) &&
-        pendingFlashAddress >= biosRegionStart && pendingFlashAddress <= biosRegionEndExclusive - checked((uint)bytes);
+    private bool IsPendingPermittedWrite(int bytes)
+    {
+        if (bytes <= 0 || !pendingFlashAddressValid)
+        {
+            return false;
+        }
 
-    private bool IsPendingBiosErase() => IsPendingBiosWrite(4096) && (pendingFlashAddress & 0xFFFu) == 0;
+        uint length = checked((uint)bytes);
+        return AddressWithinWindow(pendingFlashAddress, length, biosRegionStart, biosRegionEndExclusive) ||
+            AddressWithinWindow(pendingFlashAddress, length, engineRegionStart, engineRegionEndExclusive);
+    }
+
+    private static bool AddressWithinWindow(uint address, uint length, uint start, uint endExclusive) =>
+        endExclusive > start &&
+        endExclusive - start >= length &&
+        address >= start &&
+        address <= endExclusive - length;
+
+    private bool IsPendingPermittedErase() =>
+        IsPendingPermittedWrite(4096) && (pendingFlashAddress & 0xFFFu) == 0;
 
     private byte[] Ioctl(uint code, byte[] input, int outputSize)
     {
         byte[] output = new byte[outputSize];
-        if (!Native.DeviceIoControl(device!, code, input, (uint)input.Length, output,
-                (uint)output.Length, out uint returned, 0))
+        IoctlInto(code, input, output, outputSize);
+        return output;
+    }
+
+    private void IoctlInto(uint code, byte[] input, byte[] output, int outputSize)
+    {
+        IoctlInto(code, input, input.Length, output, outputSize);
+    }
+
+    private void IoctlInto(uint code, byte[] input, int inputSize, byte[] output, int outputSize)
+    {
+        if (inputSize < 0 || inputSize > input.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(inputSize));
+        }
+        if (outputSize < 0 || outputSize > output.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(outputSize));
+        }
+
+        if (!Native.DeviceIoControl(device!, code, input, (uint)inputSize, output,
+                (uint)outputSize, out uint returned, 0))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
@@ -289,7 +505,6 @@ internal sealed class ThrottleStopDriver : IX99SpiFlashAccess, IDisposable
         {
             throw new IOException(OperationError.DriverResponse);
         }
-        return output;
     }
 
     private static void RecoverStaleDriverArtifacts(

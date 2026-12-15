@@ -15,9 +15,14 @@ public static class SecureBootImageUpdater
 
     public static async Task UpdateFileAsync(string source, string destination, CancellationToken token = default)
     {
-        byte[] original = await ReadSourceImageAsync(source, token);
-        byte[] updated = Update(original, token);
-        await WriteNewImageAsync(destination, updated, token);
+        byte[] original = await FirmwareMutationFileIo.ReadImageAsync(source, token);
+        await WriteNewImageAsync(destination, Update(original, token), token);
+    }
+
+    public static async Task UpdateFileAsync(BiosImage source, string destination, CancellationToken token = default)
+    {
+        byte[] original = await BiosImageLoader.ReadVerifiedBytesAsync(source, token);
+        await WriteNewImageAsync(destination, Update(original, token), token);
     }
 
     /// <summary>
@@ -393,26 +398,6 @@ public static class SecureBootImageUpdater
         mode == PlatformKeyRemovalMode.TestOnly
             ? OperationError.TestKeyRemovalUnsupported
             : OperationError.UnsafePlatformKeyRemovalUnsupported;
-
-    private static async Task<byte[]> ReadSourceImageAsync(string source, CancellationToken token)
-    {
-        string fullSource = Path.GetFullPath(source);
-        await using var input = new FileStream(
-            fullSource,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            UefiFirmwareSpecification.FileIoBufferBytes,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (input.Length is < BiosImageLoader.MinBiosImageBytes or > BiosImageLoader.MaxImageBytes)
-        {
-            throw new InvalidDataException(FirmwareValidationError.ImageSize);
-        }
-
-        byte[] image = new byte[checked((int)input.Length)];
-        await input.ReadExactlyAsync(image, token);
-        return image;
-    }
 
     private static async Task WriteNewImageAsync(string destination, byte[] image, CancellationToken token)
     {

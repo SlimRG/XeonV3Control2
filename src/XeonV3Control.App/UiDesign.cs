@@ -52,7 +52,6 @@ internal static class UiDesign
 
     internal static readonly SizeInt32 SmokeNarrowWindowSize = new(620, 760);
     internal static readonly SizeInt32 SmokeMediumWindowSize = new(900, 800);
-    internal static readonly SizeInt32 SmokeWideWindowSize = DefaultWindowSize;
     internal const int AdaptiveLayoutSettleMilliseconds = 100;
     internal const int SmokeRenderSettleMilliseconds = 150;
     internal const int LanguageChangeSettleMilliseconds = 150;
@@ -94,13 +93,13 @@ internal static class UiResourceKeys
     internal const string UefiDriverErrorTextStyle = "UefiDriverErrorTextStyle";
     internal const string UefiDriverInformationTextStyle = "UefiDriverInformationTextStyle";
     internal const string LayoutDynamicCardSpacing = "LayoutDynamicCardSpacing";
+    internal const string LayoutResultsSpacing = "LayoutResultsSpacing";
     internal const string LayoutHeaderStackSpacing = "LayoutHeaderStackSpacing";
     internal const string LayoutNoticeSpacing = "LayoutNoticeSpacing";
     internal const string LayoutNoticeStackSpacing = "LayoutNoticeStackSpacing";
     internal const string LayoutRowColumnSpacing = "LayoutRowColumnSpacing";
     internal const string LayoutRowLabelMaxWidth = "LayoutRowLabelMaxWidth";
     internal const string LayoutSecondaryTextOpacity = "LayoutSecondaryTextOpacity";
-    internal const string LayoutBootLogoPreviewHeight = "LayoutBootLogoPreviewHeight";
     internal const string LayoutCardCornerRadius = "LayoutCardCornerRadius";
     internal const string LayoutInlineIconSpacing = "LayoutInlineIconSpacing";
     internal const string LayoutInlineIconFontSize = "LayoutInlineIconFontSize";
@@ -146,8 +145,6 @@ internal static class UiGlyphs
     internal const string Navigate = "\uE72E";
     internal const string Search = "\uE721";
     internal const string Audio = "\uE767";
-    internal const string Delete = "\uE74D";
-    internal const string Apply = "\uE73E";
 }
 
 

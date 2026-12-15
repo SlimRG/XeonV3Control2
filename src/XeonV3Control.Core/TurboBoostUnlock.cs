@@ -212,7 +212,14 @@ public static class TurboBoostUnlockInspector
                     file.Type,
                     file.Attributes,
                     ffsHash);
-                if (catalog.TryGetExactFfsFamily(ffsHash, out string? family))
+                bool knownTemplate = TurboBoostUnlockImageUpdater.MatchesTemplate(file.Guid, ffsHash);
+                string? profileMarker = file.Guid == TurboBoostUnlockImageUpdater.FileGuid && !knownTemplate
+                    ? TurboBoostUnlockImageUpdater.RecognizeProfile(ffs, token) : null;
+                bool owned = knownTemplate || profileMarker is not null;
+                if (profileMarker is not null)
+                    findings.RemoveAll(f => f.VolumeOffset == volume.Offset && f.FileOffset == file.Offset);
+                string? family = owned ? TurboBoostUnlockImageUpdater.Family : null;
+                if (owned || catalog.TryGetExactFfsFamily(ffsHash, out family))
                 {
                     findings.Add(new(
                         TurboBoostUnlockEvidenceKind.ExactFfsIdentity,
@@ -222,10 +229,10 @@ public static class TurboBoostUnlockInspector
                         file.Offset,
                         ffsHash,
                         [],
-                        []));
+                        profileMarker is null ? [] : [profileMarker]));
                 }
 
-                findings.AddRange(catalog.ScanRawProfiles(
+                if (profileMarker is null) findings.AddRange(catalog.ScanRawProfiles(
                     ffs,
                     file.Guid,
                     volume.Offset,
@@ -428,9 +435,6 @@ public static class TurboBoostUnlockInspector
             return null;
         }
     }
-
-    private static int RelativeOffsetInsideFfs(this IntelMicrocodeInfo patch) =>
-        checked((int)(patch.Offset - patch.FileOffset));
 }
 
 internal sealed class TurboBoostExecutableObserver : IUefiExecutableObserver
@@ -447,6 +451,11 @@ internal sealed class TurboBoostExecutableObserver : IUefiExecutableObserver
 
     public void Observe(in UefiExecutableObservation observation, ReadOnlySpan<byte> image)
     {
+        if (observation.FileGuid == TurboCheckDriverImageUpdater.FileGuid)
+        {
+            return;
+        }
+
         string hash = Convert.ToHexString(SHA256.HashData(image));
         if (catalog.IsKnownCleanExecutable(hash) && !catalog.TryGetExactExecutableFamily(hash, out _))
         {
@@ -753,12 +762,17 @@ internal sealed class TurboBoostUnlockIdentityCatalog
         this.rawProfiles = rawProfiles;
     }
 
+    // Declared before Instance: static field initializers run in textual order, and Load()
+    // needs case-insensitive binding for the camelCase catalog JSON.
+    private static readonly JsonSerializerOptions CatalogJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     internal static TurboBoostUnlockIdentityCatalog Instance { get; } = Load();
 
     internal bool TryGetExactFfsFamily(string hash, out string? family) => exactFfs.TryGetValue(hash, out family);
     internal bool TryGetExactExecutableFamily(string hash, out string? family) => exactExecutables.TryGetValue(hash, out family);
     internal bool IsKnownCleanExecutable(string hash) => knownCleanExecutables.Contains(hash);
-    internal bool IsRetainedFamily(string family) => retainedFamilies.Contains(family);
+    internal bool IsRetainedFamily(string family) =>
+        family == TurboBoostUnlockImageUpdater.Family || retainedFamilies.Contains(family);
 
     internal TurboUnlockProfileMatch? MatchBestPeProfile(
         TurboBoostPeImageInfo pe,
@@ -868,7 +882,7 @@ internal sealed class TurboBoostUnlockIdentityCatalog
             ?? throw new InvalidDataException(OperationError.TurboUnlockCatalog);
         TurboUnlockCatalogDocument? document = JsonSerializer.Deserialize<TurboUnlockCatalogDocument>(
             stream,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            CatalogJsonOptions);
         if (document is null || document.SchemaVersion != SupportedSchemaVersion)
         {
             throw new InvalidDataException(OperationError.TurboUnlockCatalog);

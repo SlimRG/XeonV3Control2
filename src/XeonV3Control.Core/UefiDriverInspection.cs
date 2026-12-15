@@ -101,8 +101,12 @@ public sealed record UefiDriverInfo(
 public sealed record UefiDriverReport(
     IReadOnlyList<UefiDriverInfo> Drivers,
     bool Incomplete,
-    int IncompleteVolumes)
+    int IncompleteVolumes,
+    int UninspectedContainers = 0)
 {
+    /// <summary>Setup-menu option names mentioned in expanded driver data, e.g. "Above 4G".</summary>
+    public IReadOnlyList<string> SetupOptions { get; init; } = [];
+
     public static UefiDriverReport Empty { get; } = new([], false, 0);
 }
 
@@ -111,6 +115,7 @@ internal static class UefiPiCode
     internal const byte FfsDriver = 0x07;
     internal const byte FfsCombinedPeimDriver = 0x08;
     internal const byte FfsMm = 0x0A;
+    internal const byte FfsFirmwareVolumeImage = 0x0B;
     internal const byte FfsCombinedMmDxe = 0x0C;
     internal const byte FfsMmStandalone = 0x0E;
     internal const byte FfsPad = 0xF0;
@@ -127,6 +132,7 @@ internal static class UefiPiCode
     internal const byte SectionDxeDepex = 0x13;
     internal const byte SectionVersion = 0x14;
     internal const byte SectionUserInterface = 0x15;
+    internal const byte SectionFirmwareVolumeImage = 0x17;
     internal const byte SectionFreeformSubtypeGuid = 0x18;
     internal const byte SectionPeiDepex = 0x1B;
     internal const byte SectionMmDepex = 0x1C;
@@ -169,8 +175,6 @@ internal static class UefiPiCode
     internal const ushort TeSignature = 0x5A56;
 
     internal const int DosPeOffsetOffset = 0x3C;
-    internal const int PeCoffHeaderOffset = 4;
-    internal const int PeCoffHeaderBytes = 20;
     internal const int PeMachineOffset = 4;
     internal const int PeNumberOfSectionsOffset = 6;
     internal const int PeOptionalHeaderSizeOffset = 20;
@@ -518,6 +522,11 @@ public static class UefiDriverInspector
             foreach (UefiFfsFileLocation file in files)
             {
                 token.ThrowIfCancellationRequested();
+                if (file.Type == UefiPiCode.FfsFirmwareVolumeImage &&
+                    !volumes.Any(volume => volume.Offset >= file.Offset && volume.Offset < file.NextOffset))
+                {
+                    context.UninspectedContainers++;
+                }
                 if (file.State != FfsFileState.DataValid || !TryDriverKind(file.Type, out UefiDriverKind kind))
                 {
                     continue;
@@ -617,7 +626,11 @@ public static class UefiDriverInspector
                 .ThenBy(driver => driver.FileGuid)
                 .ToArray(),
             context.Incomplete || drivers.Any(driver => driver.SecurityStatus == UefiDriverSecurityStatus.Unknown),
-            incompleteVolumes);
+            incompleteVolumes,
+            context.UninspectedContainers)
+        {
+            SetupOptions = context.SetupOptions.Order(StringComparer.Ordinal).ToArray()
+        };
     }
 
     private static UefiDriverInfo InspectDriver(
@@ -778,6 +791,7 @@ public static class UefiDriverInspector
             scan.Sections++;
             ReadOnlySpan<byte> section = sections.Slice(offset, sectionSize);
             ReadOnlySpan<byte> payload = section[commonHeaderSize..];
+            foreach (string option in DetectSetupOptions(payload)) context.SetupOptions.Add(option);
             switch (type)
             {
                 case UefiPiCode.SectionPe32:
@@ -1357,10 +1371,22 @@ public static class UefiDriverInspector
 
     private static void MarkIncomplete(DriverSectionScan scan, InspectionContext context, string issue)
     {
-        scan.Incomplete = true;
         context.Incomplete = true;
+        scan.Incomplete = true;
         scan.Issues.Add(issue);
     }
+
+    // Setup menus are compressed inside driver sections; these exact UTF-16 names
+    // in expanded data tell which options the firmware exposes.
+    internal static IReadOnlyList<string> DetectSetupOptions(ReadOnlySpan<byte> payload)
+    {
+        List<string> found = [];
+        foreach (string name in SetupOptionNames)
+            if (payload.IndexOf(Encoding.Unicode.GetBytes(name)) >= 0) found.Add(name);
+        return found;
+    }
+
+    private static readonly string[] SetupOptionNames = ["Above 4G", "Re-Size BAR", "Resizable BAR", "CSM"];
 
     private static int AlignSection(int value) => checked((value + UefiPiCode.SectionAlignmentBytes - 1) &
         ~(UefiPiCode.SectionAlignmentBytes - 1));
@@ -1394,6 +1420,9 @@ public static class UefiDriverInspector
         internal int Sections { get; set; }
         internal int ExpansionBudget { get; set; } = UefiDriverInspectionPolicy.TotalExpansionBudgetBytes;
         internal bool Incomplete { get; set; }
+        // FV-image containers that no parsed volume covers, so their drivers are invisible.
+        internal int UninspectedContainers { get; set; }
+        internal HashSet<string> SetupOptions { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed class DriverSectionScan

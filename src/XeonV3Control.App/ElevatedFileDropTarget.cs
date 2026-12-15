@@ -5,13 +5,18 @@ using System.Text;
 namespace XeonV3Control.App;
 
 /// <summary>
-/// Enables shell file drops from a lower-integrity Explorer into this elevated window.
+/// Enables shell file drops from a lower-integrity Explorer into this elevated window
+/// and forwards suspend/resume power broadcasts to the host.
 /// Only the two messages required by the legacy shell-drop path are admitted through UIPI.
 /// </summary>
 internal sealed class ElevatedFileDropTarget : IDisposable
 {
     private const uint WmDropFiles = 0x0233;
     private const uint WmCopyGlobalData = 0x0049;
+    private const uint WmPowerBroadcast = 0x0218;
+    private const nuint PbtApmSuspend = 0x0004;
+    private const nuint PbtApmResumeCritical = 0x0006;
+    private const nuint PbtApmResumeAutomatic = 0x0012;
     private const uint MsgfltAllow = 1;
     private const uint QueryFileCount = uint.MaxValue;
     private const nuint SubclassId = 0x58454F4E; // "XEON"
@@ -19,6 +24,7 @@ internal sealed class ElevatedFileDropTarget : IDisposable
     private readonly nint hwnd;
     private readonly Func<int, int, bool> acceptsPoint;
     private readonly Action<IReadOnlyList<string>> onFilesDropped;
+    private readonly Action<bool> onPowerTransition;
     private readonly Native.SubclassProc subclassProc;
     private bool installed;
     private bool acceptingFiles;
@@ -26,7 +32,8 @@ internal sealed class ElevatedFileDropTarget : IDisposable
     public ElevatedFileDropTarget(
         nint hwnd,
         Func<int, int, bool> acceptsPoint,
-        Action<IReadOnlyList<string>> onFilesDropped)
+        Action<IReadOnlyList<string>> onFilesDropped,
+        Action<bool> onPowerTransition)
     {
         if (hwnd == 0)
         {
@@ -35,6 +42,7 @@ internal sealed class ElevatedFileDropTarget : IDisposable
         this.hwnd = hwnd;
         this.acceptsPoint = acceptsPoint ?? throw new ArgumentNullException(nameof(acceptsPoint));
         this.onFilesDropped = onFilesDropped ?? throw new ArgumentNullException(nameof(onFilesDropped));
+        this.onPowerTransition = onPowerTransition;
         subclassProc = WindowSubclassProc;
 
         AllowMessage(WmDropFiles);
@@ -47,6 +55,7 @@ internal sealed class ElevatedFileDropTarget : IDisposable
 
         installed = true;
         SetEnabled(false);
+        AppLog.Info($"Elevated file drop installed on HWND {hwnd}.");
     }
 
     public void SetEnabled(bool enabled)
@@ -57,6 +66,7 @@ internal sealed class ElevatedFileDropTarget : IDisposable
         }
         Native.DragAcceptFiles(hwnd, enabled);
         acceptingFiles = enabled;
+        AppLog.Info($"Elevated file drop {(enabled ? "enabled" : "disabled")}.");
     }
 
     public void Dispose()
@@ -99,7 +109,9 @@ internal sealed class ElevatedFileDropTarget : IDisposable
         if (message == WmDropFiles)
         {
             nint dropHandle = (nint)wParam;
-            if (acceptingFiles && IsAcceptedDropPoint(dropHandle))
+            bool accepted = acceptingFiles && IsAcceptedDropPoint(dropHandle);
+            AppLog.Info($"WM_DROPFILES hdrop={dropHandle} accepting={acceptingFiles} accepted={accepted}.");
+            if (accepted)
             {
                 HandleDrop(dropHandle);
             }
@@ -108,6 +120,16 @@ internal sealed class ElevatedFileDropTarget : IDisposable
                 Native.DragFinish(dropHandle);
             }
             return 0;
+        }
+
+        if (message == WmPowerBroadcast)
+        {
+            // PBT_APMRESUMESUSPEND can arrive later on user activity after an automatic wake.
+            if (wParam is PbtApmSuspend or PbtApmResumeCritical or PbtApmResumeAutomatic)
+            {
+                onPowerTransition(wParam != PbtApmSuspend);
+            }
+            return Native.DefSubclassProc(window, message, wParam, lParam);
         }
 
         return Native.DefSubclassProc(window, message, wParam, lParam);
@@ -119,9 +141,11 @@ internal sealed class ElevatedFileDropTarget : IDisposable
         {
             if (!Native.DragQueryPoint(dropHandle, out Native.Point point))
             {
+                AppLog.Info("DragQueryPoint failed.");
                 return false;
             }
 
+            AppLog.Info($"Drop point {point.X},{point.Y}.");
             return acceptsPoint(point.X, point.Y);
         }
         catch (Exception error)
@@ -136,6 +160,7 @@ internal sealed class ElevatedFileDropTarget : IDisposable
         try
         {
             uint count = Native.DragQueryFile(dropHandle, QueryFileCount, null, 0);
+            AppLog.Info($"DragQueryFile count={count}.");
             if (count != 1)
             {
                 onFilesDropped([]);

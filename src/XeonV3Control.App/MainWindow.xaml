@@ -85,6 +85,14 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
+                    x:Name="ReBarNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
                     x:Name="TurboBoostNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
@@ -98,6 +106,14 @@
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE91B;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="IntelMeNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE950;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -124,7 +140,8 @@
                 <!-- NavigationView content uses the Mica foundation directly. Cards are reserved for grouped content. -->
                 <Grid
                     x:Name="ContentHost"
-                    Margin="{StaticResource LayoutContentHostMarginDefault}">
+                    Margin="{StaticResource LayoutContentHostMarginDefault}"
+                    SizeChanged="ContentHostSizeChanged">
 
                     <ScrollViewer
                         x:Name="ContentScroller"
@@ -313,6 +330,22 @@
                             </StackPanel>
 
                             <StackPanel
+                                x:Name="ReBarPage"
+                                Visibility="Collapsed"
+                                Spacing="{StaticResource LayoutPageSpacing}">
+                                <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                    <TextBlock x:Name="ReBarHeading" Style="{StaticResource PageHeadingTextStyle}" />
+                                    <TextBlock
+                                        x:Name="ReBarSubtitle"
+                                        TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                                <InfoBar x:Name="ReBarNoticeBar" IsOpen="False" IsClosable="True" />
+                                <StackPanel x:Name="ReBarResults" Spacing="{StaticResource LayoutResultsSpacing}" />
+                            </StackPanel>
+
+                            <StackPanel
                                 x:Name="TurboBoostPage"
                                 Visibility="Collapsed"
                                 Spacing="{StaticResource LayoutPageSpacing}">
@@ -328,7 +361,22 @@
                                     x:Name="TurboBoostNoticeBar"
                                     IsOpen="False"
                                     IsClosable="True" />
-                                <StackPanel x:Name="TurboBoostResults" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                <StackPanel x:Name="TurboWarnings" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                <TabView x:Name="TurboTabs"
+                                         IsAddTabButtonVisible="False"
+                                         CanDragTabs="False"
+                                         CanReorderTabs="False"
+                                         TabWidthMode="SizeToContent">
+                                    <TabViewItem x:Name="TurboOverviewTab" IsClosable="False">
+                                        <StackPanel x:Name="TurboBoostResults" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                    </TabViewItem>
+                                    <TabViewItem x:Name="TurboSettingsTab" IsClosable="False">
+                                        <StackPanel x:Name="TurboSettings" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                    </TabViewItem>
+                                    <TabViewItem x:Name="TurboPerformanceTab" IsClosable="False">
+                                        <StackPanel x:Name="TurboPerformance" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                    </TabViewItem>
+                                </TabView>
                             </StackPanel>
 
                             <StackPanel
@@ -351,6 +399,22 @@
                             </StackPanel>
 
                             <StackPanel
+                                x:Name="IntelMePage"
+                                Visibility="Collapsed"
+                                Spacing="{StaticResource LayoutPageSpacing}">
+                                <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                    <TextBlock x:Name="IntelMeHeading" Style="{StaticResource PageHeadingTextStyle}" />
+                                    <TextBlock
+                                        x:Name="IntelMeSubtitle"
+                                        TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                                <InfoBar x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="True" />
+                                <StackPanel x:Name="IntelMeResults" Spacing="{StaticResource LayoutResultsSpacing}" />
+                            </StackPanel>
+
+                            <StackPanel
                                 x:Name="TpmPage"
                                 Visibility="Collapsed"
                                 Spacing="{StaticResource LayoutPageSpacing}">
@@ -362,7 +426,6 @@
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         IsTextSelectionEnabled="True" />
                                 </StackPanel>
-                                <InfoBar x:Name="TpmNoticeBar" IsOpen="False" IsClosable="True" />
                                 <StackPanel x:Name="TpmResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
@@ -434,11 +497,10 @@
 
                     <Grid
                         x:Name="StatusHost"
-                        MaxWidth="{StaticResource LayoutContentMaxWidth}"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Bottom"
                         Canvas.ZIndex="1"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                         Visibility="Collapsed"
                         MinHeight="{StaticResource LayoutStatusMinimumHeight}"
                         Padding="{StaticResource LayoutStatusPaddingNarrow}"

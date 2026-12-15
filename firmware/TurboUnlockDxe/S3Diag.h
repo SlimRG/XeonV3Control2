@@ -1,0 +1,68 @@
+#ifndef S3_DIAG_H
+#define S3_DIAG_H
+
+/* S3 resume stage-marker ABI shared by the DXE driver and the resume PEIM.
+ *
+ * On every configured S3 boot the DXE driver reserves one ACPI NVS page,
+ * stamps it with S3_DIAG_MAGIC and publishes the page address in the
+ * XV3S3Diag variable (NV|BS|RT). The resume PEIM verifies the magic and
+ * records the stage it reaches (S3_DIAG_STAGE_OFFSET) plus the failure
+ * code and detail when one occurs. Stage 0 therefore means the PEIM never
+ * ran or never opened the page, while a nonzero stage names the step in
+ * progress.
+ * The page survives S3 and is read back from Windows by HardwareProbe
+ * (--s3diag) through a physical memory read. */
+
+#define S3_DIAG_GUID {0x7B2C4E19, 0x5D83, 0x4A6F, {0x91, 0x27, 0xD4, 0x6E, 0x38, 0x5B, 0xA0, 0xC7}}
+#define S3_DIAG_MAGIC "XV3SDIAG"
+#define S3_DIAG_STAGE_OFFSET 8U   /* last stage entered */
+#define S3_DIAG_FAIL_OFFSET 9U    /* 0 = no failure, else S3Diag*Fail code */
+#define S3_DIAG_DETAIL_OFFSET 10U /* failing socket index or check variant */
+// Memory-write record the DXE appends to the S3 boot script. The reader
+// reports it as proof that the script executed during resume.
+#define S3_DIAG_SCRIPT_OFFSET 16U
+#define S3_DIAG_SCRIPT_MARKER 0x53424447U /* "SBDG" */
+// Low dword of MSR 0x610 as seen by the resume PEIM: tells whether the package
+// power limit was already reset before PEI.
+#define S3_DIAG_POWER_OFFSET 12U
+// Low dword of MSR 0x610 read back immediately after the PEIM write.
+#define S3_DIAG_POWER_AFTER_OFFSET 20U
+// MSR 0x610 seen/reset by the late boot-script dispatch checkpoint.
+#define S3_DIAG_LATE_OFFSET 24U
+#define S3_DIAG_LATE_AFTER_OFFSET 28U
+// Stack pointer and return address of the late dispatch: identifies its context.
+#define S3_DIAG_STACK_OFFSET 32U
+#define S3_DIAG_RETURN_OFFSET 36U
+#define S3_DIAG_PAGE_SIZE 4096U
+// Explicitly reserved page address. The DXE tries AllocateAddress here first so
+// the PEIM can find the page without any variable or memory scan. It is kept as
+// runtime data, which the OS never reclaims (ACPI NVS is reused after resume).
+#define S3_DIAG_FIXED_ADDRESS 0x7AA66000U
+// The DXE driver allocates the page from ACPI NVS below 4 GB. When PEI variable
+// services are absent during resume, the PEIM locates it by its magic in this
+// window instead.
+#define S3_DIAG_FALLBACK_BASE 0x78000000U
+#define S3_DIAG_FALLBACK_SIZE 0x04000000U
+#define S3_DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
+                            EFI_VARIABLE_RUNTIME_ACCESS)
+
+enum {
+    S3DiagResume = 0xA0,      /* S3 boot mode confirmed */
+    S3DiagSettings = 0xA1,    /* setup gate passed */
+    S3DiagPackages = 0xA2,    /* packages resolved and validated */
+    S3DiagProbed = 0xA3,      /* mailboxes probed, offsets selected */
+    S3DiagPrevious = 0xA4,    /* previous offsets read back */
+    S3DiagApplied = 0xA5,     /* voltage offsets restored */
+    S3DiagDone = 0xAF,        /* entry returned without failure */
+    S3DiagSettingsFail = 0xB1,
+    S3DiagPackagesFail = 0xB2,  /* detail 0 = MP lookup, 1 = package count */
+    S3DiagProbeFail = 0xB3,
+    S3DiagSelectFail = 0xB4,
+    S3DiagPreviousFail = 0xB5,
+    S3DiagApplyFail = 0xB6,
+};
+
+static const CHAR16 mS3DiagName[] = {'X', 'V', '3', 'S', '3', 'D', 'i', 'a', 'g', 0};
+static const EFI_GUID mS3DiagGuid = S3_DIAG_GUID;
+
+#endif

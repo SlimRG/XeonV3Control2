@@ -1,7 +1,19 @@
 [CmdletBinding()]
-param()
+param([string]$SmokeImage)
 
 $ErrorActionPreference = 'Stop'
+if ($SmokeImage) {
+    $smokeFile = Get-Item -LiteralPath $SmokeImage
+    if ($smokeFile -isnot [IO.FileInfo]) { throw 'SmokeImage must point to a file.' }
+    $SmokeImage = $smokeFile.FullName
+}
+
+# The updater captures stdout/stderr as UTF-8. Keep native and managed output consistent.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$env:DOTNET_CLI_UI_LANGUAGE = 'en-US'
+$env:VSLANG = '1033'
+
 $configuration = 'Release'
 $platform = 'x64'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -12,8 +24,25 @@ $driverRoot = Join-Path $root 'third_party\ThrottleStop'
 $integrityPath = Join-Path $driverRoot 'integrity.json'
 $publishDirectory = Join-Path $root 'publish'
 $stage = $null
-$publishCandidate = $null
-$publishBackup = $null
+$python = $env:XEON_VALIDATION_PYTHON
+if (-not $python) {
+    $pythonCommand = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pythonCommand) {
+        $pythonCommand = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    if (-not $pythonCommand) {
+        throw 'Python was not found. Install Python or set XEON_VALIDATION_PYTHON to its executable path.'
+    }
+    $python = $pythonCommand.Source
+}
+$processRunner = Join-Path $PSScriptRoot 'process_runner.py'
+$releaseTimer = [Diagnostics.Stopwatch]::StartNew()
+function Invoke-ReleaseCommand {
+    param([string]$Label, [int]$TimeoutSeconds, [string[]]$CommandArguments)
+    & $python $processRunner --label $Label --timeout $TimeoutSeconds -- @CommandArguments
+    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)." }
+}
+. (Join-Path $PSScriptRoot 'Install-ReleaseExecutable.ps1')
 
 $integrity = Get-Content -LiteralPath $integrityPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($integrity.FileName) -or
@@ -50,11 +79,10 @@ $maximumExecutableBytes = [int64]$maximumExecutableMiB * 1MB
 $executableName = $assemblyName + '.exe'
 $releaseId = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path ([IO.Path]::GetTempPath()) ($assemblyName + '-release-' + $releaseId)
-$publishCandidate = Join-Path $root ('publish.candidate-' + $releaseId)
-$publishBackup = Join-Path $root ('publish.backup-' + $releaseId)
 
 Push-Location $root
 try {
+    Write-Host "[Release 1/5] Verify driver SHA-256 and Authenticode"
     $actualDriverHash = (Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash
     if ($actualDriverHash -ne $integrity.Sha256.ToUpperInvariant()) {
         throw 'ThrottleStop driver SHA-256 mismatch.'
@@ -72,16 +100,28 @@ try {
         throw 'ThrottleStop driver signer certificate mismatch.'
     }
 
-    dotnet test $testProject -c $configuration
-    if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+    Write-Host '[PASS] Driver integrity and signature'
+    Write-Host '[Release 2/5] .NET regression tests'
+    $results = Join-Path $root ('artifacts/test-results-' + $releaseId)
+    New-Item -ItemType Directory -Path $results -Force | Out-Null
+    Write-Host "Test diagnostics: $results"
+    Invoke-ReleaseCommand -Label 'MSTest restore' -TimeoutSeconds 900 -CommandArguments @('dotnet', 'restore', $testProject)
+    Invoke-ReleaseCommand -Label 'MSTest compile' -TimeoutSeconds 900 -CommandArguments @('dotnet', 'build', $testProject, '-c', $configuration, '--no-restore')
+    Write-Host 'Each completed test will be printed with its result and duration. Hang limit: 5 minutes per test (VSTest); session limit: 60 minutes.'
+    Invoke-ReleaseCommand -Label 'MSTest execution' -TimeoutSeconds 3600 -CommandArguments @(
+        'dotnet', 'test', $testProject, '-c', $configuration, '--no-build', '--no-restore',
+        '--logger', 'console;verbosity=detailed', '--logger', 'trx;LogFileName=results.trx',
+        '--results-directory', $results, '--diag', (Join-Path $results 'vstest.log'),
+        '--blame-hang', '--blame-hang-timeout', '5m', '--blame-hang-dump-type', 'none')
 
     # HardwareProbe shares the low-level driver transport; compile it so shared hardware changes cannot silently break it.
-    dotnet build $probeProject -c $configuration
-    if ($LASTEXITCODE -ne 0) { throw 'HardwareProbe build failed.' }
+    Write-Host '[Release 3/5] HardwareProbe build'
+    Invoke-ReleaseCommand -Label 'HardwareProbe build' -TimeoutSeconds 900 -CommandArguments @('dotnet', 'build', $probeProject, '-c', $configuration)
 
-    dotnet publish $appProject -c $configuration -p:Platform=$platform -o $stage
-    if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
+    Write-Host '[Release 4/5] WinUI single-file publish'
+    Invoke-ReleaseCommand -Label 'WinUI publish' -TimeoutSeconds 1800 -CommandArguments @('dotnet', 'publish', $appProject, '-c', $configuration, "-p:Platform=$platform", '-o', $stage)
 
+    Write-Host '[Release 5/5] Verify published executable and install candidate'
     $entries = @(Get-ChildItem -LiteralPath $stage -Force)
     if ($entries.Count -ne 1 -or $entries[0].PSIsContainer -or $entries[0].Name -ne $executableName) {
         throw "Single EXE publish invariant failed. Found: $($entries.Name -join ', ')"
@@ -96,63 +136,15 @@ try {
             $stageExecutableMiB, $maximumExecutableMiB)
     }
 
-    New-Item -ItemType Directory -Path $publishCandidate | Out-Null
-    $candidateExecutable = Join-Path $publishCandidate $executableName
-    Copy-Item -LiteralPath $entries[0].FullName -Destination $candidateExecutable
-    $candidateEntries = @(Get-ChildItem -LiteralPath $publishCandidate -Force)
-    if ($candidateEntries.Count -ne 1 -or $candidateEntries[0].PSIsContainer -or
-        $candidateEntries[0].Name -ne $executableName) {
-        throw 'Candidate publish directory invariant failed.'
+    if ($SmokeImage) {
+        Invoke-ReleaseCommand -Label 'WinUI smoke tests' -TimeoutSeconds 1200 -CommandArguments @(
+            (Get-Process -Id $PID).Path, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+            (Join-Path $PSScriptRoot 'Test-UI.ps1'), '-Executable', $entries[0].FullName,
+            '-Image', $SmokeImage, '-TimeoutSeconds', '120')
     }
 
-    $stageHash = (Get-FileHash -LiteralPath $entries[0].FullName -Algorithm SHA256).Hash
-    $candidateHash = (Get-FileHash -LiteralPath $candidateExecutable -Algorithm SHA256).Hash
-    if ($candidateHash -ne $stageHash) { throw 'Candidate publish copy failed integrity verification.' }
-
-    if (Test-Path -LiteralPath $publishDirectory -PathType Leaf) {
-        throw 'Final publish path exists as a file.'
-    }
-
-    $hadPreviousRelease = Test-Path -LiteralPath $publishDirectory -PathType Container
-    if ($hadPreviousRelease) {
-        Move-Item -LiteralPath $publishDirectory -Destination $publishBackup
-    }
-
-    try {
-        Move-Item -LiteralPath $publishCandidate -Destination $publishDirectory
-        $publishCandidate = $null
-
-        $publishedExecutable = Join-Path $publishDirectory $executableName
-        $publishedEntries = @(Get-ChildItem -LiteralPath $publishDirectory -Force)
-        if ($publishedEntries.Count -ne 1 -or $publishedEntries[0].PSIsContainer -or
-            $publishedEntries[0].Name -ne $executableName) {
-            throw 'Final publish directory invariant failed.'
-        }
-
-        $publishedHash = (Get-FileHash -LiteralPath $publishedExecutable -Algorithm SHA256).Hash
-        if ($publishedHash -ne $candidateHash) { throw 'Final publish integrity verification failed.' }
-    }
-    catch {
-        $publishFailure = $_
-        try {
-            if (Test-Path -LiteralPath $publishDirectory -PathType Container) {
-                Remove-Item -LiteralPath $publishDirectory -Recurse -Force -ErrorAction Stop
-            }
-            if ($hadPreviousRelease -and (Test-Path -LiteralPath $publishBackup -PathType Container)) {
-                Move-Item -LiteralPath $publishBackup -Destination $publishDirectory -ErrorAction Stop
-                $publishBackup = $null
-            }
-        }
-        catch {
-            Write-Warning "Release installation failed and automatic rollback also failed: $_"
-        }
-        throw $publishFailure
-    }
-
-    if ($hadPreviousRelease -and (Test-Path -LiteralPath $publishBackup -PathType Container)) {
-        Remove-Item -LiteralPath $publishBackup -Recurse -Force
-        $publishBackup = $null
-    }
+    $publishedExecutable = Join-Path $publishDirectory $executableName
+    Install-VerifiedReleaseExecutable -Source $entries[0].FullName -Destination $publishedExecutable -ReleaseId $releaseId
 
     Write-Host "Release: $publishedExecutable"
     Write-Host ("Release size: {0:N2} MiB ({1:N0} bytes)" -f
@@ -160,22 +152,16 @@ try {
         (Get-Item -LiteralPath $publishedExecutable).Length)
     Write-Host 'Single-file compression: enabled; ReadyToRun: disabled; trimming: disabled.'
     Get-FileHash -LiteralPath $publishedExecutable -Algorithm SHA256
+    Write-Host ("[PASS] Release pipeline | elapsed {0}" -f $releaseTimer.Elapsed.ToString('hh\:mm\:ss'))
 }
 finally {
-    foreach ($temporaryPath in @($stage, $publishCandidate)) {
-        if ([string]::IsNullOrWhiteSpace($temporaryPath) -or -not (Test-Path -LiteralPath $temporaryPath)) { continue }
+    if (Test-Path -LiteralPath $stage) {
         try {
-            Remove-Item -LiteralPath $temporaryPath -Recurse -Force -ErrorAction Stop
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop
         }
         catch {
-            Write-Warning "Failed to remove temporary release path '$temporaryPath': $_"
+            Write-Warning "Failed to remove temporary release path '$stage': $_"
         }
-    }
-
-    # A backup is deliberately retained if rollback itself could not complete; destroying it would lose the last known release.
-    if (-not [string]::IsNullOrWhiteSpace($publishBackup) -and
-        (Test-Path -LiteralPath $publishBackup -PathType Container)) {
-        Write-Warning "Previous release backup was retained at '$publishBackup'."
     }
     Pop-Location
 }

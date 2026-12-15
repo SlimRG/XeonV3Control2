@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using XeonV3Control.Core;
 
 namespace XeonV3Control.Tests;
@@ -6,12 +5,9 @@ namespace XeonV3Control.Tests;
 [TestClass]
 public sealed class PersonalizationTests
 {
-
     [TestMethod]
     public void SectionParserAcceptsUnalignedFinalSectionWithoutTrailingPadding()
     {
-        // Section #1 is naturally aligned. Section #2 ends exactly at the stream boundary
-        // with a six-byte size and therefore has no trailing four-byte alignment padding.
         byte[] stream =
         [
             0x08, 0x00, 0x00, AmiSecureBootSpecification.RawSectionType,
@@ -27,33 +23,23 @@ public sealed class PersonalizationTests
         Assert.AreEqual(8, sections[1].Offset);
         Assert.AreEqual(6, sections[1].Size);
     }
+
     [TestMethod]
-    public async Task KnownX99ImageExposesBothBootLogosAndStartupBeeper()
+    public async Task KnownX99ImageExposesStartupBeeper()
     {
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
 
-        Assert.AreEqual(PersonalizationFeatureStatus.Available, image.Personalization.LargeLogo.Status);
-        Assert.AreEqual(1200, image.Personalization.LargeLogo.Width);
-        Assert.AreEqual(900, image.Personalization.LargeLogo.Height);
-        Assert.AreEqual((ushort)8, image.Personalization.LargeLogo.BitsPerPixel);
-        Assert.AreEqual(image.Personalization.LargeLogo.BmpBytes, image.Personalization.LargeLogo.BmpData.Length);
-
-        Assert.AreEqual(PersonalizationFeatureStatus.Available, image.Personalization.SmallLogo.Status);
-        Assert.AreEqual(400, image.Personalization.SmallLogo.Width);
-        Assert.AreEqual(100, image.Personalization.SmallLogo.Height);
-        Assert.AreEqual((ushort)4, image.Personalization.SmallLogo.BitsPerPixel);
-        Assert.AreEqual(image.Personalization.SmallLogo.BmpBytes, image.Personalization.SmallLogo.BmpData.Length);
-
         Assert.AreEqual(StartupBeeperStatus.Enabled, image.Personalization.Beeper.Status);
     }
-
 
     [TestMethod]
     [DataRow("tests", "8DPV11.bin")]
     [DataRow("tests", "TurboUnlock/ForeignCleanup/8DPV11_nalex_upt.bin")]
     [DataRow("tests", "TurboUnlock/ForeignCleanup/jg_x99m_gaming_d4_stock.bin")]
     [DataRow("tests", "TurboUnlock/ForeignCleanup/jg_x99m_gaming_d4_ser8989_unlock.bin")]
+    [DataRow("tests", "ReferenceBios/X9F8P012_F8D_PLUS_CURRENT.bin")]
+    [DataRow("tests", "ReferenceBios/X10X9916DV10_DONOR.bin")]
     public async Task StartupBeeperIsLocatedWithoutFixedFunctionOffsets(string directory, string fileName)
     {
         string[] parts = directory.Split('/', StringSplitOptions.RemoveEmptyEntries)
@@ -66,100 +52,13 @@ public sealed class PersonalizationTests
     }
 
     [TestMethod]
-    public async Task ReplacingLargeLogoPreservesSmallLogoAndBeeper()
+    [DataRow("8DPV11.bin", 0x4080)]
+    [DataRow("ReferenceBios/X9F8P012_F8D_PLUS_CURRENT.bin", 0x4108)]
+    [DataRow("ReferenceBios/X10X9916DV10_DONOR.bin", 0x4084)]
+    public async Task StartupBeeperCanBeDisabledAndRestoredWithoutChangingNeighbouringFirmware(
+        string fileName, int expectedSignalOffset)
     {
-        string sourcePath = RepositoryTestFiles.Find("tests", "8DPV11.bin");
-        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(sourcePath);
-        byte[] sourceBytes = await File.ReadAllBytesAsync(sourcePath);
-        Assert.IsTrue(PersonalizationInspector.TryReadLogoBmp(
-            sourceBytes,
-            sourceImage,
-            BootLogoKind.LargeBoot,
-            CancellationToken.None,
-            out AmiLzmaFfsEditor.LocatedFile largeLocated,
-            out _,
-            out byte[] replacement,
-            out _));
-
-        // Change a palette entry, not the BMP header or geometry.
-        replacement[54] ^= 0x01;
-        string replacementHash = Convert.ToHexString(SHA256.HashData(replacement));
-        Assert.AreNotEqual(sourceImage.Personalization.LargeLogo.BmpSha256, replacementHash);
-
-        string bmpPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bmp");
-        string outputPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
-        try
-        {
-            await File.WriteAllBytesAsync(bmpPath, replacement);
-            BiosImage updated = await PersonalizationImageUpdater.ReplaceBootLogoFileAsync(
-                sourcePath,
-                outputPath,
-                sourceImage,
-                BootLogoKind.LargeBoot,
-                bmpPath);
-
-            Assert.AreEqual(replacementHash, updated.Personalization.LargeLogo.BmpSha256);
-            Assert.AreEqual(sourceImage.Personalization.SmallLogo.BmpSha256, updated.Personalization.SmallLogo.BmpSha256);
-            Assert.AreEqual(sourceImage.Personalization.Beeper.Status, updated.Personalization.Beeper.Status);
-            Assert.AreNotEqual(sourceImage.Sha256, updated.Sha256);
-            Assert.AreEqual(sourceImage.Sha256, (await BiosImageLoader.LoadValidatedAsync(sourcePath)).Sha256);
-
-            byte[] outputBytes = await File.ReadAllBytesAsync(outputPath);
-            Assert.IsTrue(sourceBytes.AsSpan(0, largeLocated.File.Offset)
-                .SequenceEqual(outputBytes.AsSpan(0, largeLocated.File.Offset)));
-            Assert.IsTrue(sourceBytes.AsSpan(largeLocated.File.NextOffset)
-                .SequenceEqual(outputBytes.AsSpan(largeLocated.File.NextOffset)));
-        }
-        finally
-        {
-            File.Delete(bmpPath);
-            File.Delete(outputPath);
-        }
-    }
-
-    [TestMethod]
-    public async Task ConvertingSmallLogoToBlackPreservesLayoutLargeLogoAndBeeper()
-    {
-        string sourcePath = RepositoryTestFiles.Find("tests", "8DPV11.bin");
-        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(sourcePath);
-        ReadOnlyMemory<byte> template = sourceImage.Personalization.SmallLogo.BmpData;
-        byte[] replacement = BootLogoBitmapConverter.CreateBlackTemplate(template.Span);
-        string replacementHash = Convert.ToHexString(SHA256.HashData(replacement));
-
-        Assert.AreEqual(template.Length, replacement.Length);
-        Assert.AreNotEqual(sourceImage.Personalization.SmallLogo.BmpSha256, replacementHash);
-        Assert.IsTrue(PersonalizationInspector.BmpInfo.TryParse(
-            replacement, out PersonalizationInspector.BmpInfo convertedInfo));
-        Assert.AreEqual(sourceImage.Personalization.SmallLogo.Width, convertedInfo.Width);
-        Assert.AreEqual(sourceImage.Personalization.SmallLogo.Height, convertedInfo.Height);
-        Assert.AreEqual(sourceImage.Personalization.SmallLogo.BitsPerPixel, convertedInfo.BitsPerPixel);
-        Assert.IsTrue(replacement.AsSpan(
-            convertedInfo.PixelOffset,
-            replacement.Length - convertedInfo.PixelOffset).IndexOfAnyExcept((byte)0) < 0);
-
-        string outputPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
-        try
-        {
-            BiosImage updated = await PersonalizationImageUpdater.ReplaceBootLogoAsync(
-                sourcePath,
-                outputPath,
-                sourceImage,
-                BootLogoKind.SmallAmi,
-                replacement);
-
-            Assert.AreEqual(replacementHash, updated.Personalization.SmallLogo.BmpSha256);
-            Assert.AreEqual(sourceImage.Personalization.LargeLogo.BmpSha256, updated.Personalization.LargeLogo.BmpSha256);
-            Assert.AreEqual(sourceImage.Personalization.Beeper.Status, updated.Personalization.Beeper.Status);
-        }
-        finally
-        {
-            File.Delete(outputPath);
-        }
-    }
-    [TestMethod]
-    public async Task StartupBeeperCanBeDisabledAndRestoredWithoutChangingLogos()
-    {
-        string sourcePath = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        string sourcePath = RepositoryTestFiles.Find("tests", fileName);
         BiosImage source = await BiosImageLoader.LoadValidatedAsync(sourcePath);
         byte[] sourceBytes = await File.ReadAllBytesAsync(sourcePath);
         Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
@@ -171,56 +70,61 @@ public sealed class PersonalizationTests
             out byte[] beeperExpanded,
             out int beeperFunctionOffset,
             out _));
+        Assert.AreEqual(expectedSignalOffset, beeperFunctionOffset);
         Assert.IsTrue(PersonalizationInspector.TryBuildBeeperDisablePatches(
             beeperExpanded, beeperPeSection, beeperFunctionOffset, out IReadOnlyList<byte[]> disablePatches));
         Assert.IsTrue(disablePatches.Any(patch => patch.Length == 5 && patch[0] == 0xE9));
         Assert.IsTrue(PersonalizationInspector.TryBuildBeeperEnablePatch(
-            beeperExpanded, beeperPeSection, beeperFunctionOffset, out byte[] enablePatch));
+            beeperExpanded, beeperPeSection, beeperFunctionOffset, out int restoreOffset, out byte[] enablePatch));
+        Assert.AreEqual(beeperFunctionOffset, restoreOffset);
         int enabledBodyOffset = beeperPeSection.Offset + beeperPeSection.HeaderSize + beeperFunctionOffset;
         Assert.IsTrue(beeperExpanded.AsSpan(enabledBodyOffset, enablePatch.Length).SequenceEqual(enablePatch));
+        Assert.IsTrue(beeperExpanded.AsSpan(enabledBodyOffset + 20).StartsWith<byte>(
+            [0xBA, 0x01, 0x81, 0x00, 0x00, 0xE8]));
+
         string disabledPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
         string restoredPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
         string redisabledPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
         try
         {
             BiosImage disabled = await PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
-                sourcePath,
-                disabledPath,
-                source,
-                disabled: true);
+                sourcePath, disabledPath, source, disabled: true);
             Assert.AreEqual(StartupBeeperStatus.Disabled, disabled.Personalization.Beeper.Status);
-            Assert.AreEqual(source.Personalization.LargeLogo.BmpSha256, disabled.Personalization.LargeLogo.BmpSha256);
-            Assert.AreEqual(source.Personalization.SmallLogo.BmpSha256, disabled.Personalization.SmallLogo.BmpSha256);
 
             byte[] disabledBytes = await File.ReadAllBytesAsync(disabledPath);
+            Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
+                disabledBytes, disabled, CancellationToken.None, out _, out _, out byte[] disabledExpanded,
+                out int disabledOffset, out _));
+            Assert.AreEqual(expectedSignalOffset, disabledOffset);
+            Assert.IsTrue(disablePatches.Any(patch =>
+                disabledExpanded.AsSpan(enabledBodyOffset).StartsWith(patch)));
+            // Protocol installation, the shared status reporter and all diagnostic paths stay intact.
+            Assert.IsTrue(beeperExpanded.AsSpan(0, enabledBodyOffset)
+                .SequenceEqual(disabledExpanded.AsSpan(0, enabledBodyOffset)));
+            Assert.IsTrue(beeperExpanded.AsSpan(enabledBodyOffset + 5)
+                .SequenceEqual(disabledExpanded.AsSpan(enabledBodyOffset + 5)));
             Assert.IsTrue(sourceBytes.AsSpan(0, beeperLocated.File.Offset)
                 .SequenceEqual(disabledBytes.AsSpan(0, beeperLocated.File.Offset)));
             Assert.IsTrue(sourceBytes.AsSpan(beeperLocated.File.NextOffset)
                 .SequenceEqual(disabledBytes.AsSpan(beeperLocated.File.NextOffset)));
 
             BiosImage restored = await PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
-                disabledPath,
-                restoredPath,
-                disabled,
-                disabled: false);
+                disabledPath, restoredPath, disabled, disabled: false);
             Assert.AreEqual(StartupBeeperStatus.Enabled, restored.Personalization.Beeper.Status);
-            Assert.AreEqual(source.Personalization.LargeLogo.BmpSha256, restored.Personalization.LargeLogo.BmpSha256);
-            Assert.AreEqual(source.Personalization.SmallLogo.BmpSha256, restored.Personalization.SmallLogo.BmpSha256);
 
             byte[] restoredBytes = await File.ReadAllBytesAsync(restoredPath);
+            Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
+                restoredBytes, restored, CancellationToken.None, out _, out _, out byte[] restoredExpanded,
+                out _, out _));
+            CollectionAssert.AreEqual(beeperExpanded, restoredExpanded);
             Assert.IsTrue(sourceBytes.AsSpan(0, beeperLocated.File.Offset)
                 .SequenceEqual(restoredBytes.AsSpan(0, beeperLocated.File.Offset)));
             Assert.IsTrue(sourceBytes.AsSpan(beeperLocated.File.NextOffset)
                 .SequenceEqual(restoredBytes.AsSpan(beeperLocated.File.NextOffset)));
 
             BiosImage redisabled = await PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
-                restoredPath,
-                redisabledPath,
-                restored,
-                disabled: true);
+                restoredPath, redisabledPath, restored, disabled: true);
             Assert.AreEqual(StartupBeeperStatus.Disabled, redisabled.Personalization.Beeper.Status);
-            Assert.AreEqual(source.Personalization.LargeLogo.BmpSha256, redisabled.Personalization.LargeLogo.BmpSha256);
-            Assert.AreEqual(source.Personalization.SmallLogo.BmpSha256, redisabled.Personalization.SmallLogo.BmpSha256);
         }
         finally
         {
@@ -231,41 +135,96 @@ public sealed class PersonalizationTests
     }
 
     [TestMethod]
-    public async Task LogoReplacementRejectsAValidBmpWithWrongGeometry()
+    public async Task BeeperPatchRejectsShiftedDispatchAndChangedStatusReports()
     {
-        string sourcePath = RepositoryTestFiles.Find("tests", "8DPV11.bin");
-        BiosImage source = await BiosImageLoader.LoadValidatedAsync(sourcePath);
-        byte[] sourceBytes = await File.ReadAllBytesAsync(sourcePath);
-        Assert.IsTrue(PersonalizationInspector.TryReadLogoBmp(
-            sourceBytes,
-            source,
-            BootLogoKind.SmallAmi,
-            CancellationToken.None,
-            out _,
-            out _,
-            out byte[] wrongGeometry,
-            out _));
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
+        Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
+            await File.ReadAllBytesAsync(path), image, CancellationToken.None, out _, out var section,
+            out byte[] expanded, out int signal, out _));
+        const int Protocol = 0x40F4;
+        Assert.AreEqual(0x4108, signal);
+        Assert.IsFalse(PersonalizationInspector.TryBuildBeeperDisablePatches(expanded, section, Protocol, out _));
 
-        string bmpPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bmp");
-        string outputPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
+        int start = section.Offset + section.HeaderSize;
+        int[] invalidOffsets =
+        [
+            0x4752, 0x475F,       // First and subsequent loads from the dispatch table
+            0x14D8,               // Function list terminator
+            0x1570, 0x1578,       // Protocol and beep name pointers
+            Protocol + 10,        // ConInDev RIP target
+            signal + 21,          // Status code
+            signal + 26,          // Reporter target
+            signal + 34           // RET
+        ];
+        foreach (int offset in invalidOffsets)
+        {
+            byte[] changed = expanded.ToArray();
+            changed[start + offset] ^= 1;
+            Assert.IsFalse(PersonalizationInspector.TryBuildBeeperDisablePatches(
+                changed, section, signal, out _), $"Unexpectedly accepted change at 0x{offset:X}");
+            Assert.IsFalse(PersonalizationInspector.TryBuildBeeperEnablePatch(
+                changed, section, signal, out _, out _), $"Unexpectedly repaired change at 0x{offset:X}");
+        }
+
+        // A second caller sharing the beep routine must never be silenced.
+        byte[] shared = expanded.ToArray();
+        shared.AsSpan(start + 0x1398, 8).CopyTo(shared.AsSpan(start + 0x13A0));
+        Assert.IsFalse(PersonalizationInspector.TryBuildBeeperDisablePatches(shared, section, signal, out _));
+    }
+
+    [TestMethod]
+    [DataRow("E96F7E0000")] // Legacy live-v15 jump from 0x40F4 to xor eax,eax; ret at 0xBF68
+    [DataRow("31C0C3")]
+    public async Task LegacyProtocolPatchCanOnlyBeRepairedBeforeEditingTheActualBeep(string prefix)
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        BiosImage original = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] bytes = await File.ReadAllBytesAsync(path);
+        Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
+            bytes, original, CancellationToken.None, out var located, out var section, out byte[] originalStream,
+            out int signal, out _));
+        Assert.IsTrue(UefiFfsVolumeScanner.TryGetLayout(bytes, located.Volume, out var layout));
+        int protocol = section.Offset + section.HeaderSize + 0x40F4;
+        byte[] patched = originalStream.ToArray();
+        Convert.FromHexString(prefix).CopyTo(patched, protocol);
+        Assert.IsFalse(PersonalizationInspector.TryBuildBeeperDisablePatches(patched, section, signal, out _));
+        byte[] damaged = patched.ToArray();
+        damaged[protocol + 5] ^= 1;
+        Assert.IsFalse(PersonalizationInspector.TryBuildBeeperEnablePatch(
+            damaged, section, signal, out _, out _));
+
+        byte[] candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
+            bytes.AsSpan(located.File.Offset, located.File.Size), _ => [patched],
+            CancellationToken.None, exhaustive: false);
+        bytes.AsSpan(located.File.Offset, located.File.NextOffset - located.File.Offset).Fill(layout.EraseByte);
+        candidate.CopyTo(bytes, located.File.Offset);
+
+        string legacyPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
+        string repairedPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
         try
         {
-            await File.WriteAllBytesAsync(bmpPath, wrongGeometry);
-            InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(() =>
-                PersonalizationImageUpdater.ReplaceBootLogoFileAsync(
-                    sourcePath,
-                    outputPath,
-                    source,
-                    BootLogoKind.LargeBoot,
-                    bmpPath));
-            Assert.AreEqual(OperationError.PersonalizationBmpFormatMismatch, error.Message);
-            Assert.IsFalse(File.Exists(outputPath));
+            await File.WriteAllBytesAsync(legacyPath, bytes);
+            BiosImage legacy = await BiosImageLoader.LoadValidatedAsync(legacyPath);
+            Assert.AreEqual(StartupBeeperStatus.LegacyPatch, legacy.Personalization.Beeper.Status);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
+                    legacyPath, repairedPath, legacy, disabled: true));
+            Assert.IsFalse(File.Exists(repairedPath));
+
+            BiosImage repaired = await PersonalizationImageUpdater.SetStartupBeeperDisabledAsync(
+                legacyPath, repairedPath, legacy, disabled: false);
+            Assert.AreEqual(StartupBeeperStatus.Enabled, repaired.Personalization.Beeper.Status);
+            Assert.IsTrue(PersonalizationInspector.TryLocateBeeperFunction(
+                await File.ReadAllBytesAsync(repairedPath), repaired, CancellationToken.None, out _, out _,
+                out byte[] repairedStream, out int repairedSignal, out _));
+            Assert.AreEqual(signal, repairedSignal);
+            CollectionAssert.AreEqual(originalStream, repairedStream);
         }
         finally
         {
-            File.Delete(bmpPath);
-            File.Delete(outputPath);
+            File.Delete(legacyPath);
+            File.Delete(repairedPath);
         }
     }
 }
-

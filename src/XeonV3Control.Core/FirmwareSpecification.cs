@@ -35,7 +35,6 @@ internal static class UefiFirmwareSpecification
 {
     internal const int FileIoBufferBytes = 64 * 1024;
     internal const int CapsuleMinimumHeaderBytes = 28;
-    internal const int CapsuleGuidBytes = 16;
     internal const int CapsuleHeaderSizeOffset = 16;
     internal const int CapsuleImageSizeOffset = 24;
     internal const int FirmwareVolumeSignatureOffset = 40;

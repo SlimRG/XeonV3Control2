@@ -13,9 +13,12 @@ public sealed class FirmwareTests
         2 * UefiFirmwareSpecification.FirmwareVolumeBlockMapEntryBytes;
     private const int SyntheticCapsuleHeaderBytes = 32;
 
-    public static byte[] Image(int length = BiosImageLoader.MinBiosImageBytes)
+    public static byte[] Image(int length = BiosImageLoader.MinBiosImageBytes, bool inverted = false)
     {
         byte[] data = new byte[length];
+        if (inverted) data.AsSpan().Fill(byte.MaxValue);
+        // Header fields that stay zero (ZeroVector, reserved) must not keep the erase byte.
+        data.AsSpan(0, SyntheticFirmwareVolumeHeaderBytes).Clear();
         UefiFirmwareSpecification.StandardFirmwareFileSystems[1].TryWriteBytes(
             data.AsSpan(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset));
         BinaryPrimitives.WriteUInt64LittleEndian(
@@ -33,6 +36,10 @@ public sealed class FirmwareTests
         BinaryPrimitives.WriteUInt32LittleEndian(
             data.AsSpan(UefiFirmwareSpecification.FirmwareVolumeBlockMapOffset + sizeof(uint)),
             checked((uint)length));
+        if (inverted)
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                data.AsSpan(UefiFirmwareSpecification.FirmwareVolumeAttributesOffset),
+                UefiFirmwareSpecification.FirmwareVolumeErasePolarityMask);
         RecalculateVolumeChecksum(data);
         return data;
     }
@@ -79,6 +86,36 @@ public sealed class FirmwareTests
         Assert.AreEqual("X99-F8D Plus", image.FirmwareIdentity.BoardName);
         Assert.IsNull(image.FirmwareIdentity.BoardVersion);
         Assert.IsNull(image.FirmwareIdentity.BoardSerialNumber);
+        Assert.IsTrue(image.IntelEngineFirmware.RegionPresent);
+        Assert.AreEqual(IntelEngineFirmwareFamily.ServerPlatformServices, image.IntelEngineFirmware.Family);
+        Assert.AreEqual("3.1.3.72", image.IntelEngineFirmware.Version);
+        CollectionAssert.Contains(image.IntelEngineFirmware.Evidence.ToArray(), "SPS FW Health");
+        Assert.IsTrue(image.IntelEngineFirmware.Manifests.Count >= 2);
+    }
+
+    [TestMethod]
+    public void ErasedIntelEnginePlaceholderIsNotReportedAsPresent()
+    {
+        byte[] erased = new byte[0x4000];
+        Array.Fill(erased, byte.MaxValue);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(erased, 0x1000);
+
+        Assert.IsFalse(report.RegionPresent);
+        Assert.AreEqual(IntelEngineFirmwareFamily.Unknown, report.Family);
+        Assert.IsNull(report.Version);
+        Assert.IsNull(report.RegionSha256);
+    }
+
+    [TestMethod]
+    public void ZeroFilledIntelEnginePlaceholderIsNotReportedAsPresent()
+    {
+        byte[] erased = new byte[0x4000];
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(erased, 0x1000);
+
+        Assert.IsFalse(report.RegionPresent);
+        Assert.IsNull(report.RegionSha256);
     }
 
     [TestMethod]
@@ -111,6 +148,37 @@ public sealed class FirmwareTests
         BiosImageLoader.EnsureValidBiosImage(BiosImageLoader.Analyze(Image()));
 
     [TestMethod]
+    public async Task VerifiedReadRejectsReplacementAndOversizedImages()
+    {
+        string path = TemporaryBiosPath();
+        try
+        {
+            byte[] source = Image();
+            await File.WriteAllBytesAsync(path, source);
+            BiosImage image = await BiosImageLoader.LoadAsync(path);
+            CollectionAssert.AreEqual(source, await BiosImageLoader.ReadVerifiedBytesAsync(image));
+
+            source[^1] ^= 1;
+            await File.WriteAllBytesAsync(path, source);
+            IOException changed = await Assert.ThrowsExactlyAsync<IOException>(() =>
+                BiosImageLoader.ReadVerifiedBytesAsync(image));
+            Assert.AreEqual(OperationError.OutputVerification, changed.Message);
+
+            using (var stream = File.OpenWrite(path))
+            {
+                stream.SetLength(BiosImageLoader.MaxImageBytes + 1L);
+            }
+            InvalidDataException oversized = await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                BiosImageLoader.ReadVerifiedBytesAsync(image));
+            Assert.AreEqual(FirmwareValidationError.ImageSize, oversized.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void StrictValidationRejectsStructurallyInvalidFullSizeInput()
     {
         byte[] data = new byte[BiosImageLoader.MinBiosImageBytes];
@@ -139,6 +207,35 @@ public sealed class FirmwareTests
         RecalculateVolumeChecksum(data);
         BiosImage image = BiosImageLoader.Analyze(data);
         Assert.Throws<InvalidDataException>(() => BiosImageLoader.EnsureValidBiosImage(image));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void StrictValidationChecksChecksumWithNonzeroResetVector(bool validChecksum)
+    {
+        byte[] data = Image();
+        data[0] = 0xEB;
+        data[1] = 0xCE;
+        if (validChecksum)
+        {
+            RecalculateVolumeChecksum(data);
+        }
+
+        BiosImage image = BiosImageLoader.Analyze(data);
+
+        Assert.HasCount(1, image.Volumes);
+        Assert.AreEqual(validChecksum, image.Volumes[0].HeaderChecksumValid);
+        if (validChecksum)
+        {
+            BiosImageLoader.EnsureValidBiosImage(image);
+        }
+        else
+        {
+            InvalidDataException error = Assert.Throws<InvalidDataException>(() =>
+                BiosImageLoader.EnsureValidBiosImage(image));
+            Assert.AreEqual(FirmwareValidationError.VolumeChecksum, error.Message);
+        }
     }
 
     [TestMethod]
@@ -287,6 +384,11 @@ public sealed class FirmwareTests
         Assert.IsTrue(LocalizationCatalog.SupportedCultures.Count > 0);
         foreach (string culture in LocalizationCatalog.SupportedCultures)
         {
+            string path = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Localization", culture + ".json");
+            using var resource = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            string[] names = resource.RootElement.EnumerateObject().Select(property => property.Name).ToArray();
+            CollectionAssert.AllItemsAreUnique(names, culture);
+
             var catalog = new LocalizationCatalog(culture);
             CollectionAssert.AreEquivalent(baseline.Keys.ToArray(), catalog.Keys.ToArray());
             foreach (string key in baseline.Keys)
@@ -340,8 +442,13 @@ public sealed class FirmwareTests
     public async Task MalformedMatchingDumpsAreRejected()
     {
         string path = TemporaryBiosPath();
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            VerifiedDump.CreateAsync(new Reader([0, 1], [0, 1]), path));
+        byte[] malformed = new byte[BiosImageLoader.MinBiosImageBytes];
+        InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            VerifiedDump.CreateAsync(new Reader(malformed, malformed), path));
+        Assert.AreEqual(OperationError.DumpNotBiosImage, error.Message);
+        Assert.AreEqual(FirmwareReadScope.BiosRegion, error.Data["Dump.Scope"]);
+        Assert.AreEqual(BiosImageLoader.MinBiosImageBytes, error.Data["Dump.Size"]);
+        Assert.AreEqual(new string('0', 128), error.Data["Dump.Head64"]);
         Assert.IsFalse(File.Exists(path));
     }
 

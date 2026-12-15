@@ -1,0 +1,38 @@
+{
+  "firmware_inputs": {
+    "check": {
+      "firmware/TurboCheckDxe/TurboCheckDxe.c": "6828ee1b3d19954ebb43ab7aef245e7b42fd447cf2394c988f323d86e419d01d",
+      "firmware/TurboCheckDxe/build_driver.py": "092b37fada88c0d40155277c0fe52255152ec20b37274178f8f49322db04afeb"
+    },
+    "unlock": {
+      "firmware/TurboCheckDxe/build_driver.py": "092b37fada88c0d40155277c0fe52255152ec20b37274178f8f49322db04afeb",
+      "firmware/TurboUnlockDxe/AmiCpuS3.h": "97ae300ae2b92e2d71d7611bda3c3d33ef403c2db3816fd4fca90ba6c0de5bcd",
+      "firmware/TurboUnlockDxe/TurboUnlockDxe.c": "fdd39b8975d5c411c13d3b9efb1800f4dd9ce7f8d3a99b389051822a3ad0f592",
+      "firmware/TurboUnlockDxe/Uefi.h": "8096720006e62c7c518d408ba78a1de2b9f0ef2c52a2664daa1009a3b323fa08",
+      "firmware/TurboUnlockDxe/Undervolt.h": "caa9018be2141f6857dd2ca08f1e7797d2adab097f55cc67cd458b4d936edb8b"
+    }
+  },
+  "managed": [
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "Directory.Build.props",
+    "Directory.Packages.props",
+    "LICENSE",
+    "NuGet.Config",
+    "README.md",
+    "UnlockHistory.md",
+    "XeonV3Control2.sln",
+    "docs",
+    "firmware",
+    "global.json",
+    "scripts",
+    "src",
+    "tests",
+    "third_party",
+    "tools"
+  ],
+  "project": "XeonV3Control2",
+  "schema": 1,
+  "version": 7
+}

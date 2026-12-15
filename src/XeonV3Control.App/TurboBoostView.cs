@@ -7,17 +7,10 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private void ShowTurboBoostOverview(TurboBoostUnlockReport report)
+    private void ShowTurboBoostOverview(BiosImage image)
     {
         StackPanel card = Card(Results, text["TurboBoostOverview"]);
-        card.Children.Add(TurboBoostStatusNotice(report));
-        AddRow(card, text["TurboBoostStatus"], TurboBoostStatusText(report.Status));
-        AddRow(card, text["TurboBoostCpuPatchRemovalStatus"], TurboBoostCpuPatchRemovalStatusText(report));
-        AddRow(card, text["TurboBoostFindings"], report.Findings.Count.ToString("N0", text.Culture));
-        AddRow(card, text["TurboBoostRetainedUnlockModules"], report.RetainedUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(card, text["TurboBoostForeignUnlockModules"], report.ForeignUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(card, text["TurboBoostUnclassifiedUnlockModules"], report.UnclassifiedUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(card, text["TurboBoostCpuPatch306F2"], report.XeonE5V3CpuPatches.Count.ToString("N0", text.Culture));
+        AddTurboBoostSummary(card, image);
 
         var detailsButton = new Button
         {
@@ -29,26 +22,449 @@ public sealed partial class MainWindow
         card.Children.Add(detailsButton);
     }
 
-    private void ShowTurboBoostDetails(TurboBoostUnlockReport report)
+    private void ClearTurboBoostDetails()
     {
-        StackPanel summary = Card(TurboBoostResults, text["TurboBoostSummary"]);
-        summary.Children.Add(TurboBoostStatusNotice(report));
-        AddRow(summary, text["TurboBoostStatus"], TurboBoostStatusText(report.Status));
-        AddRow(summary, text["TurboBoostCpuPatchRemovalStatus"], TurboBoostCpuPatchRemovalStatusText(report));
-        AddRow(summary, text["TurboBoostFindings"], report.Findings.Count.ToString("N0", text.Culture));
-        AddRow(summary, text["TurboBoostRetainedUnlockModules"], report.RetainedUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(summary, text["TurboBoostForeignUnlockModules"], report.ForeignUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(summary, text["TurboBoostUnclassifiedUnlockModules"], report.UnclassifiedUnlockModules.Count.ToString("N0", text.Culture));
-        AddRow(summary, text["TurboBoostCpuPatch306F2"], report.XeonE5V3CpuPatches.Count.ToString("N0", text.Culture));
-
-        ShowTurboBoostUnlockModules(report);
-        ShowTurboBoostCpuPatches(report);
-        ShowTurboBoostFindings(report);
+        refreshCpuStateReadings = null;
+        TurboWarnings.Children.Clear();
+        TurboBoostResults.Children.Clear();
+        TurboSettings.Children.Clear();
+        TurboPerformance.Children.Clear();
+        // Keep the user's tab across re-renders; the overview is the XAML default.
+        if (TurboTabs.SelectedItem is null) TurboTabs.SelectedItem = TurboOverviewTab;
     }
 
-    private void ShowTurboBoostUnlockModules(TurboBoostUnlockReport report)
+    private static StackPanel TurboSection() =>
+        new() { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutDynamicCardSpacing) };
+
+    private StackPanel TurboDisclosure(string title)
     {
-        StackPanel card = Card(TurboBoostResults, string.Format(
+        StackPanel details = TurboSection();
+        TurboBoostResults.Children.Add(new Expander
+        {
+            Header = text[title],
+            Content = details,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        });
+        return details;
+    }
+
+    private void ShowTurboBoostDetails(BiosImage image)
+    {
+        string? version = TurboBoostUnlockImageUpdater.InstalledDriverVersion(image);
+        TurboBoostSubtitle.Text = string.IsNullOrWhiteSpace(version) ? text["TurboBoostSubtitle"] : $"DXE {version}";
+        ShowTurboImageCard(image);
+        ShowTurboBoostUndervolt();
+        ShowTurboBoostComparison();
+        AddCpuStateReader(image);
+        ShowBootLegend(TurboDisclosure("TurboLegend"));
+        StackPanel technical = TurboDisclosure("TurboTechnical");
+        StackPanel summary = Card(technical, text["TurboBoostSummary"]);
+        AddTurboBoostSummary(summary, image);
+        ShowTurboCheckDriver(technical, image);
+        ShowSensorCard(technical);
+        TurboBoostUnlockReport report = image.TurboBoostUnlock;
+        if (report.Modules.Count != 0 || image.NestedTurboBoostUnlock is not { Modules.Count: > 0 })
+        {
+            ShowTurboBoostUnlockModules(technical, report);
+        }
+        ShowTurboBoostCpuPatches(technical, report);
+        if (report.Findings.Count != 0 || image.NestedTurboBoostUnlock is not { Findings.Count: > 0 })
+        {
+            ShowTurboBoostFindings(technical, report);
+        }
+        if (image.NestedTurboBoostUnlock is { } nested)
+        {
+            if (nested.Modules.Count != 0)
+            {
+                ShowTurboBoostUnlockModules(technical, nested, nestedDxe: true);
+            }
+            if (nested.Findings.Count != 0)
+            {
+                ShowTurboBoostFindings(technical, nested, nestedDxe: true);
+            }
+        }
+    }
+
+    private void AddTurboBoostSummary(StackPanel card, BiosImage image)
+    {
+        TurboBoostUnlockReport report = image.TurboBoostUnlock;
+        TurboBoostUnlockReport? nested = image.NestedTurboBoostUnlock;
+        TurboBoostUnlockStatus status = report.Status;
+        if (nested is not null && status != TurboBoostUnlockStatus.Detected &&
+            (nested.Status == TurboBoostUnlockStatus.Detected ||
+                nested.Status == TurboBoostUnlockStatus.Possible ||
+                status == TurboBoostUnlockStatus.NotDetected))
+        {
+            status = nested.Status;
+        }
+        card.Children.Add(TurboBoostStatusNotice(status));
+        AddRow(card, text["TurboBoostStatus"], TurboBoostStatusText(status));
+        AddRow(card, text["TurboBoostCpuPatchRemovalStatus"], nested?.HasXeonE5V3CpuPatch == true
+            ? text[OperationError.CpuPatchRemovalUnsupported] : TurboBoostCpuPatchRemovalStatusText(report));
+        AddRow(card, text["TurboBoostFindings"], (report.Findings.Count + (nested?.Findings.Count ?? 0)).ToString("N0", text.Culture));
+        AddRow(card, text["TurboBoostRetainedUnlockModules"],
+            (report.RetainedUnlockModules.Count + (nested?.RetainedUnlockModules.Count ?? 0)).ToString("N0", text.Culture));
+        AddRow(card, text["TurboBoostForeignUnlockModules"],
+            (report.ForeignUnlockModules.Count + (nested?.ForeignUnlockModules.Count ?? 0)).ToString("N0", text.Culture));
+        AddRow(card, text["TurboBoostUnclassifiedUnlockModules"],
+            (report.UnclassifiedUnlockModules.Count + (nested?.UnclassifiedUnlockModules.Count ?? 0)).ToString("N0", text.Culture));
+        AddRow(card, text["TurboBoostCpuPatch306F2"],
+            (report.XeonE5V3CpuPatches.Count + (nested?.XeonE5V3CpuPatches.Count ?? 0)).ToString("N0", text.Culture));
+    }
+
+    private StackPanel? sensorRows;
+
+    private void ShowSensorCard(StackPanel parent)
+    {
+        StackPanel card = Card(parent, text["SensorTitle"]);
+        sensorRows = new StackPanel { Spacing = 4 };
+        card.Children.Add(sensorRows);
+        var refresh = new Button { Content = text["SensorRefresh"], HorizontalAlignment = HorizontalAlignment.Left };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh, text["SensorRefresh"]);
+        refresh.Click += async (_, _) => await RefreshSensorsAsync();
+        card.Children.Add(refresh);
+    }
+
+    private async Task RefreshSensorsAsync()
+    {
+        if (sensorRows is null) return;
+        StackPanel rows = sensorRows;
+        rows.Children.Clear();
+        try
+        {
+            IReadOnlyList<SensorRow> snapshot = await Task.Run(() =>
+            {
+                using var driver = Hardware.ThrottleStopDriver.Open(cancellationToken: CancellationToken.None);
+                var dashboard = new SensorDashboard();
+                dashboard.Update(new Hardware.CpuTemperatureProvider(driver).Read(DateTimeOffset.UtcNow));
+                var monitor = new Hardware.FirmwareMonitorSource();
+                var now = DateTimeOffset.UtcNow;
+                dashboard.Update([
+                    new(SensorKind.BoardTemperature, 0, 0, monitor.BoardTemperatureCelsius, now),
+                    new(SensorKind.FanRpm, 0, 0, monitor.FanRpm(0), now),
+                    new(SensorKind.FanRpm, 0, 1, monitor.FanRpm(1), now)
+                ]);
+                return dashboard.Snapshot(DateTimeOffset.UtcNow);
+            });
+            foreach (SensorRow row in snapshot)
+            {
+                string label = row.Kind switch
+                {
+                    SensorKind.PackageTemperature => $"{text["SensorPackage"]} {row.Package}",
+                    SensorKind.CoreTemperature => $"{text["SensorCore"]} {row.Package}/{row.Index}",
+                    SensorKind.BoardTemperature => text["SensorBoard"],
+                    _ => $"{text["SensorFan"]} {row.Index}"
+                };
+                string value = row.Health switch
+                {
+                    SensorHealth.Unavailable => text["SensorUnavailable"],
+                    SensorHealth.Stale => text["SensorStale"],
+                    _ => row.Kind == SensorKind.FanRpm ? $"{row.Value!.Value:N0} RPM" : $"{row.Value!.Value:0} °C"
+                };
+                AddRow(rows, label, value);
+            }
+        }
+        catch (Exception error)
+        {
+            AddRow(rows, text["SensorTitle"], error.Message);
+        }
+    }
+
+    private void ShowTurboCheckDriver(StackPanel technical, BiosImage image)
+    {
+        int copies = TurboCheckDriverImageUpdater.InstalledCopies(image);
+        StackPanel card = Card(technical, text["TurboCheckDriverControl"]);
+        card.Children.Add(Notice(
+            text["TurboCheckDriverPassiveTitle"],
+            text["TurboCheckDriverPassiveMessage"],
+            InfoBarSeverity.Informational));
+        AddRow(card, text["TurboCheckDriverStatus"], text[copies switch
+        {
+            0 => "NotInstalled",
+            1 => "Installed",
+            _ => "TurboCheckMultipleCopies"
+        }]);
+        AddRow(card, text["TurboCheckDriverCopies"], copies.ToString("N0", text.Culture));
+
+        var actions = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
+        };
+        card.Children.Add(TurboBoostCStateRequirements(image.CStateDefaults));
+        bool? supportsS3 = TurboBoostUnlockImageUpdater.InstalledDriverSupportsS3(image);
+        if (supportsS3.HasValue)
+            AddRow(card, text["TurboBoostUnlockInstalledVariant"], DescribeUnlockVariant(supportsS3.Value));
+        if (supportsS3 != true)
+            AddRow(card, text["TurboBoostUnlockVariant"], DescribeUnlockVariant(true));
+
+        if (TurboCheckDriverImageUpdater.CanRemove(image))
+        {
+            var removeButton = new Button
+            {
+                Content = text["TurboCheckRemove"],
+                Tag = TurboCheckDriverRequest.Remove
+            };
+            removeButton.Click += MutateTurboCheckDriver;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(removeButton, text["TurboCheckRemove"]);
+            actions.Children.Add(removeButton);
+        }
+        card.Children.Add(actions);
+    }
+
+    private void ShowTurboImageCard(BiosImage image)
+    {
+        StackPanel card = Card(TurboBoostResults, text["TurboImage"]);
+        bool prepared = TurboBoostSetupImageUpdater.IsPrepared(image);
+        int copies = TurboBoostUnlockImageUpdater.InstalledUnlockCopies(image);
+        string status = TurboBoostUnlockImageUpdater.IsInstalled(image) ? "Installed" :
+            copies == 0 ? "NotInstalled" : TurboBoostUnlockImageUpdater.CanUpdate(image)
+                ? "TurboOutdated" : "UefiDriverStatusUnknown";
+        AddRow(card, text["TurboPreparation"], text[prepared ? "TurboPrepared" : "TurboNotPrepared"]);
+        AddRow(card, text["TurboBoostOverview"], text[status]);
+        AddImageProfile(card, image);
+
+        if (image.UefiDrivers.Incomplete || image.TurboBoostUnlock.Incomplete ||
+            image.NestedTurboBoostUnlock is { Incomplete: true })
+            TurboWarnings.Children.Add(Notice(text["TurboImage"], text["TurboCheckIncomplete"], InfoBarSeverity.Warning));
+        if (image.CStateDefaults == TurboBoostCStateDefaults.Unsupported)
+            TurboWarnings.Children.Add(Notice(text["TurboBoostCStateTitle"],
+                text[OperationError.TurboBoostCStateUnsupported], InfoBarSeverity.Warning));
+        if (!TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image))
+            TurboWarnings.Children.Add(Notice(text["UndervoltS3UnavailableTitle"],
+                text["UndervoltS3Unavailable"], InfoBarSeverity.Warning));
+
+        RenderTurboBoostUnlockActions(card, image);
+    }
+
+    private Button PrepareTurboButton(BiosImage image)
+    {
+        bool removable = image.TurboBoostUnlock.XeonE5V3CpuPatches.Count == image.TurboBoostUnlock.RemovableXeonE5V3CpuPatchCount &&
+            image.NestedTurboBoostUnlock is not { HasXeonE5V3CpuPatch: true };
+        var button = new Button
+        {
+            Content = text["TurboCheckInstallOrUpdate"],
+            Tag = TurboCheckDriverRequest.EnsureCurrent,
+            IsEnabled = !image.UefiDrivers.Incomplete && !image.TurboBoostUnlock.Incomplete &&
+                image.CStateDefaults != TurboBoostCStateDefaults.Unsupported &&
+                TurboCheckDriverImageUpdater.InstalledCopies(image) <= 1 && removable
+        };
+        button.Click += MutateTurboCheckDriver;
+        if (!removable)
+            TurboWarnings.Children.Add(Notice(text["TurboPreparation"], text["TurboCheckCpuPatchBlockedHint"], InfoBarSeverity.Warning));
+        return button;
+    }
+
+    private void RenderTurboBoostUnlockActions(StackPanel panel, BiosImage image)
+    {
+        Button primary;
+        if (TurboBoostUnlockImageUpdater.HasModuleConflict(image))
+        {
+            TurboWarnings.Children.Add(Notice(text["TurboBoostOverview"],
+                text[TurboBoostUnlockImageUpdater.ModuleConflict], InfoBarSeverity.Warning));
+            primary = new Button { Content = text["TurboOpenClean"] };
+            primary.Click += OpenFile;
+        }
+        else if (!TurboBoostSetupImageUpdater.IsPrepared(image))
+            primary = PrepareTurboButton(image);
+        else if (TurboBoostUnlockImageUpdater.IsInstalled(image))
+        {
+            primary = new Button { Content = text["TurboConfigure"] };
+            primary.Click += (_, _) => TurboTabs.SelectedItem = TurboSettingsTab;
+        }
+        else
+            primary = InstallTurboButton(image);
+
+        primary.Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle);
+        var actions = TurboActions();
+        actions.Children.Add(primary);
+        panel.Children.Add(actions);
+        if (TurboBoostUnlockImageUpdater.CanRemove(image))
+        {
+            var removeButton = new Button
+            {
+                Content = text["TurboBoostRemoveUnlock"],
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(removeButton, text["TurboBoostRemoveUnlock"]);
+            removeButton.Click += async (_, _) =>
+            {
+                if (operation is not null || !ReferenceEquals(activeImage, image) ||
+                    !TurboBoostUnlockImageUpdater.CanRemove(image)) return;
+                if (!await ConfirmUndervolt(text["TurboBoostRemoveUnlock"], text["TurboBoostRemoveUnlockWarning"])) return;
+                if (operation is not null || !ReferenceEquals(activeImage, image)) return;
+                await RunOperation(async token =>
+                {
+                    string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TurboBoostUnlock);
+                    BiosImage updated = await Task.Run(() => TurboBoostUnlockImageUpdater.RemoveFileAsync(
+                        image.FilePath, destination, image.Sha256, token), token);
+                    ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+                    SetNotice(TurboBoostNoticeBar, text["Completed"], text["TurboBoostUnlockRemoved"],
+                        InfoBarSeverity.Success);
+                }, UiOperationKind.InstallingTurboBoostUnlock);
+            };
+            Grid.SetColumn(removeButton, 1);
+            actions.Children.Add(removeButton);
+        }
+    }
+
+    private static Grid TurboActions()
+    {
+        var row = new Grid { ColumnSpacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing) };
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        return row;
+    }
+
+    private Button InstallTurboButton(BiosImage image)
+    {
+        bool updating = TurboBoostUnlockImageUpdater.CanUpdate(image);
+        string installLabel = text[updating ? "TurboBoostUpdateUnlock" : "TurboBoostInstallUnlock"];
+        var installButton = new Button { Content = installLabel, HorizontalAlignment = HorizontalAlignment.Left };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(installButton, installLabel);
+        installButton.Click += async (_, _) =>
+        {
+            if (operation is not null || !ReferenceEquals(activeImage, image) ||
+                !TurboBoostSetupImageUpdater.IsPrepared(image) ||
+                TurboBoostUnlockImageUpdater.HasModuleConflict(image) ||
+                TurboBoostUnlockImageUpdater.IsInstalled(image))
+            {
+                return;
+            }
+
+            await RunOperation(async token =>
+            {
+                string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TurboBoostUnlock);
+                BiosImage updated = await Task.Run(() => TurboBoostUnlockImageUpdater.InstallFileAsync(
+                    image.FilePath, destination, image.Sha256, token), token);
+                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+                SetNotice(TurboBoostNoticeBar, text["Completed"], text["TurboBoostUnlockInstalled"], InfoBarSeverity.Success);
+            }, UiOperationKind.InstallingTurboBoostUnlock);
+        };
+        return installButton;
+    }
+
+    private string DescribeUnlockVariant(bool checksS3) =>
+        text[checksS3 ? "TurboBoostUnlockS3Variant" : "TurboBoostUnlockBootVariant"];
+
+    private StackPanel TurboBoostCStateRequirements(TurboBoostCStateDefaults status)
+    {
+        var instructions = new StackPanel
+        {
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
+        };
+        string statusKey = status switch
+        {
+            TurboBoostCStateDefaults.NeedsUpdate => "TurboBoostCStateStatus",
+            TurboBoostCStateDefaults.Configured => "TurboBoostCStateConfigured",
+            _ => OperationError.TurboBoostCStateUnsupported
+        };
+        instructions.Children.Add(Notice(text["TurboBoostCStateTitle"], text[statusKey],
+            status == TurboBoostCStateDefaults.Unsupported ? InfoBarSeverity.Warning : InfoBarSeverity.Informational));
+        AddRow(instructions, "Package C State limit", "C2 state");
+        AddRow(instructions, "CPU C3 report", "Enable");
+        AddRow(instructions, "CPU C6 report", "Disable");
+        return instructions;
+    }
+
+    private async void MutateTurboCheckDriver(object sender, RoutedEventArgs args)
+    {
+        _ = args;
+        if (sender is Button { Tag: TurboCheckDriverRequest request })
+        {
+            await MutateTurboCheckDriverAsync(request);
+        }
+    }
+
+    private async Task MutateTurboCheckDriverAsync(TurboCheckDriverRequest request)
+    {
+        if (operation is not null || activeImage is not BiosImage sourceImage)
+        {
+            return;
+        }
+
+        await RunOperation(async token =>
+        {
+            byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(sourceImage, token);
+            if (request == TurboCheckDriverRequest.EnsureCurrent)
+            {
+                TurboBoostSetupPlan setupPlan = await Task.Run(
+                    () => TurboBoostSetupImageUpdater.Plan(bytes, sourceImage, token), token);
+                if (!setupPlan.CanExecute)
+                {
+                    if (setupPlan.Reason == TurboCheckDriverReason.AlreadyCurrent)
+                    {
+                        SetNotice(TurboBoostNoticeBar, text["TurboCheckDriverControl"],
+                            text["TurboCheckAlreadyCurrentMessage"], InfoBarSeverity.Informational);
+                        return;
+                    }
+                    throw new InvalidDataException(setupPlan.Reason);
+                }
+
+                TemporaryBiosArtifact setupArtifact = setupPlan.DriverPlan.Mutation switch
+                {
+                    TurboCheckDriverMutation.Install => TemporaryBiosArtifact.TurboCheckInstall,
+                    TurboCheckDriverMutation.Update => TemporaryBiosArtifact.TurboCheckUpdate,
+                    TurboCheckDriverMutation.None when setupPlan.RemovesCpuPatch =>
+                        TemporaryBiosArtifact.CpuPatchRemoval,
+                    TurboCheckDriverMutation.None when setupPlan.UpdatesCStates =>
+                        TemporaryBiosArtifact.TurboBoostPrepared,
+                    _ => throw new InvalidOperationException(setupPlan.Reason)
+                };
+                string setupDestination = temporary.NewBiosPath(setupArtifact);
+                BiosImage setupResult = await Task.Run(
+                    () => TurboBoostSetupImageUpdater.ApplyFileAsync(
+                        sourceImage.FilePath, setupDestination, setupPlan, token),
+                    token);
+                ShowImage(setupResult, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+                SetNotice(TurboBoostNoticeBar, text["Completed"],
+                    text["TurboBoostSetupCompletedMessage"], InfoBarSeverity.Informational);
+                return;
+            }
+
+            TurboCheckDriverPlan plan = await Task.Run(
+                () => TurboCheckDriverImageUpdater.Plan(bytes, sourceImage, request, token), token);
+            if (!plan.CanExecute)
+            {
+                if (plan.Reason == TurboCheckDriverReason.AlreadyCurrent)
+                {
+                    SetNotice(TurboBoostNoticeBar, text["TurboCheckDriverControl"],
+                        text["TurboCheckAlreadyCurrentMessage"], InfoBarSeverity.Informational);
+                    return;
+                }
+                throw new InvalidDataException(plan.Reason);
+            }
+
+            TemporaryBiosArtifact artifact = plan.Mutation switch
+            {
+                TurboCheckDriverMutation.Install => TemporaryBiosArtifact.TurboCheckInstall,
+                TurboCheckDriverMutation.Update => TemporaryBiosArtifact.TurboCheckUpdate,
+                TurboCheckDriverMutation.Remove => TemporaryBiosArtifact.TurboCheckRemoval,
+                _ => throw new InvalidOperationException(plan.Reason)
+            };
+            string destination = temporary.NewBiosPath(artifact);
+            BiosImage updated = await Task.Run(
+                () => TurboCheckDriverImageUpdater.ApplyFileAsync(
+                    sourceImage.FilePath, destination, plan, token),
+                token);
+            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+            string message = plan.Mutation switch
+            {
+                TurboCheckDriverMutation.Install => "TurboCheckInstalledMessage",
+                TurboCheckDriverMutation.Update => "TurboCheckUpdatedMessage",
+                TurboCheckDriverMutation.Remove => "TurboCheckRemovedMessage",
+                _ => throw new InvalidOperationException(plan.Reason)
+            };
+            SetNotice(TurboBoostNoticeBar, text["Completed"], text[message], InfoBarSeverity.Success);
+        }, request == TurboCheckDriverRequest.EnsureCurrent
+            ? UiOperationKind.PreparingTurboBoost
+            : UiOperationKind.UpdatingTurboCheckDriver);
+    }
+
+    private void ShowTurboBoostUnlockModules(StackPanel technical, TurboBoostUnlockReport report, bool nestedDxe = false)
+    {
+        StackPanel card = Card(technical, string.Format(
             text.Culture,
             text["CountTitleFormat"],
             text["TurboBoostUnlockModulesTitle"],
@@ -79,6 +495,10 @@ public sealed partial class MainWindow
         {
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCertificateListSpacing)
         };
+        if (nestedDxe)
+        {
+            card.Children.Add(Label(text["TurboBoostNestedDxeOffsets"]));
+        }
         card.Children.Add(list);
         foreach (TurboBoostUnlockModule module in report.Modules)
         {
@@ -110,14 +530,17 @@ public sealed partial class MainWindow
                 module.FileOffset,
                 module.FileSize,
                 module.FfsSha256)));
-            AddRow(content, text["TurboBoostForeignRemovalStatus"], TurboBoostForeignRemovalStatusText(module, plan));
-            AddRow(content, text["TurboBoostForeignRemovalReason"], TurboBoostForeignRemovalReasonText(module, plan));
-            AddRow(content, text["TurboBoostForeignProposedAction"], TurboBoostForeignProposedActionText(module, plan));
+            if (!nestedDxe)
+            {
+                AddRow(content, text["TurboBoostForeignRemovalStatus"], TurboBoostForeignRemovalStatusText(module, plan));
+                AddRow(content, text["TurboBoostForeignRemovalReason"], TurboBoostForeignRemovalReasonText(module, plan));
+                AddRow(content, text["TurboBoostForeignProposedAction"], TurboBoostForeignProposedActionText(module, plan));
+            }
             AddRow(content, text["TurboBoostUnlockModuleEvidence"], string.Join(
                 text["InlineListSeparator"],
                 module.Evidence.Select(TurboBoostEvidenceText)));
 
-            if (module.Disposition == TurboBoostUnlockModuleDisposition.Foreign &&
+            if (!nestedDxe && module.Disposition == TurboBoostUnlockModuleDisposition.Foreign &&
                 plan.CanExecute &&
                 plan.Operation == TurboBoostForeignRemovalOperation.RemoveInjectedFfs)
             {
@@ -285,7 +708,7 @@ public sealed partial class MainWindow
         }, UiOperationKind.RemovingForeignUnlock);
     }
 
-    private InfoBar TurboBoostStatusNotice(TurboBoostUnlockReport report) => report.Status switch
+    private InfoBar TurboBoostStatusNotice(TurboBoostUnlockStatus status) => status switch
     {
         TurboBoostUnlockStatus.Detected => Notice(
             text["TurboBoostDetectedTitle"],
@@ -305,9 +728,9 @@ public sealed partial class MainWindow
             InfoBarSeverity.Warning)
     };
 
-    private void ShowTurboBoostCpuPatches(TurboBoostUnlockReport report)
+    private void ShowTurboBoostCpuPatches(StackPanel technical, TurboBoostUnlockReport report)
     {
-        StackPanel card = Card(TurboBoostResults, string.Format(
+        StackPanel card = Card(technical, string.Format(
             text.Culture,
             text["CountTitleFormat"],
             text["TurboBoostCpuPatches"],
@@ -320,7 +743,6 @@ public sealed partial class MainWindow
                 text["TurboBoostCpuPatchRecommendationTitle"],
                 string.Format(text.Culture, text["TurboBoostCpuPatchRecommendation"], target.Length),
                 InfoBarSeverity.Warning));
-            card.Children.Add(CreateCpuPatchRemovalButton(report));
         }
         else
         {
@@ -410,32 +832,6 @@ public sealed partial class MainWindow
         };
     }
 
-    private Button CreateCpuPatchRemovalButton(TurboBoostUnlockReport report)
-    {
-        CpuPatchRemovalPlan? plan = report.CpuPatchRemovalPlans.FirstOrDefault(item => item.CanApply);
-        var button = new Button
-        {
-            Content = text["TurboBoostRemoveCpuPatch"],
-            HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = plan is not null,
-            Tag = plan
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
-            button,
-            text["TurboBoostRemoveCpuPatch"]);
-
-        if (plan is not null)
-        {
-            button.Click += RemoveCpuPatch;
-        }
-        else
-        {
-            ToolTipService.SetToolTip(button, text["TurboBoostRemoveCpuPatchUnavailableHint"]);
-        }
-
-        return button;
-    }
-
     private string TurboBoostCpuPatchRemovalStatusText(TurboBoostUnlockReport report)
     {
         int targetCount = report.XeonE5V3CpuPatches.Count;
@@ -456,56 +852,9 @@ public sealed partial class MainWindow
         return text["TurboBoostCpuPatchRemovalStatusPresentBlocked"];
     }
 
-    private async void RemoveCpuPatch(object sender, RoutedEventArgs args)
+    private void ShowTurboBoostFindings(StackPanel technical, TurboBoostUnlockReport report, bool nestedDxe = false)
     {
-        _ = args;
-        if (sender is not Button { Tag: CpuPatchRemovalPlan plan } ||
-            !plan.CanApply ||
-            activeImage is null ||
-            operation is not null)
-        {
-            return;
-        }
-
-        BiosImage sourceImage = activeImage;
-        if (!string.Equals(sourceImage.Sha256, plan.SourceImageSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowOperationNotice(
-                UiOperationKind.RemovingCpuPatch,
-                text["Error"],
-                text[OperationError.CpuPatchSourceChanged],
-                InfoBarSeverity.Error);
-            return;
-        }
-
-        string destination = temporary.NewBiosPath(TemporaryBiosArtifact.CpuPatchRemoval);
-        await RunOperation(async token =>
-        {
-            BiosImage updated = await Task.Run(
-                () => CpuPatchImageUpdater.RemoveFileAsync(
-                    sourceImage.FilePath,
-                    destination,
-                    plan,
-                    token),
-                token);
-            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
-            SetNotice(
-                TurboBoostNoticeBar,
-                text["TurboBoostRemovalCompletedTitle"],
-                string.Format(
-                    text.Culture,
-                    text["TurboBoostRemovalCompleted"],
-                    plan.ProcessorFlags,
-                    ShortCpuId(plan.ProcessorSignature),
-                    plan.UpdateRevision,
-                    updated.Sha256),
-                InfoBarSeverity.Success);
-        }, UiOperationKind.RemovingCpuPatch);
-    }
-
-    private void ShowTurboBoostFindings(TurboBoostUnlockReport report)
-    {
-        StackPanel card = Card(TurboBoostResults, string.Format(
+        StackPanel card = Card(technical, string.Format(
             text.Culture,
             text["CountTitleFormat"],
             text["TurboBoostFindings"],
@@ -520,6 +869,10 @@ public sealed partial class MainWindow
         {
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCertificateListSpacing)
         };
+        if (nestedDxe)
+        {
+            card.Children.Add(Label(text["TurboBoostNestedDxeOffsets"]));
+        }
         card.Children.Add(list);
         foreach (TurboBoostUnlockFinding finding in report.Findings)
         {
@@ -607,6 +960,8 @@ public sealed partial class MainWindow
     private static bool IsEmbeddedTurboBoostDiagnostic(string value) =>
         value.StartsWith("Failure -", StringComparison.Ordinal) ||
         value.StartsWith("Success -", StringComparison.Ordinal);
+
+    private string YesNo(bool value) => text[value ? "Yes" : "No"];
 
     private string TurboBoostStatusText(TurboBoostUnlockStatus status) => text["TurboBoostStatus" + status];
 

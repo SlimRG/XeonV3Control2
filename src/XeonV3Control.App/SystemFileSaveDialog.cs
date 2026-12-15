@@ -9,9 +9,9 @@ internal static class SystemFileSaveDialog
 
     internal static string? PickFile(nint ownerWindow, string suggestedName, string filterName, string extension)
     {
-        if (ownerWindow == 0) throw new ArgumentException(nameof(ownerWindow));
-        if (string.IsNullOrWhiteSpace(suggestedName)) throw new ArgumentException(nameof(suggestedName));
-        if (string.IsNullOrWhiteSpace(extension) || extension[0] != '.') throw new ArgumentException(nameof(extension));
+        if (ownerWindow == 0) throw new ArgumentException("A valid owner window handle is required.", nameof(ownerWindow));
+        if (string.IsNullOrWhiteSpace(suggestedName)) throw new ArgumentException("A suggested file name is required.", nameof(suggestedName));
+        if (string.IsNullOrWhiteSpace(extension) || extension[0] != '.') throw new ArgumentException("The extension must start with a dot.", nameof(extension));
 
         Type type = Type.GetTypeFromCLSID(FileSaveDialogClsid, throwOnError: true)
             ?? throw new InvalidOperationException("Windows file-save dialog is unavailable.");

@@ -12,6 +12,20 @@ public sealed partial class MainWindow
     {
         StackPanel save = Card(SaveResults, text["SaveImage"]);
         AddRow(save, text["Sha256"], image.Sha256);
+        if (activeOriginalSource == ImageSourceKind.PartialSpi)
+        {
+            string unavailable = string.Join(text["InlineListSeparator"], activeDumpRegions
+                .Where(region => !region.Readable)
+                .Select(region => text["Region" + region.Kind]));
+            string details = unavailable.Length == 0
+                ? text["PartialSpiWarning"]
+                : string.Format(text.Culture, text["PartialSpiWarningWithRegions"], unavailable);
+            save.Children.Add(Notice(text["PartialSpiTitle"], details, InfoBarSeverity.Warning));
+        }
+        else if (activeOriginalSource == ImageSourceKind.BiosRegion)
+        {
+            save.Children.Add(Notice(text["Source"], text["NoRegionsBiosRegion"], InfoBarSeverity.Informational));
+        }
         save.Children.Add(Label(text["SaveImageHint"]));
         var saveButton = new Button
         {
@@ -45,7 +59,7 @@ public sealed partial class MainWindow
             nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             string baseName = Path.GetFileNameWithoutExtension(activeInputPath ?? image.FilePath);
             string? destination = SystemFileSaveDialog.PickFile(hwnd, baseName + "-modified.bin", text["BiosImageFilter"], ".bin");
-            if (string.IsNullOrWhiteSpace(destination))
+            if (string.IsNullOrWhiteSpace(destination) || operation is not null || !ReferenceEquals(activeImage, image))
             {
                 return;
             }
@@ -59,12 +73,7 @@ public sealed partial class MainWindow
 
     private async Task SaveVerifiedAsync(BiosImage image, string destination, CancellationToken token)
     {
-        byte[] bytes = await File.ReadAllBytesAsync(image.FilePath, token);
-        string hash = Convert.ToHexString(SHA256.HashData(bytes));
-        if (!string.Equals(hash, image.Sha256, StringComparison.Ordinal))
-        {
-            throw new IOException(OperationError.OutputVerification);
-        }
+        byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(image, token);
         string full = Path.GetFullPath(destination);
         if (string.Equals(full, Path.GetFullPath(image.FilePath), StringComparison.OrdinalIgnoreCase))
         {
@@ -81,11 +90,16 @@ public sealed partial class MainWindow
                 await output.FlushAsync(token);
                 output.Flush(true);
             }
-            byte[] verify = await File.ReadAllBytesAsync(partial, token);
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), SHA256.HashData(verify)))
+            await using (var verify = new FileStream(partial, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                throw new IOException(OperationError.OutputVerification);
+                string hash = Convert.ToHexString(await SHA256.HashDataAsync(verify, token));
+                if (!string.Equals(hash, image.Sha256, StringComparison.Ordinal))
+                {
+                    throw new IOException(OperationError.OutputVerification);
+                }
             }
+            token.ThrowIfCancellationRequested();
             File.Move(partial, full, overwrite: true);
             SetNotice(SaveNoticeBar, text["Completed"], string.Format(text.Culture, text["SaveCompletedMessage"], full), InfoBarSeverity.Success);
         }
@@ -107,31 +121,64 @@ public sealed partial class MainWindow
             return;
         }
 
+        WorkspacePage flashPage = currentPage;
+        byte[] target;
+        BiosImage targetImage;
+        try
+        {
+            // Re-read and re-analyze the exact bytes that will be handed to the flasher.
+            // Never trust UI state or a previous analysis as the final flash preflight.
+            target = await BiosImageLoader.ReadVerifiedBytesAsync(image);
+            targetImage = await Task.Run(() => BiosImageLoader.Analyze(target, image.FilePath));
+            BiosImageLoader.EnsureValidBiosImage(targetImage);
+
+            int turboCheckCopies = TurboCheckDriverImageUpdater.InstalledCopies(targetImage);
+            if (turboCheckCopies > 1 ||
+                (turboCheckCopies == 1 && !TurboCheckDriverImageUpdater.IsCurrentInstallation(target, targetImage)))
+            {
+                throw new InvalidDataException(OperationError.TurboCheckDriverUnsafeVersion);
+            }
+        }
+        catch (Exception error)
+        {
+            ShowError(error);
+            return;
+        }
+
+        if (operation is not null || !ReferenceEquals(activeImage, image) || currentPage != flashPage)
+        {
+            return;
+        }
+
+        var content = new StackPanel { Spacing = UiDesign.DialogContentSpacing };
+        content.Children.Add(new TextBlock
+        {
+            Text = text["FlashConfirmMessage"],
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true
+        });
+        AddRow(content, text["Path"], targetImage.FilePath);
+        if (TurboBoostUnlockImageUpdater.InstalledDriverVersion(targetImage) is { Length: > 0 } unlockVersion)
+        {
+            AddRow(content, text["TurboBoostUnlockInstalledVariant"], unlockVersion);
+        }
+
         var dialog = new ContentDialog
         {
             Title = text["FlashConfirmTitle"],
-            Content = new TextBlock { Text = text["FlashConfirmMessage"], TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            Content = content,
             PrimaryButtonText = text["FlashImageButton"],
             CloseButtonText = text["Cancel"],
             DefaultButton = ContentDialogButton.Close
         };
-        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary)
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary ||
+            !ReferenceEquals(activeImage, image) || currentPage != flashPage)
         {
             return;
         }
 
         await RunOperation(async token =>
         {
-            byte[] target = await File.ReadAllBytesAsync(image.FilePath, token);
-            if (!string.Equals(Convert.ToHexString(SHA256.HashData(target)), image.Sha256, StringComparison.Ordinal))
-            {
-                throw new IOException(OperationError.OutputVerification);
-            }
-            if (image.TpmFirmware.DebugDriverCopies != 0 &&
-                !TpmDebugDriverImageUpdater.IsCurrentInstallation(target, image))
-            {
-                throw new InvalidDataException(OperationError.TpmDebugDriverUnsafeVersion);
-            }
             var reporter = new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
             FirmwareFlashResult result = await Task.Run(() =>
             {
@@ -140,11 +187,11 @@ public sealed partial class MainWindow
                 try
                 {
                     using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                    return new X99SpiFlasher(driver).FlashBios(target, image, reporter, token);
+                    return new X99SpiFlasher(driver).FlashBios(target, targetImage, reporter, token);
                 }
                 finally { gate.Release(); }
             }, token);
-            SetNotice(SaveNoticeBar, text["FlashCompletedTitle"],
+            ShowOperationNotice(UiOperationKind.FlashingImage, text["FlashCompletedTitle"],
                 string.Format(text.Culture, text["FlashCompletedMessage"], result.ChangedSectors, result.BiosSha256),
                 InfoBarSeverity.Success);
         }, UiOperationKind.FlashingImage);

@@ -1,47 +1,15 @@
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace XeonV3Control.Core;
-
-public enum BootLogoKind
-{
-    SmallAmi,
-    LargeBoot
-}
-
-public enum PersonalizationFeatureStatus
-{
-    NotFound,
-    Available,
-    Unsupported
-}
 
 public enum StartupBeeperStatus
 {
     NotFound,
     Enabled,
     Disabled,
-    Unsupported
-}
-
-public sealed record BootLogoInfo(
-    BootLogoKind Kind,
-    PersonalizationFeatureStatus Status,
-    Guid FileGuid,
-    long VolumeOffset,
-    long FileOffset,
-    string FfsSha256,
-    int Width,
-    int Height,
-    ushort BitsPerPixel,
-    int BmpBytes,
-    string BmpSha256)
-{
-    public ReadOnlyMemory<byte> BmpData { get; init; }
-
-    public static BootLogoInfo Missing(BootLogoKind kind, Guid guid) =>
-        new(kind, PersonalizationFeatureStatus.NotFound, guid, -1, -1, string.Empty, 0, 0, 0, 0, string.Empty);
+    Unsupported,
+    LegacyPatch
 }
 
 public sealed record StartupBeeperInfo(
@@ -55,36 +23,40 @@ public sealed record StartupBeeperInfo(
         new(StartupBeeperStatus.NotFound, guid, -1, -1, string.Empty);
 }
 
-public sealed record PersonalizationReport(
-    BootLogoInfo SmallLogo,
-    BootLogoInfo LargeLogo,
-    StartupBeeperInfo Beeper)
+public sealed record PersonalizationReport(StartupBeeperInfo Beeper, StartupLogoInfo Logo)
 {
-    public static PersonalizationReport Empty { get; } = new(
-        BootLogoInfo.Missing(BootLogoKind.SmallAmi, PersonalizationInspector.SmallAmiLogoFileGuid),
-        BootLogoInfo.Missing(BootLogoKind.LargeBoot, PersonalizationInspector.LargeBootLogoFileGuid),
-        StartupBeeperInfo.Missing(PersonalizationInspector.BdsFileGuid));
+    public SmartFanStatus SmartFan { get; init; }
+
+    public static PersonalizationReport Empty { get; } =
+        new(StartupBeeperInfo.Missing(PersonalizationInspector.BdsFileGuid), StartupLogoInfo.Missing);
 }
 
 public static class PersonalizationInspector
 {
-    public static readonly Guid SmallAmiLogoFileGuid = new("63819805-67bb-46ef-aa8d-1524a19a01e4");
-    public static readonly Guid LargeBootLogoFileGuid = new("7bb28b99-61bb-11d5-9a5d-0090273fc14d");
     public static readonly Guid BdsFileGuid = new("8f4b8f82-9b91-4028-86e6-f4db7d4c1dff");
 
     private static readonly Guid ConsoleInDevicesStartedProtocolGuid =
         new("2df1e051-906d-4eff-869d-24e65378fb9e");
     private static readonly byte[] BeeperFunctionName = Encoding.ASCII.GetBytes("ConInAvailabilityBeep\0");
     private static readonly byte[] ConInDevName = Encoding.Unicode.GetBytes("ConInDev\0");
-    private static readonly byte[] BeeperGuidLeaPrefix = [0x48, 0x8D, 0x15];
-    private static readonly byte[] BeeperNameLeaPrefix = [0x48, 0x8D, 0x0D];
-    private static readonly byte[][] BeeperInlineDisabledPrefixes =
+    private static readonly byte[] ReportPrefix =
+    [
+        0x48, 0x83, 0xEC, 0x38,                   // sub rsp,38h
+        0x48, 0x83, 0x64, 0x24, 0x20, 0x00,       // clear the fifth argument
+        0x45, 0x33, 0xC9, 0x45, 0x33, 0xC0,       // xor r9d,r9d / xor r8d,r8d
+        0x41, 0x8D, 0x49, 0x01, 0xBA              // lea ecx,[r9+1] / mov edx,imm32
+    ];
+    private static readonly byte[][] InlineReturns =
     [
         [0x31, 0xC0, 0xC3], // xor eax,eax; ret
         [0x33, 0xC0, 0xC3], // xor eax,eax; ret (alternate encoding)
         [0x29, 0xC0, 0xC3], // sub eax,eax; ret
         [0x2B, 0xC0, 0xC3]  // sub eax,eax; ret (alternate encoding)
     ];
+    // The dispatch loop ignores RAX. A local jump to this function's own RET is another
+    // reversible encoding if the inline return does not fit the original compressed slot.
+    private static readonly byte[] SkipReport = [0xE9, 0x1D, 0x00, 0x00, 0x00];
+    private sealed record BeeperSite(int Offset, StartupBeeperStatus Status, int RestoreOffset, byte[] RestoreBytes);
 
     public static PersonalizationReport Inspect(
         ReadOnlySpan<byte> source,
@@ -92,60 +64,10 @@ public static class PersonalizationInspector
         CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(image);
-        BootLogoInfo small = InspectLogo(source, image, BootLogoKind.SmallAmi, SmallAmiLogoFileGuid, token);
-        BootLogoInfo large = InspectLogo(source, image, BootLogoKind.LargeBoot, LargeBootLogoFileGuid, token);
-        StartupBeeperInfo beeper = InspectBeeper(source, image, token);
-        return new(small, large, beeper);
-    }
-
-    internal static bool TryReadLogoBmp(
-        ReadOnlySpan<byte> source,
-        BiosImage image,
-        BootLogoKind kind,
-        CancellationToken token,
-        out AmiLzmaFfsEditor.LocatedFile located,
-        out AmiLzmaFfsEditor.SectionInfo section,
-        out byte[] bmp,
-        out BmpInfo bmpInfo)
-    {
-        Guid guid = kind == BootLogoKind.SmallAmi ? SmallAmiLogoFileGuid : LargeBootLogoFileGuid;
-        located = default;
-        section = default;
-        bmp = [];
-        bmpInfo = default;
-        if (!AmiLzmaFfsEditor.TryLocateUniqueFile(source, image, guid, token, out located))
+        return new(InspectBeeper(source, image, token), StartupLogoImageUpdater.Inspect(source, image, token))
         {
-            return false;
-        }
-
-        ReadOnlySpan<byte> ffs = source.Slice(located.File.Offset, located.File.Size);
-        if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
-                ffs,
-                token,
-                out byte[] expanded,
-                out _,
-                out _,
-                out _) ||
-            !AmiLzmaFfsEditor.TryReadSections(expanded, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> sections))
-        {
-            return false;
-        }
-
-        AmiLzmaFfsEditor.SectionInfo[] rawBmpSections = sections
-            .Where(item => item.Type == AmiSecureBootSpecification.RawSectionType &&
-                item.HeaderSize == AmiSecureBootSpecification.SectionHeaderBytes &&
-                item.Size > item.HeaderSize + BmpInfo.MinimumHeaderBytes &&
-                expanded[item.Offset + item.HeaderSize] == (byte)'B' &&
-                expanded[item.Offset + item.HeaderSize + 1] == (byte)'M')
-            .ToArray();
-        if (rawBmpSections.Length != 1)
-        {
-            return false;
-        }
-
-        section = rawBmpSections[0];
-        bmp = expanded.AsSpan(section.Offset + section.HeaderSize, section.Size - section.HeaderSize).ToArray();
-        return BmpInfo.TryParse(bmp, out bmpInfo);
+            SmartFan = SmartFanImageUpdater.Inspect(source, image, token)
+        };
     }
 
     internal static bool TryLocateBeeperFunction(
@@ -190,56 +112,14 @@ public static class PersonalizationInspector
             return false;
         }
         peSection = peSections[0];
-        ReadOnlySpan<byte> pe = expanded.AsSpan(peSection.Offset + peSection.HeaderSize, peSection.Size - peSection.HeaderSize);
-        if (!PeLayout.TryParse(pe, out PeLayout layout) ||
-            !TryFindBeeperFunction(pe, layout, out functionFileOffset, out status))
+        if (!TryFindBeeperSite(expanded, peSection, out BeeperSite site))
         {
             status = StartupBeeperStatus.Unsupported;
             return false;
         }
+        functionFileOffset = site.Offset;
+        status = site.Status;
         return true;
-    }
-
-    private static BootLogoInfo InspectLogo(
-        ReadOnlySpan<byte> source,
-        BiosImage image,
-        BootLogoKind kind,
-        Guid guid,
-        CancellationToken token)
-    {
-        if (TryReadLogoBmp(
-                source,
-                image,
-                kind,
-                token,
-                out AmiLzmaFfsEditor.LocatedFile located,
-                out _,
-                out byte[] bmp,
-                out BmpInfo info))
-        {
-            return new(
-                kind,
-                PersonalizationFeatureStatus.Available,
-                guid,
-                located.Volume.Offset,
-                located.File.Offset,
-                located.Sha256,
-                info.Width,
-                info.Height,
-                info.BitsPerPixel,
-                bmp.Length,
-                Convert.ToHexString(SHA256.HashData(bmp)))
-            {
-                BmpData = bmp
-            };
-        }
-
-        if (!AmiLzmaFfsEditor.TryLocateUniqueFile(source, image, guid, token, out located))
-        {
-            return BootLogoInfo.Missing(kind, guid);
-        }
-        return new(kind, PersonalizationFeatureStatus.Unsupported, guid,
-            located.Volume.Offset, located.File.Offset, located.Sha256, 0, 0, 0, 0, string.Empty);
     }
 
     private static StartupBeeperInfo InspectBeeper(
@@ -263,194 +143,255 @@ public static class PersonalizationInspector
         return new(status, BdsFileGuid, located.Volume.Offset, located.File.Offset, located.Sha256);
     }
 
-    private static bool TryFindBeeperFunction(
-        ReadOnlySpan<byte> pe,
-        PeLayout layout,
-        out int functionFileOffset,
-        out StartupBeeperStatus status)
+    private static bool TryFindBeeperSite(
+        ReadOnlySpan<byte> expanded,
+        AmiLzmaFfsEditor.SectionInfo peSection,
+        out BeeperSite site)
     {
-        functionFileOffset = 0;
-        status = StartupBeeperStatus.Unsupported;
-        int nameFileOffset = pe.IndexOf(BeeperFunctionName);
-        if (nameFileOffset < 0 ||
-            pe[(nameFileOffset + 1)..].IndexOf(BeeperFunctionName) >= 0 ||
-            !layout.TryFileOffsetToRva(nameFileOffset, out uint nameRva))
+        site = null!;
+        if (peSection.Type != UefiPiCode.SectionPe32 ||
+            peSection.HeaderSize <= 0 ||
+            peSection.Size <= peSection.HeaderSize ||
+            peSection.Offset < 0 ||
+            peSection.Offset > expanded.Length - peSection.Size)
         {
             return false;
         }
 
-        Span<byte> namePointer = stackalloc byte[sizeof(ulong)];
-        BinaryPrimitives.WriteUInt64LittleEndian(namePointer, nameRva);
-        var references = new List<int>();
-        int scan = 0;
-        while (scan <= pe.Length - sizeof(ulong))
-        {
-            int relative = pe[scan..].IndexOf(namePointer);
-            if (relative < 0)
-            {
-                break;
-            }
-            int reference = scan + relative;
-            if ((reference & 7) == 0)
-            {
-                references.Add(reference);
-            }
-            scan = reference + 1;
-        }
-        if (references.Count != 1)
+        ReadOnlySpan<byte> pe = expanded.Slice(
+            peSection.Offset + peSection.HeaderSize, peSection.Size - peSection.HeaderSize);
+        if (!PeLayout.TryParse(pe, out PeLayout layout) ||
+            !TryFindDispatchEntries(pe, layout, out int beep, out int protocol, out int progress) ||
+            !TryReadReport(pe, layout, progress, 0x01010000, out int progressTarget, out int progressSkip) ||
+            progressSkip != 0 ||
+            !TryReadReport(pe, layout, beep, 0x8101, out int beepTarget, out int beepSkip) ||
+            progressTarget != beepTarget ||
+            !TryReadConsoleProtocol(pe, layout, protocol, out byte[] repair))
         {
             return false;
         }
 
-        int targetNameEntry = references[0];
-        int nameTableStart = targetNameEntry;
-        while (nameTableStart >= sizeof(ulong) &&
-               IsAsciiIdentifierPointer(pe, layout, nameTableStart - sizeof(ulong)))
+        if (repair.Length != 0)
         {
-            nameTableStart -= sizeof(ulong);
-        }
-        int nameTableEnd = targetNameEntry + sizeof(ulong);
-        while (nameTableEnd <= pe.Length - sizeof(ulong) &&
-               IsAsciiIdentifierPointer(pe, layout, nameTableEnd))
-        {
-            nameTableEnd += sizeof(ulong);
+            // The previous editor disabled InstallConInStartedProtocol one slot before the beep.
+            // Only offer a separate restoration of that known edit on an otherwise intact path.
+            if (beepSkip != 0)
+            {
+                return false;
+            }
+            site = new(beep, StartupBeeperStatus.LegacyPatch, protocol, repair);
+            return true;
         }
 
-        int entryCount = (nameTableEnd - nameTableStart) / sizeof(ulong);
-        int targetIndex = (targetNameEntry - nameTableStart) / sizeof(ulong);
-        if (entryCount < 20 || targetIndex < 0 || targetIndex >= entryCount)
-        {
-            return false;
-        }
-
-        var candidates = new List<(int Offset, StartupBeeperStatus Status)>();
-        for (int gapQwords = 0; gapQwords <= 4; gapQwords++)
-        {
-            int functionTableStart = nameTableStart - ((entryCount + gapQwords) * sizeof(ulong));
-            if (functionTableStart < 0 || functionTableStart > pe.Length - entryCount * sizeof(ulong))
-            {
-                continue;
-            }
-            int pointerOffset = functionTableStart + targetIndex * sizeof(ulong);
-            ulong functionRva64 = BinaryPrimitives.ReadUInt64LittleEndian(pe[pointerOffset..]);
-            if (functionRva64 > uint.MaxValue ||
-                !layout.TryRvaToFileOffset((uint)functionRva64, out int candidateOffset) ||
-                !layout.IsExecutableRva((uint)functionRva64))
-            {
-                continue;
-            }
-            if (TryClassifyBeeperFunction(pe, layout, (uint)functionRva64, candidateOffset, out StartupBeeperStatus candidateStatus))
-            {
-                candidates.Add((candidateOffset, candidateStatus));
-            }
-        }
-
-        (int Offset, StartupBeeperStatus Status)[] distinct = candidates.Distinct().ToArray();
-        if (distinct.Length != 1)
-        {
-            return false;
-        }
-        functionFileOffset = distinct[0].Offset;
-        status = distinct[0].Status;
+        var status = beepSkip == 0 ? StartupBeeperStatus.Enabled : StartupBeeperStatus.Disabled;
+        site = new(beep, status, beep, ReportPrefix[..SkipReport.Length]);
         return true;
     }
 
-    private static bool TryClassifyBeeperFunction(
+    private static bool TryFindDispatchEntries(
         ReadOnlySpan<byte> pe,
         PeLayout layout,
-        uint functionRva,
-        int functionOffset,
-        out StartupBeeperStatus status)
+        out int beep,
+        out int protocol,
+        out int progress)
     {
-        status = StartupBeeperStatus.Unsupported;
-        const int BodyBytes = 19;
-        if (functionOffset < 0 || functionOffset > pe.Length - BodyBytes)
+        beep = protocol = progress = -1;
+        if (!TryFindUniqueRva(pe, layout, BeeperFunctionName, out uint nameRva))
         {
             return false;
         }
 
-        ReadOnlySpan<byte> body = pe.Slice(functionOffset, BodyBytes);
-        bool originalLayout = body.Slice(7, BeeperNameLeaPrefix.Length).SequenceEqual(BeeperNameLeaPrefix);
-        bool swappedLayout = body.Slice(7, BeeperGuidLeaPrefix.Length).SequenceEqual(BeeperGuidLeaPrefix);
-        bool enabled =
-            (body[..BeeperGuidLeaPrefix.Length].SequenceEqual(BeeperGuidLeaPrefix) && originalLayout) ||
-            (body[..BeeperNameLeaPrefix.Length].SequenceEqual(BeeperNameLeaPrefix) && swappedLayout);
-        bool inlineDisabled = MatchesInlineDisabledPrefix(body) && (originalLayout || swappedLayout);
-        bool trampolineDisabled = false;
-        uint guidRva;
-        uint conInDevRva;
-
-        if ((!originalLayout && !swappedLayout) || body[14] != 0xE9)
+        Span<byte> pointer = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64LittleEndian(pointer, nameRva);
+        int nameEntry = pe.IndexOf(pointer);
+        if (nameEntry < 0 || nameEntry % sizeof(ulong) != 0 || pe[(nameEntry + 1)..].IndexOf(pointer) >= 0)
         {
             return false;
         }
 
-        if (originalLayout)
+        int names = nameEntry;
+        while (IsAsciiIdentifierPointer(pe, layout, names - sizeof(ulong)))
         {
-            if (enabled || inlineDisabled)
-            {
-                int guidDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[3..]);
-                if (!TryAddRelative(functionRva, 7, guidDisplacement, out guidRva))
-                {
-                    return false;
-                }
-            }
-            else if (body[0] == 0xE9)
-            {
-                int trampolineDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[1..]);
-                if (!TryAddRelative(functionRva, 5, trampolineDisplacement, out uint trampolineRva) ||
-                    !layout.TryRvaToFileOffset(trampolineRva, out int trampolineOffset) ||
-                    !layout.IsExecutableRva(trampolineRva) ||
-                    !IsZeroReturnStub(pe, trampolineOffset) ||
-                    !TryFindUniqueGuidRva(pe, layout, ConsoleInDevicesStartedProtocolGuid, out guidRva))
-                {
-                    return false;
-                }
-                trampolineDisabled = true;
-            }
-            else
-            {
-                return false;
-            }
+            names -= sizeof(ulong);
+        }
+        int namesEnd = nameEntry + sizeof(ulong);
+        while (IsAsciiIdentifierPointer(pe, layout, namesEnd))
+        {
+            namesEnd += sizeof(ulong);
+        }
 
-            int nameDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[10..]);
-            if (!TryAddRelative(functionRva, 14, nameDisplacement, out conInDevRva))
+        // AMI terminates the function array with NULL. Some builds store an extra
+        // QWORD (3) between that terminator and the parallel list of names.
+        if (names < 2 * sizeof(ulong) || nameEntry == names)
+        {
+            return false;
+        }
+        int terminator = names - sizeof(ulong);
+        if (BinaryPrimitives.ReadUInt64LittleEndian(pe[terminator..]) == 3)
+        {
+            terminator -= sizeof(ulong);
+        }
+        int table = terminator - (namesEnd - names);
+        if (table < 0 || BinaryPrimitives.ReadUInt64LittleEndian(pe[terminator..]) != 0 ||
+            !HasDispatchLoop(pe, layout, table))
+        {
+            return false;
+        }
+
+        for (int entry = names; entry < namesEnd; entry += sizeof(ulong))
+        {
+            int slot = table + (entry - names);
+            ulong rva = BinaryPrimitives.ReadUInt64LittleEndian(pe[slot..]);
+            if (rva > uint.MaxValue || !layout.IsExecutableRva((uint)rva) ||
+                !layout.TryRvaToFileOffset((uint)rva, out int function))
             {
                 return false;
             }
+            if (entry == nameEntry)
+            {
+                beep = function;
+                continue;
+            }
+            ulong name = BinaryPrimitives.ReadUInt64LittleEndian(pe[entry..]);
+            if (name > uint.MaxValue || !layout.TryRvaToFileOffset((uint)name, out int offset))
+            {
+                return false;
+            }
+            if (entry == nameEntry - sizeof(ulong) && pe[offset..].StartsWith("InstallConInStartedProtocol\0"u8))
+            {
+                protocol = function;
+            }
+            if (pe[offset..].StartsWith("ReportConnectConInProgressCode\0"u8))
+            {
+                progress = function;
+            }
+        }
+        // Do not alter any other dispatch slot which happens to share the same code.
+        ReadOnlySpan<byte> pointers = pe[table..terminator];
+        int beepSlot = nameEntry - names;
+        return protocol >= 0 && progress >= 0 &&
+            pointers.IndexOf(pointers.Slice(beepSlot, sizeof(ulong))) == beepSlot &&
+            pointers.LastIndexOf(pointers.Slice(beepSlot, sizeof(ulong))) == beepSlot;
+    }
+
+    private static bool HasDispatchLoop(ReadOnlySpan<byte> pe, PeLayout layout, int table)
+    {
+        // mov rax,[rip+table]; xor ebx,ebx; jmp test; call rax; lea rax,[rip+table]
+        // inc rbx; mov rax,[rax+rbx*8]; test rax,rax; jne call
+        ReadOnlySpan<byte> middle = [0x33, 0xDB, 0xEB, 0x10, 0xFF, 0xD0, 0x48, 0x8D, 0x05];
+        ReadOnlySpan<byte> tail = [0x48, 0xFF, 0xC3, 0x48, 0x8B, 0x04, 0xD8, 0x48, 0x85, 0xC0, 0x75, 0xEB];
+        for (int scan = 7; scan <= pe.Length - 25;)
+        {
+            int match = pe[scan..].IndexOf(middle);
+            if (match < 0)
+            {
+                break;
+            }
+            int loop = scan + match - 7;
+            if (loop <= pe.Length - 32 && pe[loop..].StartsWith<byte>([0x48, 0x8B, 0x05]) &&
+                pe[(loop + 20)..].StartsWith(tail) &&
+                layout.TryFileOffsetToRva(loop, out uint loopRva) && layout.IsExecutableRva(loopRva) &&
+                TryRelativeOffset(pe, layout, loop, 7, out int first) && first == table &&
+                TryRelativeOffset(pe, layout, loop, 20, out int next) && next == table)
+            {
+                return true;
+            }
+            scan += match + 1;
+        }
+        return false;
+    }
+
+    private static bool TryReadReport(
+        ReadOnlySpan<byte> pe,
+        PeLayout layout,
+        int offset,
+        uint code,
+        out int target,
+        out int skip)
+    {
+        target = skip = 0;
+        const int ReportSize = 35;
+        if (offset < 0 || offset > pe.Length - ReportSize)
+        {
+            return false;
+        }
+        ReadOnlySpan<byte> body = pe.Slice(offset, ReportSize);
+        skip = body.StartsWith(SkipReport) ? SkipReport.Length : MatchesInlineDisabledPrefix(body) ? 3 : 0;
+        return body[skip..].StartsWith(ReportPrefix.AsSpan(skip)) &&
+            BinaryPrimitives.ReadUInt32LittleEndian(body[21..]) == code &&
+            body[25] == 0xE8 && body[30..].SequenceEqual<byte>([0x48, 0x83, 0xC4, 0x38, 0xC3]) &&
+            TryRelativeOffset(pe, layout, offset, 30, out target) &&
+            layout.TryFileOffsetToRva(target, out uint targetRva) && layout.IsExecutableRva(targetRva);
+    }
+
+    private static bool TryRelativeOffset(
+        ReadOnlySpan<byte> pe,
+        PeLayout layout,
+        int start,
+        int end,
+        out int target)
+    {
+        target = 0;
+        return layout.TryFileOffsetToRva(start, out uint rva) &&
+            TryAddRelative(rva, end, BinaryPrimitives.ReadInt32LittleEndian(pe[(start + end - 4)..]), out uint value) &&
+            layout.TryRvaToFileOffset(value, out target);
+    }
+
+    private static bool TryReadConsoleProtocol(
+        ReadOnlySpan<byte> pe,
+        PeLayout layout,
+        int offset,
+        out byte[] repair)
+    {
+        repair = [];
+        if (offset < 0 || offset > pe.Length - 19 ||
+            !layout.TryFileOffsetToRva(offset, out uint rva) ||
+            !TryFindUniqueRva(pe, layout, ConsoleInDevicesStartedProtocolGuid.ToByteArray(), out uint guid) ||
+            !TryFindUniqueRva(pe, layout, ConInDevName, out uint name))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> body = pe.Slice(offset, 19);
+        ReadOnlySpan<byte> leaGuid = [0x48, 0x8D, 0x15];
+        ReadOnlySpan<byte> leaName = [0x48, 0x8D, 0x0D];
+        bool swapped = body[7..].StartsWith(leaGuid);
+        if (body[14] != 0xE9 ||
+            !TryRelativeOffset(pe, layout, offset, 19, out int jump) ||
+            !layout.TryFileOffsetToRva(jump, out uint jumpRva) || !layout.IsExecutableRva(jumpRva) ||
+            !TryBuildLea(rva, 0, swapped ? leaName : leaGuid, swapped ? name : guid, out byte[] first) ||
+            !TryBuildLea(rva, 7, swapped ? leaGuid : leaName, swapped ? guid : name, out byte[] second) ||
+            !body[7..].StartsWith(second))
+        {
+            return false;
+        }
+        if (body.StartsWith(first))
+        {
+            return true;
+        }
+
+        int changed;
+        if (MatchesInlineDisabledPrefix(body))
+        {
+            changed = 3;
+        }
+        else if (!swapped && body[0] == 0xE9 &&
+                 TryRelativeOffset(pe, layout, offset, 5, out int stub) &&
+                 layout.TryFileOffsetToRva(stub, out uint stubRva) && layout.IsExecutableRva(stubRva) &&
+                 MatchesInlineDisabledPrefix(pe[stub..]))
+        {
+            changed = 5;
         }
         else
         {
-            if (!enabled && !inlineDisabled)
-            {
-                return false;
-            }
-            int nameDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[3..]);
-            int guidDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[10..]);
-            if (!TryAddRelative(functionRva, 7, nameDisplacement, out conInDevRva) ||
-                !TryAddRelative(functionRva, 14, guidDisplacement, out guidRva))
-            {
-                return false;
-            }
+            return false;
         }
-
-        int jumpDisplacement = BinaryPrimitives.ReadInt32LittleEndian(body[15..]);
-        if (!TryAddRelative(functionRva, 19, jumpDisplacement, out uint jumpRva) ||
-            !layout.TryRvaToFileOffset(guidRva, out int guidOffset) ||
-            !layout.TryRvaToFileOffset(conInDevRva, out int conInDevOffset) ||
-            !layout.TryRvaToFileOffset(jumpRva, out _) ||
-            !layout.IsExecutableRva(jumpRva) ||
-            guidOffset > pe.Length - 16 ||
-            conInDevOffset > pe.Length - ConInDevName.Length ||
-            new Guid(pe.Slice(guidOffset, 16)) != ConsoleInDevicesStartedProtocolGuid ||
-            !pe.Slice(conInDevOffset, ConInDevName.Length).SequenceEqual(ConInDevName))
+        if (!body[changed..].StartsWith(first.AsSpan(changed)))
         {
             return false;
         }
-
-        status = enabled ? StartupBeeperStatus.Enabled :
-            inlineDisabled || trampolineDisabled ? StartupBeeperStatus.Disabled : StartupBeeperStatus.Unsupported;
-        return status != StartupBeeperStatus.Unsupported;
+        repair = first[..changed];
+        return true;
     }
 
     internal static bool TryBuildBeeperDisablePatches(
@@ -460,167 +401,30 @@ public static class PersonalizationInspector
         out IReadOnlyList<byte[]> patches)
     {
         patches = [];
-        if (peSection.Type != UefiPiCode.SectionPe32 ||
-            peSection.HeaderSize <= 0 ||
-            peSection.Size <= peSection.HeaderSize ||
-            peSection.Offset < 0 ||
-            peSection.Offset > expanded.Length - peSection.Size)
+        if (!TryFindBeeperSite(expanded, peSection, out BeeperSite site) ||
+            site.Offset != functionFileOffset || site.Status != StartupBeeperStatus.Enabled)
         {
             return false;
         }
-
-        ReadOnlySpan<byte> pe = expanded.Slice(
-            peSection.Offset + peSection.HeaderSize,
-            peSection.Size - peSection.HeaderSize);
-        if (!PeLayout.TryParse(pe, out PeLayout layout) ||
-            !layout.TryFileOffsetToRva(functionFileOffset, out uint functionRva))
-        {
-            return false;
-        }
-
-        bool swappedLayout = functionFileOffset >= 0 &&
-            functionFileOffset <= pe.Length - 10 &&
-            pe.Slice(functionFileOffset, BeeperNameLeaPrefix.Length).SequenceEqual(BeeperNameLeaPrefix) &&
-            pe.Slice(functionFileOffset + 7, BeeperGuidLeaPrefix.Length).SequenceEqual(BeeperGuidLeaPrefix);
-        byte[]? canonicalEnabledBody = null;
-        if (swappedLayout)
-        {
-            if (!TryBuildBeeperEnablePatches(
-                    expanded, peSection, functionFileOffset, out IReadOnlyList<byte[]> enablePatches))
-            {
-                return false;
-            }
-            canonicalEnabledBody = enablePatches[0];
-        }
-
-        var result = new List<byte[]>();
-        // Search backwards so compact forward rel32 trampolines (typically xx xx 00 00) are tried first.
-        // The destination must be executable code that is itself a complete "return EFI_SUCCESS" leaf.
-        for (int offset = pe.Length - 3; offset >= 0; offset--)
-        {
-            if (!IsZeroReturnStub(pe, offset) ||
-                !layout.TryFileOffsetToRva(offset, out uint targetRva) ||
-                !layout.IsExecutableRva(targetRva))
-            {
-                continue;
-            }
-
-            long displacement = (long)targetRva - ((long)functionRva + 5);
-            if (displacement is < int.MinValue or > int.MaxValue)
-            {
-                continue;
-            }
-
-            byte[] trampoline = new byte[5];
-            trampoline[0] = 0xE9;
-            BinaryPrimitives.WriteInt32LittleEndian(trampoline.AsSpan(1), (int)displacement);
-            byte[] patch;
-            if (canonicalEnabledBody is null)
-            {
-                patch = trampoline;
-            }
-            else
-            {
-                patch = canonicalEnabledBody.ToArray();
-                trampoline.CopyTo(patch, 0);
-            }
-
-            bool duplicate = false;
-            foreach (byte[] existing in result)
-            {
-                if (existing.AsSpan().SequenceEqual(patch))
-                {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate)
-            {
-                result.Add(patch);
-                if (result.Count >= 24)
-                {
-                    break;
-                }
-            }
-        }
-
-        // Preserve both RIP-relative targets. For the compact swapped enabled layout, normalize the
-        // complete body first so every subsequent toggle can reuse the original compact disabled form.
-        foreach (byte[] prefix in BeeperInlineDisabledPrefixes)
-        {
-            if (canonicalEnabledBody is null)
-            {
-                result.Add(prefix.ToArray());
-            }
-            else
-            {
-                byte[] patch = canonicalEnabledBody.ToArray();
-                prefix.CopyTo(patch, 0);
-                result.Add(patch);
-            }
-        }
-
-        patches = result;
-        return result.Count != 0;
+        patches = [.. InlineReturns.Select(prefix => prefix.ToArray()), SkipReport.ToArray()];
+        return true;
     }
 
     internal static bool TryBuildBeeperEnablePatch(
         ReadOnlySpan<byte> expanded,
         AmiLzmaFfsEditor.SectionInfo peSection,
         int functionFileOffset,
+        out int restoreFileOffset,
         out byte[] patch)
     {
+        restoreFileOffset = 0;
         patch = [];
-        if (!TryBuildBeeperEnablePatches(expanded, peSection, functionFileOffset, out IReadOnlyList<byte[]> patches))
+        if (!TryFindBeeperSite(expanded, peSection, out BeeperSite site) || site.Offset != functionFileOffset)
         {
             return false;
         }
-        patch = patches[0][..7];
-        return true;
-    }
-
-    internal static bool TryBuildBeeperEnablePatches(
-        ReadOnlySpan<byte> expanded,
-        AmiLzmaFfsEditor.SectionInfo peSection,
-        int functionFileOffset,
-        out IReadOnlyList<byte[]> patches)
-    {
-        patches = [];
-        if (peSection.Type != UefiPiCode.SectionPe32 ||
-            peSection.HeaderSize <= 0 ||
-            peSection.Size <= peSection.HeaderSize ||
-            peSection.Offset < 0 ||
-            peSection.Offset > expanded.Length - peSection.Size)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> pe = expanded.Slice(
-            peSection.Offset + peSection.HeaderSize,
-            peSection.Size - peSection.HeaderSize);
-        if (!PeLayout.TryParse(pe, out PeLayout layout) ||
-            !layout.TryFileOffsetToRva(functionFileOffset, out uint functionRva) ||
-            !TryFindUniqueGuidRva(pe, layout, ConsoleInDevicesStartedProtocolGuid, out uint guidRva) ||
-            !TryFindUniqueRva(pe, layout, ConInDevName, out uint nameRva))
-        {
-            return false;
-        }
-
-        if (!TryBuildLea(functionRva, 0, BeeperGuidLeaPrefix, guidRva, out byte[] originalGuid) ||
-            !TryBuildLea(functionRva, 7, BeeperNameLeaPrefix, nameRva, out byte[] originalName) ||
-            !TryBuildLea(functionRva, 0, BeeperNameLeaPrefix, nameRva, out byte[] swappedName) ||
-            !TryBuildLea(functionRva, 7, BeeperGuidLeaPrefix, guidRva, out byte[] swappedGuid))
-        {
-            return false;
-        }
-
-        byte[] original = new byte[14];
-        originalGuid.CopyTo(original, 0);
-        originalName.CopyTo(original, 7);
-        byte[] swapped = new byte[14];
-        swappedName.CopyTo(swapped, 0);
-        swappedGuid.CopyTo(swapped, 7);
-        patches = [original, swapped];
+        restoreFileOffset = site.RestoreOffset;
+        patch = site.RestoreBytes;
         return true;
     }
 
@@ -644,18 +448,9 @@ public static class PersonalizationInspector
         return true;
     }
 
-    private static bool IsZeroReturnStub(ReadOnlySpan<byte> pe, int offset)
-    {
-        if (offset < 0 || offset > pe.Length - 3)
-        {
-            return false;
-        }
-        return MatchesInlineDisabledPrefix(pe.Slice(offset, 3));
-    }
-
     private static bool MatchesInlineDisabledPrefix(ReadOnlySpan<byte> body)
     {
-        foreach (byte[] prefix in BeeperInlineDisabledPrefixes)
+        foreach (byte[] prefix in InlineReturns)
         {
             if (body.Length >= prefix.Length && body[..prefix.Length].SequenceEqual(prefix))
             {
@@ -664,13 +459,6 @@ public static class PersonalizationInspector
         }
         return false;
     }
-
-    private static bool TryFindUniqueGuidRva(
-        ReadOnlySpan<byte> pe,
-        PeLayout layout,
-        Guid guid,
-        out uint rva) =>
-        TryFindUniqueRva(pe, layout, guid.ToByteArray(), out rva);
 
     private static bool TryFindUniqueRva(
         ReadOnlySpan<byte> pe,
@@ -738,70 +526,6 @@ public static class PersonalizationInspector
         return true;
     }
 
-    internal readonly record struct BmpInfo(
-        int Width,
-        int Height,
-        bool TopDown,
-        ushort BitsPerPixel,
-        uint Compression,
-        uint DibHeaderSize,
-        int PixelOffset,
-        int FileSize)
-    {
-        internal const int MinimumHeaderBytes = 54;
-
-        internal static bool TryParse(ReadOnlySpan<byte> data, out BmpInfo info)
-        {
-            info = default;
-            if (data.Length < MinimumHeaderBytes || data[0] != (byte)'B' || data[1] != (byte)'M')
-            {
-                return false;
-            }
-            uint declaredSize = BinaryPrimitives.ReadUInt32LittleEndian(data[2..]);
-            uint pixelOffset = BinaryPrimitives.ReadUInt32LittleEndian(data[10..]);
-            uint dibSize = BinaryPrimitives.ReadUInt32LittleEndian(data[14..]);
-            int width = BinaryPrimitives.ReadInt32LittleEndian(data[18..]);
-            int signedHeight = BinaryPrimitives.ReadInt32LittleEndian(data[22..]);
-            ushort planes = BinaryPrimitives.ReadUInt16LittleEndian(data[26..]);
-            ushort bits = BinaryPrimitives.ReadUInt16LittleEndian(data[28..]);
-            uint compression = BinaryPrimitives.ReadUInt32LittleEndian(data[30..]);
-            if (declaredSize != data.Length || dibSize < 40 || width <= 0 || signedHeight == 0 ||
-                signedHeight == int.MinValue || planes != 1 ||
-                bits is not (1 or 4 or 8 or 16 or 24 or 32) ||
-                compression != 0 ||
-                pixelOffset < 14 + dibSize || pixelOffset >= data.Length)
-            {
-                return false;
-            }
-            int height = Math.Abs(signedHeight);
-            long requiredPixels;
-            try
-            {
-                long rowBits = checked((long)width * bits);
-                long rowBytes = checked(((rowBits + 31) / 32) * 4);
-                requiredPixels = checked(rowBytes * height);
-            }
-            catch (OverflowException)
-            {
-                return false;
-            }
-            if (requiredPixels <= 0 || requiredPixels > data.Length - pixelOffset)
-            {
-                return false;
-            }
-            info = new(
-                width,
-                height,
-                signedHeight < 0,
-                bits,
-                compression,
-                dibSize,
-                checked((int)pixelOffset),
-                data.Length);
-            return true;
-        }
-    }
-
     private readonly record struct PeSection(
         uint VirtualAddress,
         uint VirtualSize,
@@ -842,7 +566,8 @@ public static class PersonalizationInspector
                 return false;
             }
             ushort magic = BinaryPrimitives.ReadUInt16LittleEndian(pe[optionalOffset..]);
-            if (magic is not (0x10B or 0x20B))
+            if (magic != 0x20B || BinaryPrimitives.ReadUInt16LittleEndian(pe[(peOffset + 4)..]) != 0x8664 ||
+                BinaryPrimitives.ReadUInt64LittleEndian(pe[(optionalOffset + 24)..]) != 0)
             {
                 return false;
             }
@@ -866,7 +591,8 @@ public static class PersonalizationInspector
                 uint rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe[(offset + 16)..]);
                 uint rawAddress = BinaryPrimitives.ReadUInt32LittleEndian(pe[(offset + 20)..]);
                 uint characteristics = BinaryPrimitives.ReadUInt32LittleEndian(pe[(offset + 36)..]);
-                if (rawSize != 0 && (rawAddress > pe.Length || rawSize > pe.Length - rawAddress))
+                if ((ulong)virtualAddress + Math.Max(rawSize, virtualSize) > uint.MaxValue ||
+                    rawSize != 0 && (rawAddress > pe.Length || rawSize > pe.Length - rawAddress))
                 {
                     return false;
                 }

@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""
+Laptop-side ESP32 collector for Forced TPM Access LAN v2.
+
+Run this on the laptop connected to the ESP32 by USB.
+
+It:
+- captures LFRAME#/LAD0 serial samples from the ESP32;
+- listens for UDP synchronization commands from the desktop PC;
+- ACKs every phase change before the PC starts that phase;
+- tags each ESP32 sample with the authoritative phase received over LAN;
+- excludes phase-boundary guard windows from the final READ-vs-IDLE comparison.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import serial
+from serial.tools import list_ports
+
+from lan_sync import (
+    DEFAULT_PORT,
+    decode_message,
+    encode_message,
+)
+
+
+BOUNDARY_GUARD_S = 0.20
+
+
+@dataclass(frozen=True)
+class Phase:
+    name: str
+    index: int
+    seq: int
+    received_mono: float
+    received_wall_ns: int
+
+
+@dataclass(frozen=True)
+class Sample:
+    host_mono: float
+    host_wall_ns: int
+    esp_ms: int
+    phase: str
+    phase_index: int
+    phase_seq: int
+    phase_age_s: float
+    frame_falls: int
+    lad0_falls: int
+    frame_level: int
+    lad0_level: int
+    frame_total: int
+    lad0_total: int
+
+
+def local_ipv4_addresses() -> list[str]:
+    out: list[str] = []
+    try:
+        host = socket.gethostname()
+        for _, _, _, _, sockaddr in socket.getaddrinfo(
+            host, None, socket.AF_INET, socket.SOCK_DGRAM
+        ):
+            ip = sockaddr[0]
+            if not ip.startswith("127.") and ip not in out:
+                out.append(ip)
+    except OSError:
+        pass
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 53))
+            ip = s.getsockname()[0]
+            if not ip.startswith("127.") and ip not in out:
+                out.insert(0, ip)
+        finally:
+            s.close()
+    except OSError:
+        pass
+
+    return out
+
+
+def candidate_ports():
+    ports = list(list_ports.comports())
+
+    def score(port):
+        text = " ".join(
+            str(x or "")
+            for x in (
+                port.device,
+                port.description,
+                port.manufacturer,
+                port.hwid,
+            )
+        ).lower()
+        hints = (
+            "cp210",
+            "ch340",
+            "ch341",
+            "silicon labs",
+            "usb serial",
+            "uart",
+            "espressif",
+            "wch",
+        )
+        return sum(1 for hint in hints if hint in text)
+
+    return sorted(ports, key=score, reverse=True)
+
+
+def choose_port(explicit: Optional[str]) -> str:
+    if explicit:
+        return explicit
+
+    ports = candidate_ports()
+    if not ports:
+        raise RuntimeError("No serial ports found.")
+
+    if len(ports) == 1:
+        return ports[0].device
+
+    print("Serial ports:")
+    for index, port in enumerate(ports, 1):
+        print(f"  {index}. {port.device:8}  {port.description}")
+
+    while True:
+        raw = input("Select ESP32 port number: ").strip()
+        try:
+            index = int(raw)
+            if 1 <= index <= len(ports):
+                return ports[index - 1].device
+        except ValueError:
+            pass
+        print("Invalid selection.")
+
+
+class SharedState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.session: Optional[str] = None
+        self.phase = Phase("WAIT", 0, 0, time.monotonic(), time.time_ns())
+        self.started = threading.Event()
+        self.stopped = threading.Event()
+        self.start_mono: Optional[float] = None
+        self.stop_reason = ""
+
+    def set_start(self, session: str, seq: int) -> None:
+        now_mono = time.monotonic()
+        now_wall = time.time_ns()
+        with self.lock:
+            self.session = session
+            self.phase = Phase("SETUP", 0, seq, now_mono, now_wall)
+            self.start_mono = now_mono
+            self.stop_reason = ""
+            self.stopped.clear()
+            self.started.set()
+
+    def set_phase(self, name: str, index: int, seq: int) -> None:
+        now_mono = time.monotonic()
+        now_wall = time.time_ns()
+        with self.lock:
+            self.phase = Phase(name, index, seq, now_mono, now_wall)
+
+    def get_phase(self) -> Phase:
+        with self.lock:
+            return self.phase
+
+    def stop(self, reason: str) -> None:
+        with self.lock:
+            self.stop_reason = reason
+        self.stopped.set()
+
+
+def parse_sample(
+    line: str,
+    host_mono: float,
+    host_wall_ns: int,
+    phase: Phase,
+) -> Optional[Sample]:
+    if not line.startswith("S,"):
+        return None
+    parts = line.split(",")
+    if len(parts) != 8:
+        return None
+
+    try:
+        return Sample(
+            host_mono=host_mono,
+            host_wall_ns=host_wall_ns,
+            esp_ms=int(parts[1]),
+            phase=phase.name,
+            phase_index=phase.index,
+            phase_seq=phase.seq,
+            phase_age_s=max(0.0, host_mono - phase.received_mono),
+            frame_falls=int(parts[2]),
+            lad0_falls=int(parts[3]),
+            frame_level=int(parts[4]),
+            lad0_level=int(parts[5]),
+            frame_total=int(parts[6]),
+            lad0_total=int(parts[7]),
+        )
+    except ValueError:
+        return None
+
+
+def udp_server(
+    bind_host: str,
+    port: int,
+    state: SharedState,
+    network_log: Path,
+    esp_reset_callback,
+) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.bind((bind_host, port))
+    sock.settimeout(0.25)
+
+    seen: dict[tuple[str, int], dict] = {}
+
+    with network_log.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "recv_wall_ns",
+                "recv_mono_s",
+                "remote_ip",
+                "remote_port",
+                "session",
+                "seq",
+                "kind",
+                "phase",
+                "phase_index",
+                "duplicate",
+            ]
+        )
+
+        while not state.stopped.is_set():
+            try:
+                data, addr = sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            recv_wall = time.time_ns()
+            recv_mono = time.monotonic()
+            msg = decode_message(data)
+            if msg is None:
+                continue
+
+            kind = msg["kind"]
+            session = msg["session"]
+            seq = msg["seq"]
+            key = (session, seq)
+            duplicate = key in seen
+
+            phase_name = str(msg.get("phase", ""))
+            phase_index = int(msg.get("phase_index", 0))
+
+            writer.writerow(
+                [
+                    recv_wall,
+                    f"{recv_mono:.9f}",
+                    addr[0],
+                    addr[1],
+                    session,
+                    seq,
+                    kind,
+                    phase_name,
+                    phase_index,
+                    duplicate,
+                ]
+            )
+            f.flush()
+
+            if kind == "DISCOVER":
+                reply = encode_message(
+                    "DISCOVER_REPLY",
+                    session,
+                    seq,
+                    hostname=socket.gethostname(),
+                    collector="Forced_TPM_Access_LAN_v2",
+                )
+                sock.sendto(reply, addr)
+                continue
+
+            # Duplicate command: do not re-apply side effects; just ACK again.
+            if duplicate:
+                old = seen[key]
+                ack = encode_message(
+                    "ACK",
+                    session,
+                    seq,
+                    ack_seq=seq,
+                    accepted=old.get("accepted", True),
+                    collector_wall_ns=time.time_ns(),
+                    collector_mono_ns=time.perf_counter_ns(),
+                )
+                sock.sendto(ack, addr)
+                continue
+
+            accepted = True
+            error = ""
+
+            if kind == "HELLO":
+                pass
+
+            elif kind == "START":
+                state.set_start(session, seq)
+                try:
+                    esp_reset_callback()
+                except Exception as exc:
+                    accepted = False
+                    error = f"ESP32 reset failed: {exc}"
+
+            elif state.session != session:
+                accepted = False
+                error = "Session does not match active START session."
+
+            elif kind == "PHASE":
+                if phase_name not in ("IDLE", "READ"):
+                    accepted = False
+                    error = f"Unsupported phase: {phase_name}"
+                else:
+                    state.set_phase(phase_name, phase_index, seq)
+
+            elif kind == "STOP":
+                state.stop(str(msg.get("reason", "PC requested stop")))
+
+            else:
+                accepted = False
+                error = f"Unknown command: {kind}"
+
+            seen[key] = {"accepted": accepted, "error": error}
+
+            ack = encode_message(
+                "ACK",
+                session,
+                seq,
+                ack_seq=seq,
+                accepted=accepted,
+                error=error,
+                collector_wall_ns=time.time_ns(),
+                collector_mono_ns=time.perf_counter_ns(),
+            )
+            sock.sendto(ack, addr)
+
+    sock.close()
+
+
+def mean(values: list[int]) -> float:
+    return 0.0 if not values else sum(values) / len(values)
+
+
+def write_summary(out_dir: Path, samples: list[Sample], state: SharedState) -> None:
+    # Remove the first 200 ms after every phase command. That prevents a 100-ms
+    # ESP32 bucket that straddles a LAN phase boundary from biasing READ/IDLE.
+    clean = [
+        s for s in samples
+        if s.phase in ("READ", "IDLE") and s.phase_age_s >= BOUNDARY_GUARD_S
+    ]
+    reads = [s for s in clean if s.phase == "READ"]
+    idles = [s for s in clean if s.phase == "IDLE"]
+
+    read_frame = mean([s.frame_falls for s in reads])
+    idle_frame = mean([s.frame_falls for s in idles])
+    read_lad0 = mean([s.lad0_falls for s in reads])
+    idle_lad0 = mean([s.lad0_falls for s in idles])
+
+    frame_ratio = None if idle_frame == 0 else read_frame / idle_frame
+    lad0_ratio = None if idle_lad0 == 0 else read_lad0 / idle_lad0
+
+    summary = {
+        "collector": "Forced_TPM_Access_LAN_v2 laptop",
+        "hostname": socket.gethostname(),
+        "samples_total": len(samples),
+        "samples_after_boundary_guard": len(clean),
+        "read_samples": len(reads),
+        "idle_samples": len(idles),
+        "boundary_guard_s": BOUNDARY_GUARD_S,
+        "read_frame_falls_mean_per_100ms": round(read_frame, 3),
+        "idle_frame_falls_mean_per_100ms": round(idle_frame, 3),
+        "frame_read_to_idle_ratio": (
+            None if frame_ratio is None else round(frame_ratio, 3)
+        ),
+        "read_lad0_falls_mean_per_100ms": round(read_lad0, 3),
+        "idle_lad0_falls_mean_per_100ms": round(idle_lad0, 3),
+        "lad0_read_to_idle_ratio": (
+            None if lad0_ratio is None else round(lad0_ratio, 3)
+        ),
+        "session": state.session,
+        "stop_reason": state.stop_reason,
+        "important_limit": (
+            "ESP32 counts LPC electrical activity only; it does not decode the "
+            "33 MHz LPC protocol. Phase tags are synchronized by acknowledged "
+            "LAN commands from the TPM-access PC."
+        ),
+    }
+
+    (out_dir / "laptop_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    report = [
+        "Forced TPM Access — laptop ESP32 report",
+        "=======================================",
+        f"hostname: {summary['hostname']}",
+        f"session: {summary['session']}",
+        f"samples_total: {summary['samples_total']}",
+        f"samples_after_boundary_guard: {summary['samples_after_boundary_guard']}",
+        f"READ samples: {summary['read_samples']}",
+        f"IDLE samples: {summary['idle_samples']}",
+        "",
+        f"READ LFRAME mean/100ms: {summary['read_frame_falls_mean_per_100ms']}",
+        f"IDLE LFRAME mean/100ms: {summary['idle_frame_falls_mean_per_100ms']}",
+        f"LFRAME READ/IDLE ratio: {summary['frame_read_to_idle_ratio']}",
+        "",
+        f"READ LAD0 mean/100ms: {summary['read_lad0_falls_mean_per_100ms']}",
+        f"IDLE LAD0 mean/100ms: {summary['idle_lad0_falls_mean_per_100ms']}",
+        f"LAD0 READ/IDLE ratio: {summary['lad0_read_to_idle_ratio']}",
+        "",
+        f"stop_reason: {summary['stop_reason']}",
+        "",
+        "Limit:",
+        summary["important_limit"],
+    ]
+    (out_dir / "laptop_report.txt").write_text(
+        "\n".join(report) + "\n",
+        encoding="utf-8",
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Laptop-side ESP32 + LAN phase collector."
+    )
+    parser.add_argument("--port", help="ESP32 serial port, e.g. COM5")
+    parser.add_argument("--listen", default="0.0.0.0")
+    parser.add_argument("--sync-port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--out", default="captures")
+    args = parser.parse_args()
+
+    serial_port = choose_port(args.port)
+
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    out_dir = Path(args.out) / f"laptop_waiting_{stamp}"
+    out_dir.mkdir(parents=True, exist_ok=False)
+
+    ser = serial.Serial(serial_port, 115200, timeout=0.20)
+    try:
+        ser.dtr = False
+        ser.rts = False
+    except Exception:
+        pass
+
+    time.sleep(0.5)
+    ser.reset_input_buffer()
+
+    serial_lock = threading.Lock()
+
+    def reset_esp32() -> None:
+        with serial_lock:
+            ser.write(b"R\n")
+            ser.flush()
+
+    state = SharedState()
+    udp_thread = threading.Thread(
+        target=udp_server,
+        args=(
+            args.listen,
+            args.sync_port,
+            state,
+            out_dir / "network_events.csv",
+            reset_esp32,
+        ),
+        daemon=True,
+    )
+    udp_thread.start()
+
+    ips = local_ipv4_addresses()
+    print("Laptop collector ready.")
+    print(f"ESP32: {serial_port}")
+    print(f"UDP sync port: {args.sync_port}")
+    if ips:
+        print("Likely laptop IPv4 address(es):")
+        for ip in ips:
+            print(f"  {ip}")
+        print()
+        print("On the PC you can use:")
+        print(f"  py -3 pc_forced_tpm_access.py --laptop {ips[0]}")
+        print("or try automatic discovery:")
+        print("  py -3 pc_forced_tpm_access.py --laptop auto")
+    else:
+        print("Could not determine a LAN IPv4 automatically; check ipconfig.")
+
+    print()
+    print("Waiting for START from the desktop PC...")
+
+    raw_path = out_dir / "serial_raw.log"
+    csv_path = out_dir / "capture.csv"
+    samples: list[Sample] = []
+
+    try:
+        with (
+            raw_path.open("w", encoding="utf-8") as raw_file,
+            csv_path.open("w", newline="", encoding="utf-8") as csv_file,
+        ):
+            writer = csv.writer(csv_file)
+            writer.writerow(
+                [
+                    "host_wall_ns",
+                    "host_mono_s",
+                    "esp_ms",
+                    "phase",
+                    "phase_index",
+                    "phase_seq",
+                    "phase_age_s",
+                    "frame_falls",
+                    "lad0_falls",
+                    "frame_level",
+                    "lad0_level",
+                    "frame_total",
+                    "lad0_total",
+                ]
+            )
+
+            while not state.stopped.is_set():
+                raw = ser.readline()
+                if not raw:
+                    continue
+
+                line = raw.decode("utf-8", errors="replace").strip()
+                raw_file.write(line + "\n")
+                raw_file.flush()
+
+                if line.startswith("#"):
+                    print(f"[ESP32] {line}")
+                    continue
+
+                if not state.started.is_set():
+                    continue
+
+                phase = state.get_phase()
+                now_mono = time.monotonic()
+                now_wall = time.time_ns()
+                sample = parse_sample(
+                    line,
+                    now_mono,
+                    now_wall,
+                    phase,
+                )
+                if sample is None:
+                    continue
+
+                samples.append(sample)
+                writer.writerow(
+                    [
+                        sample.host_wall_ns,
+                        f"{sample.host_mono:.9f}",
+                        sample.esp_ms,
+                        sample.phase,
+                        sample.phase_index,
+                        sample.phase_seq,
+                        f"{sample.phase_age_s:.6f}",
+                        sample.frame_falls,
+                        sample.lad0_falls,
+                        sample.frame_level,
+                        sample.lad0_level,
+                        sample.frame_total,
+                        sample.lad0_total,
+                    ]
+                )
+                csv_file.flush()
+
+                if len(samples) % 10 == 0:
+                    print(
+                        f"{sample.phase:4} {sample.phase_index:2d} | "
+                        f"LFRAME={sample.frame_falls:7d}/100ms | "
+                        f"LAD0={sample.lad0_falls:7d}/100ms"
+                    )
+
+    except KeyboardInterrupt:
+        state.stop("Laptop user pressed Ctrl+C")
+    finally:
+        state.stopped.set()
+        ser.close()
+        udp_thread.join(timeout=1.0)
+
+    write_summary(out_dir, samples, state)
+
+    print()
+    print("Laptop capture finished.")
+    print(f"Results: {out_dir.resolve()}")
+    print("Send these together with the PC result directory:")
+    print("  laptop_report.txt")
+    print("  laptop_summary.json")
+    print("  capture.csv")
+    print("  network_events.csv")
+    print("  serial_raw.log")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

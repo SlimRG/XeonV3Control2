@@ -1,0 +1,218 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using XeonV3Control.Core;
+
+namespace XeonV3Control.Tests;
+
+[TestClass]
+public sealed class UndervoltProfileTests
+{
+    [TestMethod]
+    public void ProfilesRoundTripForOneThroughFourPackages()
+    {
+        for (int count = 1; count <= 4; count++)
+        {
+            var entries = Enumerable.Range(0, count).Select(i => new UndervoltPackage((uint)(2*i+1), -10-i*5, -20-i*5)).ToArray();
+            var profile = UndervoltProfile.Create(entries.Reverse());
+            Assert.AreEqual(count, profile.Count);
+            Assert.IsTrue(profile.IsValid);
+            byte[] bytes = profile.ToBytes();
+            Assert.AreEqual(68, bytes.Length);
+            Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var decoded));
+            Assert.AreEqual(profile, decoded);
+            for (int i = 0; i < count; i++) Assert.AreEqual(entries[i], decoded.Entry(i));
+        }
+    }
+
+    [TestMethod]
+    public void InvalidProfilesCannotBeEncoded()
+    {
+        var profile = UndervoltProfile.Create([new(3, -20, -40), new(7, -30, -60)]);
+        Assert.IsFalse((profile with { Count = 5 }).IsValid);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => profile.WithOffset(1, 2, -55));
+        Assert.IsFalse(profile.WithOffset(0, 0, 5).IsValid);
+        Assert.IsFalse(profile.WithEntry(1, profile.P1 with { Id = 3 }).IsValid);
+        Assert.IsFalse((profile with { Count = 1 }).IsValid);
+        byte[] bytes = profile.ToBytes();
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -25);
+        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
+        Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var migrated, legacy: true));
+        Assert.AreEqual(profile, migrated);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -51);
+        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _, legacy: true));
+    }
+
+    [TestMethod]
+    public void OffsetEncodingUsesSignedElevenBitField()
+    {
+        Assert.AreEqual(0xFD800000u, UndervoltProfile.EncodeOffset(-20));
+        for (int mv = -125; mv <= 0; mv++)
+        {
+            uint payload = UndervoltProfile.EncodeOffset(mv);
+            Assert.AreEqual(0u, payload & ~UndervoltProfile.OffsetMask);
+            Assert.IsTrue(Math.Abs(UndervoltProfile.DecodeOffset(payload) - mv) < 0.5);
+        }
+    }
+
+    [TestMethod]
+    public void InterruptedTrialRejectsOnlyItsCoordinateAndKeepsOtherOffsets()
+    {
+        var passed = UndervoltProfile.Create([new(1, -70, -30), new(3, -45, -20), new(5, -55, -40), new(7, -65, -50)]);
+        var zero = UndervoltProfile.Create(Enumerable.Range(0, passed.Count).Select(i => new UndervoltPackage(passed.Entry(i).Id, 0, 0)));
+        var trial = passed.WithOffset(2, 1, -45);
+        var checkpoint = new UndervoltCheckpoint(UndervoltStage.Trial, 6, trial, passed, "hardware", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "session");
+        var roundTrip = JsonSerializer.Deserialize<UndervoltCheckpoint>(JsonSerializer.Serialize(checkpoint));
+        Assert.IsNotNull(roundTrip);
+        Assert.AreEqual(checkpoint, roundTrip);
+        Assert.AreEqual("session", roundTrip.SessionId);
+        var (recovered, next) = roundTrip.Resume(zero);
+        Assert.AreEqual(7, next);
+        Assert.AreEqual(passed.WithOffset(2, 1, -20), recovered);
+        // A restore checkpoint is an unfinished session: resume restarts from zero.
+        Assert.AreEqual((zero, 0), (checkpoint with { Stage = UndervoltStage.Restoring }).Resume(zero));
+        Assert.AreEqual((zero, 0), (checkpoint with { Stage = UndervoltStage.Final, Coordinate = 8, Candidate = passed }).Resume(zero));
+        Assert.AreEqual((passed, 6), (checkpoint with { Stage = UndervoltStage.Paused, Candidate = passed }).Resume(zero));
+        Assert.IsFalse((checkpoint with { Candidate = trial.WithEntry(2, trial.P2 with { Id = 6 }) }).IsValid);
+    }
+
+    [TestMethod]
+    public void StageInvariantsRejectImpossibleCheckpoints()
+    {
+        var passed = UndervoltProfile.Create([new(1, -70, -30), new(3, -45, -20), new(5, -55, -40), new(7, -65, -50)]);
+        var trial = passed.WithOffset(2, 1, -45);
+        var stamp = DateTimeOffset.UnixEpoch;
+        var checkpoint = new UndervoltCheckpoint(UndervoltStage.Trial, 6, trial, passed, "hardware", stamp, stamp);
+        Assert.IsTrue(checkpoint.IsValid);
+        // A trial is exactly one step below the last passed vector on its coordinate.
+        Assert.IsFalse((checkpoint with { Candidate = passed }).IsValid);
+        Assert.IsFalse((checkpoint with { Coordinate = 8 }).IsValid);
+        // A guard carries the last passed vector plus margin on its coordinate.
+        Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Guard }).IsValid);
+        Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Guard, Candidate = UndervoltCheckpoint.Guard(passed, 6) }).IsValid);
+        // Ready, Paused and Final never carry an unscreened candidate.
+        Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Ready }).IsValid);
+        Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Ready, Candidate = passed }).IsValid);
+        Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Final, Candidate = passed }).IsValid);
+        Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Final, Coordinate = 8, Candidate = passed }).IsValid);
+    }
+
+    [TestMethod]
+    [DataRow(UndervoltStage.Trial, UndervoltStage.Baseline)]
+    [DataRow(UndervoltStage.Paused, UndervoltStage.Paused)]
+    public void LegacyThreeDomainJournalRestartsTheSearch(UndervoltStage previous, UndervoltStage next)
+    {
+        var passed = UndervoltProfile.Create([new(3, -40, -30)]);
+        var zero = UndervoltProfile.Create([new(3, 0, 0)]);
+        var checkpoint = new UndervoltCheckpoint(previous, 2, passed, passed, "hardware", DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch, "session");
+        JsonObject legacy = JsonSerializer.SerializeToNode(checkpoint)!.AsObject();
+        legacy["SearchSa"] = true;
+        legacy["Candidate"]!["P0"]!["SaMv"] = previous == UndervoltStage.Trial ? -15 : -10;
+        legacy["LastPassed"]!["P0"]!["SaMv"] = -10;
+
+        var migrated = UndervoltCheckpoint.ParseJournal(JsonSerializer.SerializeToUtf8Bytes(legacy));
+
+        Assert.IsTrue(migrated.IsValid);
+        Assert.AreEqual(checkpoint with { Stage = next, Coordinate = 0, Candidate = zero, LastPassed = zero }, migrated);
+        Assert.AreEqual((zero, 0), migrated.Resume(zero));
+    }
+
+    [TestMethod]
+    public void AllEmbeddedDriversAcceptOnlyTheirValidatedProfileBlock()
+    {
+        var profile = UndervoltProfile.Create([new(1, -30, -40), new(5, -55, -80), new(7, -20, -45), new(11, -35, -60)]);
+        foreach (string file in new[] { "XeonV3TurboUnlock.ffs", "XeonV3TurboUnlock.v14.ffs", "XeonV3TurboUnlock.v13.ffs", "XeonV3TurboUnlockS3_1C.v13.ffs", "XeonV3TurboUnlockS3_1B.v13.ffs", "XeonV3TurboUnlockS3_11.v13.ffs" })
+        {
+            byte[] template = File.ReadAllBytes(RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Firmware", "TurboUnlock", file));
+            byte[] customized = UndervoltFfsProfile.Customize(template, profile, CancellationToken.None);
+            Assert.IsTrue(UndervoltFfsProfile.TryRecognize(customized, template, CancellationToken.None, out var decoded));
+            Assert.AreEqual(profile, decoded);
+            Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(customized, CancellationToken.None));
+            customized[23] = 7;
+            Assert.IsTrue(UndervoltFfsProfile.TryRecognize(customized, template, CancellationToken.None, out decoded));
+            Assert.AreEqual(profile, decoded);
+            customized[16] ^= 1;
+            Assert.IsFalse(UndervoltFfsProfile.TryRecognize(customized, template, CancellationToken.None, out _));
+        }
+    }
+
+    [TestMethod]
+    public void BootAppearanceHasStrictBoundsAndCannotMaskOtherDriverChanges()
+    {
+        byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;
+        foreach (byte seconds in new byte[] { 0, 2, 5, 10 })
+        {
+            foreach (bool compact in new[] { true, false })
+            {
+                var display = new TurboBootAppearance(compact, seconds);
+                byte[] driver = UndervoltFfsProfile.Customize(template, default, false, 0, default, display);
+                Assert.IsTrue(UndervoltFfsProfile.TryRecognize(driver, template, default,
+                    out var profile, out bool cut, out uint setpoint, out var recognized));
+                Assert.AreEqual(display, recognized);
+                Assert.AreEqual(UndervoltProfile.Disabled, profile);
+                Assert.IsFalse(cut);
+                Assert.AreEqual(0u, setpoint);
+            }
+        }
+
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            UndervoltFfsProfile.Customize(template, default, false, 0, default, new(true, 3)));
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            UndervoltFfsProfile.Customize(template, default, false, 0, new CancellationToken(true)));
+        Assert.IsTrue(AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(template, default, out byte[] expanded,
+            out _, out _, out _));
+        ReadOnlySpan<byte> marker = "SLIMRG_DISPLAY1\0"u8;
+        int index = expanded.AsSpan().IndexOf(marker);
+        Assert.IsTrue(index >= 0);
+        foreach ((int offset, byte value) in new (int, byte)[] { (0, 2), (1, 11), (-1, 1), (2, 255) })
+        {
+            byte[] changed = expanded.ToArray();
+            changed[index + marker.Length + offset] = value;
+            byte[] driver = AmiLzmaFfsEditor.RepackFinalGuidedSection(template, changed, default);
+            Assert.IsNull(TurboBoostUnlockImageUpdater.RecognizeProfile(driver, default));
+        }
+    }
+
+    [TestMethod]
+    public async Task DisplayAndPerCpuSettingsSurviveBiosEdits()
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        byte[] prepared = TurboBoostSetupImageUpdater.Apply(source,
+            TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("turbo-display-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "prepared.bin");
+            string compact = Path.Combine(temp.FullName, "compact.bin");
+            string tuned = Path.Combine(temp.FullName, "tuned.bin");
+            string full = Path.Combine(temp.FullName, "full.bin");
+            await File.WriteAllBytesAsync(input, prepared);
+            var mode = new TurboBootAppearance(true, 5);
+            var bios = await TurboBoostUnlockImageUpdater.InstallFileAsync(input, compact,
+                BiosImageLoader.Analyze(prepared).Sha256, UndervoltProfile.Disabled, false, 0, appearance: mode);
+            Assert.AreEqual(mode, TurboBoostUnlockImageUpdater.InstalledBootAppearance(bios));
+            var profile = UndervoltProfile.Create([new(1, -60, -50), new(3, -35, -30)]);
+            bios = await TurboBoostUnlockImageUpdater.InstallFileAsync(compact, tuned, bios.Sha256,
+                profile, true, UndervoltVccin.Minimum);
+            Assert.AreEqual(mode, TurboBoostUnlockImageUpdater.InstalledBootAppearance(bios));
+            bios = await TurboBoostUnlockImageUpdater.InstallFileAsync(tuned, full, bios.Sha256,
+                profile, true, UndervoltVccin.Minimum, appearance: TurboBootAppearance.Default);
+            Assert.AreEqual(TurboBootAppearance.Default, TurboBoostUnlockImageUpdater.InstalledBootAppearance(bios));
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(bios));
+            Assert.AreEqual(UndervoltVccin.Minimum, TurboBoostUnlockImageUpdater.InstalledVccin(bios));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Version28ImageIsRecognizedAsOwn()
+    {
+        byte[] ffs = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "v28", "XeonV3TurboUnlock.v28.ffs"));
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(ffs, CancellationToken.None, out _));
+        Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(ffs, CancellationToken.None));
+    }
+}

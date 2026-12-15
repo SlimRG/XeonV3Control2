@@ -422,7 +422,7 @@ public sealed partial class MainWindow
             {
                 BiosImage updatedImage = await Task.Run(async () =>
                 {
-                    await SecureBootImageUpdater.UpdateFileAsync(sourceImage.FilePath, target, token)
+                    await SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)
                         .ConfigureAwait(false);
                     return await BiosImageLoader.LoadValidatedAsync(target, token)
                         .ConfigureAwait(false);

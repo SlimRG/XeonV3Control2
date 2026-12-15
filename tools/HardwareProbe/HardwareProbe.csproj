@@ -17,6 +17,7 @@
     <Compile Include="../../src/XeonV3Control.App/Hardware/KernelDriverService.cs" Link="KernelDriverService.cs" />
     <Compile Include="../../src/XeonV3Control.App/Hardware/WindowsServiceInterop.cs" Link="WindowsServiceInterop.cs" />
     <Compile Include="../../src/XeonV3Control.App/Hardware/ThrottleStopDriver.cs" Link="ThrottleStopDriver.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Hardware/XeonPackageAffinity.cs" Link="XeonPackageAffinity.cs" />
     <EmbeddedResource Include="../../third_party/ThrottleStop/ThrottleStop_x64.sys" LogicalName="ThrottleStop.driver" />
     <EmbeddedResource Include="../../third_party/ThrottleStop/integrity.json" LogicalName="ThrottleStop.integrity.json" />
   </ItemGroup>
