@@ -110,6 +110,16 @@ static void DiagTrace(uint8_t *page, size_t slot, uint32_t value, uint8_t comple
     page[slot + 5] = (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0;
 }
 
+// Turbo ratio limit MSRs 0x1AD-0x1AF, little-endian 8 bytes each.
+static void DiagRatios(uint8_t *page, size_t slot)
+{
+    if (!page) return;
+    for (uint32_t msr = 0; msr < 3; ++msr) {
+        uint64_t value = ReadMsr(UINT32_C(0x1AD) + msr);
+        for (size_t i = 0; i < 8; ++i) page[slot + msr * 8 + i] = (uint8_t)(value >> (i * 8));
+    }
+}
+
 typedef struct {
     char Magic[16];
     uint32_t Count;
@@ -373,11 +383,6 @@ static void EFIAPI Apply(void *argument)
         (void)UvExchange(3, 0x10, 0, &sa, &completion);
         DiagTrace(cpu->Diag, 56, sa, completion);
     }
-    // Re-lock this package so later platform code cannot reprogram FIVR.
-    // OC_LOCK is a package MSR: this covers only the package that runs the
-    // procedure. In the S3 path MP services are absent (RestoreLocal), so
-    // package 1 stays unlocked; its FIVR values come from the S3 table replay.
-    WriteMsr(MSR_FLEX_RATIO, ReadMsr(MSR_FLEX_RATIO) | OC_LOCK);
     cpu->Success = 1;
 }
 
@@ -512,6 +517,7 @@ void EFIAPI TurboLatePower(void)
        boot-time setting. The markers and the trace stay for diagnostics. */
     page[12] = 0xAA;
     page[13] = 0xBB;
+    DiagRatios(page, S3_DIAG_RATIO_LATE_OFFSET);
     uint8_t completion = 0;
     uint32_t sa = 0;
     (void)UvExchange(3, 0x10, 0, &sa, &completion);
@@ -540,6 +546,7 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
         return EFI_SUCCESS;
     uint8_t *diag = OpenDiag(services);
     DiagStage(diag, S3DiagResume);
+    DiagRatios(diag, S3_DIAG_RATIO_BEFORE_OFFSET);
     if (diag) {
         uint64_t power = ReadMsr(0x610);
         for (size_t i = 0; i < 8; ++i) diag[S3_DIAG_POWER_BEFORE_OFFSET + i] = (uint8_t)(power >> (i * 8));
@@ -561,8 +568,9 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
         uint64_t power = ReadMsr(0x610);
         for (size_t i = 0; i < 8; ++i) diag[S3_DIAG_POWER_AFTER_OFFSET + i] = (uint8_t)(power >> (i * 8));
     }
-    /* Later platform code must not reprogram FIVR domains: keep OC locked. */
-    WriteMsr(MSR_FLEX_RATIO, ReadMsr(MSR_FLEX_RATIO) | OC_LOCK);
+    /* No OC Lock here: the lock blocks ratio MSR writes, and the BSP lock would
+       stop the S3 table replay from restoring this package. The replay's own
+       0x194 row locks every package at the end. */
     if (diag && !diag[S3_DIAG_FAIL_OFFSET]) DiagStage(diag, S3DiagDone);
     return EFI_SUCCESS;
 }

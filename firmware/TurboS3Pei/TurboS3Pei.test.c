@@ -20,6 +20,7 @@ static struct {
     uint32_t Id[MAX_SOCKETS], Values[MAX_SOCKETS][UV_DOMAIN_COUNT], SaValue[MAX_SOCKETS];
     unsigned FaultCommands, RejectFault, UnknownFault;
     uint64_t Reply;
+    uint64_t RatioMsr[3];
     int DiagPresent;
 } test;
 
@@ -52,6 +53,7 @@ static uint64_t ReadMsr(uint32_t index)
     if (index == MSR_FLEX_RATIO) return test.FlexRatio[test.Running];
     if (index == 0x606) return 3;
     if (index == 0x610) return testRapl;
+    if (index >= 0x1AD && index <= 0x1AF) return test.RatioMsr[index - 0x1AD];
     assert(index == MSR_OC_MAILBOX);
     return test.Busy ? MAILBOX_BUSY : test.Reply;
 }
@@ -292,7 +294,9 @@ static void TestSystemAgent(void)
     Resume();
     ExpectStage(S3DiagDone, 0, 0);
     assert(test.Writes == 2 && test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
-    assert((test.FlexRatio[0] & OC_LOCK) && (test.FlexRatio[1] & OC_LOCK));
+    // The PEIM leaves OC Lock clear so the S3 table replay can still write ratios;
+    // the replay's own 0x194 row restores the lock afterwards.
+    assert(((test.FlexRatio[0] | test.FlexRatio[1]) & OC_LOCK) == 0);
 
     // A definite "faults disabled" (2) still blocks the apply.
     Init(2);
@@ -396,8 +400,8 @@ int main(void)
     Init(2);
     for (size_t i = 0; i < 2; ++i) test.FlexRatio[i] = OC_LOCK;
     Resume();
-    assert((test.FlexRatio[0] & OC_LOCK) && (test.FlexRatio[1] & OC_LOCK) &&
-           test.Writes == 4); // OC lock is restored on every package after programming
+    assert(((test.FlexRatio[0] | test.FlexRatio[1]) & OC_LOCK) == 0 &&
+           test.Writes == 4); // the cleared lock stays clear for the S3 replay
     ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.NoMp = 1; Resume();
     assert(test.Writes == 2); // local restore of the package running the PEIM

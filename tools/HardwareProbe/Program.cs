@@ -10,6 +10,11 @@ if (args is ["--turbo-ratios"])
     return ReadTurboRatios();
 }
 
+if (args is ["--ratio-cores"])
+{
+    return ReadRatioCores();
+}
+
 if (args is ["--fivr"])
 {
     return ReadFivr();
@@ -149,6 +154,49 @@ static int ReadTurboRatios()
                 timeout.Token.ThrowIfCancellationRequested();
                 var ratios = XeonPackageAffinity.OnPackage(package, () => XeonPackageAffinity.ReadRatios(driver));
                 readings.Add(TurboRatioReading.FromRegisters(package.Id, ratios));
+            }
+        }
+
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadRatioCores()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        var packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (var package in packages)
+            {
+                foreach (var processor in package.Processors)
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    var values = XeonPackageAffinity.OnCpu(processor, () => new
+                    {
+                        Msr1Ad = driver.ReadVoltageMsr(0x1AD),
+                        Msr1Ae = driver.ReadVoltageMsr(0x1AE),
+                        Msr1Af = driver.ReadVoltageMsr(0x1AF)
+                    });
+                    readings.Add(new
+                    {
+                        PackageId = package.Id,
+                        Processor = processor.Index,
+                        Group = processor.Group,
+                        Msr1Ad = $"0x{values.Msr1Ad:X16}",
+                        Msr1Ae = $"0x{values.Msr1Ae:X16}",
+                        Msr1Af = $"0x{values.Msr1Af:X16}"
+                    });
+                }
             }
         }
 
