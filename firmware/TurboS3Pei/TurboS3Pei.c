@@ -507,23 +507,6 @@ static void RestoreOffsets(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
     DiagStage(diag, S3DiagApplied);
 }
 
-// Runs from the S3 boot script DISPATCH record at the very end of resume.
-// No PEI services here: MSRs, the mailbox and the fixed stage page only.
-void EFIAPI TurboLatePower(void)
-{
-    uint8_t *page = (uint8_t *)(uintptr_t)S3_DIAG_FIXED_ADDRESS;
-    if (!HasMagic(page)) return;
-    /* The PCU rejects SA programming after resume (step 5), so SA stays a
-       boot-time setting. The markers and the trace stay for diagnostics. */
-    page[12] = 0xAA;
-    page[13] = 0xBB;
-    DiagRatios(page, S3_DIAG_RATIO_LATE_OFFSET);
-    uint8_t completion = 0;
-    uint32_t sa = 0;
-    (void)UvExchange(3, 0x10, 0, &sa, &completion);
-    DiagTrace(page, 32, sa, completion);
-}
-
 // Re-raise RAPL limits after the platform reset that happens before this PEIM.
 static void RestorePowerLimit(void)
 {

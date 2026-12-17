@@ -753,66 +753,11 @@ static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, c
     }
 }
 
-// PI S3 save-state protocol (same record format SmartFanDxe already uses).
-typedef struct S3_SAVE_STATE S3_SAVE_STATE;
-struct S3_SAVE_STATE {
-    EFI_STATUS (EFIAPI *Write)(const S3_SAVE_STATE *, size_t, ...);
-};
-static const EFI_GUID mS3SaveStateGuid =
-    {0xe857caf6, 0xc046, 0x45dc, {0xbe, 0x3f, 0xee, 0x07, 0x65, 0xfb, 0xa8, 0x87}};
-
-static uint32_t PeimExportRva(const char *name)
-{
-#ifndef TURBO_UNLOCK_TEST
-    const uint8_t *pe = (const uint8_t *)(uintptr_t)0xFFEF0000U; /* XIP PEIM: raw == rva */
-    if (pe[0] != 'M' || pe[1] != 'Z') return 0;
-    uint32_t nt = *(const uint32_t *)(pe + 0x3C);
-    if (*(const uint32_t *)(pe + nt) != 0x00004550) return 0;
-    const uint8_t *optional = pe + nt + 24;
-    if (*(const uint16_t *)optional != 0x10B) return 0;
-    uint32_t exportRva = *(const uint32_t *)(optional + 96);
-    if (exportRva == 0) return 0;
-    const uint8_t *dir = pe + exportRva;
-    uint32_t names = *(const uint32_t *)(dir + 24);
-    uint32_t functions = *(const uint32_t *)(dir + 28);
-    uint32_t nameTable = *(const uint32_t *)(dir + 32);
-    uint32_t ordinalTable = *(const uint32_t *)(dir + 36);
-    for (uint32_t i = 0; i < names; ++i) {
-        const char *candidate = (const char *)(pe + *(const uint32_t *)(pe + nameTable + i * 4));
-        const char *a = name, *b = candidate;
-        while (*a && *a == *b) { ++a; ++b; }
-        if (*a != *b) continue;
-        uint16_t ordinal = *(const uint16_t *)(pe + ordinalTable + i * 2);
-        return *(const uint32_t *)(pe + functions + ordinal * 4);
-    }
-#else
-    (void)name;
-#endif
-    return 0;
-}
-
-static void AppendLatePowerDispatch(EFI_BOOT_SERVICES *boot)
-{
-#ifndef TURBO_UNLOCK_TEST
-    S3_SAVE_STATE *script = NULL;
-    if (boot->LocateProtocol == NULL ||
-        boot->LocateProtocol(&mS3SaveStateGuid, NULL, (void **)&script) != EFI_SUCCESS ||
-        script == NULL || script->Write == NULL) return;
-    uint32_t rva = PeimExportRva("TurboLatePower");
-    /* DISPATCH opcode: the last script record runs after the SMM restore. */
-    if (rva != 0) script->Write(script, 0x08, (uint64_t)(0xFFEF0000U + rva));
-#else
-    (void)boot;
-    (void)PeimExportRva("TurboLatePower");
-#endif
-}
-
 static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)
 {
     EFI_SYSTEM_TABLE *system = context;
     EFI_BOOT_SERVICES *boot = system->BootServices;
     if (boot->CloseEvent(event) != EFI_SUCCESS) return;
-    AppendLatePowerDispatch(boot);
     SetupReadBoot(system);
     SetupRegister(system);
     if (!mSetupBoot.Values.Enabled) {

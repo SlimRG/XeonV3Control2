@@ -23,10 +23,9 @@
 #define S3_DIAG_POWER_BEFORE_OFFSET 16U
 #define S3_DIAG_POWER_AFTER_OFFSET 24U
 /* Turbo ratio limit MSRs (0x1AD-0x1AF, 8 bytes each in order) captured at
-   resume entry and at the end of the S3 script. Comparing them tells whether
-   the platform or the OS rewrote the ratio table. */
+   resume entry. Comparing them with the post-resume state tells whether the
+   platform or the OS rewrote the ratio table. */
 #define S3_DIAG_RATIO_BEFORE_OFFSET 64U
-#define S3_DIAG_RATIO_LATE_OFFSET 88U
 #define S3_DIAG_PAGE_SIZE 4096U
 // Explicitly reserved page address. The DXE tries AllocateAddress here first so
 // the PEIM can find the page without any variable or memory scan. It is kept as

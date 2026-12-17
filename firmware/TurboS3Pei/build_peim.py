@@ -89,7 +89,7 @@ def main():
         subprocess.run(["lld-link", "/machine:x86", "/entry:TurboS3Entry", "/nodefaultlib",
                         "/subsystem:efi_boot_service_driver,0.0", f"/base:{IMAGE_BASE:#x}", "/fixed",
                         "/driver", "/filealign:32", "/align:32", "/timestamp:0", "/safeseh:no",
-                        "/merge:.rdata=.text", "/merge:.edata=.text", "/export:TurboLatePower",
+                        "/merge:.rdata=.text", "/merge:.edata=.text",
                         f"/out:{image}", obj], check=True)
         result = build_ffs(image.read_bytes())
     args.ffs_output.write_bytes(result)

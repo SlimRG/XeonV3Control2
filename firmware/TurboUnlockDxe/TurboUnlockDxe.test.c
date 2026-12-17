@@ -287,24 +287,8 @@ static EFI_MP_SERVICES mp = {
     .GetNumberOfProcessors = Count, .GetProcessorInfo = Info, .StartupThisAP = Start, .WhoAmI = WhoAmI
 };
 
-static unsigned scriptWrites;
-static S3_SAVE_STATE script;
-
-static EFI_STATUS EFIAPI ScriptWrite(const S3_SAVE_STATE *self, size_t opcode, ...)
-{
-    assert(self == &script && opcode == 0x02);
-    ++scriptWrites;
-    return EFI_SUCCESS;
-}
-
 static EFI_STATUS EFIAPI Locate(const EFI_GUID *guid, void *registration, void **interface)
 {
-    if (guid->Data1 == 0xE857CAF6) {
-        assert(registration == NULL);
-        script.Write = ScriptWrite;
-        *interface = &script;
-        return EFI_SUCCESS;
-    }
     if (guid->Data1 == mPcdGuid.Data1) {
         assert(registration == NULL);
         *interface = nativeS3 ? &pcd : NULL;
@@ -1030,10 +1014,8 @@ static void TestFullS3Table(void)
     S3_MSR_ENTRY original[3];
     memcpy(original, nvs->Post[2].Entries, sizeof(original));
     useVariables = 1; // ArmS3Diag needs runtime services to publish the stage page.
-    scriptWrites = 0;
     Boot(1);
     assert(mS3Status == S3Configured && allocatedPages == 1 && freedPages == 0 && diagArmed == 1);
-    assert(scriptWrites == 0); // the boot-script marker was removed with the PL experiment
     const S3_REGISTER_TABLE *owner = &nvs->Post[2];
     assert(owner->Length == 7 && owner->BeforeReset == 1 && owner->AllocatedSize == PageSize);
     assert(owner->Entries == (void *)nvs->Pages[0]);
@@ -1058,17 +1040,14 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
     uint8_t original[sizeof(*nvs)];
     memcpy(original, nvs, sizeof(original));
     useVariables = 1; // ArmS3Diag needs runtime services to publish the stage page.
-    scriptWrites = 0;
     Boot(1);
     if (failAllocation || failSetup) {
         assert(mS3Status == (failAllocation ? S3Allocation : S3SocketSetup));
         assert(allocatedPages == (failAllocation ? 1 : 2) && freedPages == allocatedPages && diagArmed == 0);
-        assert(scriptWrites == 0);
         assert(memcmp(original, nvs, sizeof(original)) == 0);
         return;
     }
     assert(mS3Status == S3Configured && allocatedPages == 2 && freedPages == 0 && diagArmed == 1);
-    assert(scriptWrites == 0); // the boot-script marker was removed with the PL experiment
     unsigned owners[F8dSockets] = {0};
     for (size_t i = 0; i < total; ++i) {
         S3_REGISTER_TABLE *table = &nvs->Post[i];
