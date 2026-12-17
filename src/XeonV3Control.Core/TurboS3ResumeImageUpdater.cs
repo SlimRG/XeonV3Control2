@@ -91,7 +91,8 @@ public static class TurboS3ResumeImageUpdater
             Template.Length == 0)
             return present ? TurboS3ResumeState.Conflict : TurboS3ResumeState.Unsupported;
 
-        if (!present) return IdentifyLayout(data[Pei..], false) is null
+        if (!present) return image.SleepSupport.State == PlatformSleepSupport.NotSupported ||
+            IdentifyLayout(data[Pei..], false) is null
             ? TurboS3ResumeState.Unsupported : TurboS3ResumeState.Available;
         return InstalledLayout(data[Pei..], profile) is not null
             ? TurboS3ResumeState.Installed : TurboS3ResumeState.Conflict;

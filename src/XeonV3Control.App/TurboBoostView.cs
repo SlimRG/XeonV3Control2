@@ -231,7 +231,10 @@ public sealed partial class MainWindow
         if (image.CStateDefaults == TurboBoostCStateDefaults.Unsupported)
             TurboWarnings.Children.Add(Notice(text["TurboBoostCStateTitle"],
                 text[OperationError.TurboBoostCStateUnsupported], InfoBarSeverity.Warning));
-        if (!TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image))
+        if (image.SleepSupport.State == PlatformSleepSupport.NotSupported)
+            TurboWarnings.Children.Add(Notice(text["TurboS3Title"],
+                text["TurboS3PlatformUnsupported"], InfoBarSeverity.Warning));
+        else if (!TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image))
             TurboWarnings.Children.Add(Notice(text["UndervoltS3UnavailableTitle"],
                 text["UndervoltS3Unavailable"], InfoBarSeverity.Warning));
 

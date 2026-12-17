@@ -40,6 +40,9 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
     /// <summary>Optional IA32 resume module, independent of the DXE ratio tables.</summary>
     public TurboS3ResumeState TurboS3Resume { get; init; }
 
+    /// <summary>Image-level ACPI sleep support evidence (FACP/DSDT, AMI CPU S3 modules).</summary>
+    public PlatformSleepReport SleepSupport { get; init; } = PlatformSleepReport.Unknown;
+
     /// <summary>Inspection of compressed DXE files. Offsets are relative to the expanded data.</summary>
     public TurboBoostUnlockReport? NestedTurboBoostUnlock => NestedTurboDxe?.Unlock;
 
@@ -345,6 +348,11 @@ public static class BiosImageLoader
         {
             NestedTurboDxe = nestedVolume is null ? null : NestedTurboDxe.Inspect(nestedVolume, cancellationToken),
             CStateDefaults = AmiCStateDefaultsEditor.Inspect(data, image, cancellationToken, nestedVolume)
+        };
+        image = image with
+        {
+            SleepSupport = PlatformSleepSupportInspector.Inspect(
+                data, TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image))
         };
         image = image with
         {

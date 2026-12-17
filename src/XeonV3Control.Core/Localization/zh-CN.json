@@ -350,6 +350,7 @@
   "TurboClockMissing": "无法读取频率",
   "TurboMv": "{0:0.##} mV",
   "TurboS3Title": "S3 唤醒后恢复降压 · 实验性",
+  "TurboS3PlatformUnsupported": "此映像不支持 S3 睡眠，不提供 S3 恢复。",
   "TurboS3Requirements": "需要已验证的 PEI 卷、最新版 Unlock 和适用于 1、2 或 4 个插槽的非零偏移量。",
   "TurboS3Conflict": "无法根据 DXE 配置验证 S3 模块，已阻止修改。",
   "TurboS3Effect": "PEI 模块会在 S3 唤醒时尝试恢复 IA / CLR / SA。清除偏移量或从映像中删除 Unlock 也会影响此模块。",
