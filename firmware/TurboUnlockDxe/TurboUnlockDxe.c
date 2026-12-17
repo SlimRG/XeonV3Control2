@@ -482,6 +482,19 @@ static CHAR16 *AppendNumber(CHAR16 *line, uint32_t value)
     return line;
 }
 
+/* RAPL watts: raw field scaled by 2^-exponent, printed with one decimal. */
+static CHAR16 *AppendWatts(CHAR16 *line, uint64_t raw, uint32_t exponent)
+{
+    uint64_t milli = ((raw & 0x7FFF) * 1000) >> exponent;
+    line = AppendNumber(line, (uint32_t)(milli / 1000));
+    uint32_t fraction = (uint32_t)((milli % 1000) / 100);
+    if (fraction != 0) {
+        *line++ = '.';
+        *line++ = (CHAR16)('0' + fraction);
+    }
+    return line;
+}
+
 static const char *ActivationStatus(STAGE stage)
 {
     switch (stage) {
@@ -711,6 +724,29 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             } else {
                 out = AppendActivation(out, socket, socket->Stage);
             }
+        }
+        *Append(out, "\r\n") = 0;
+        displayed |= !EFI_ERROR(console->OutputString(console, line));
+    }
+    if (error == NULL && topology->Count != 0) {
+        CHAR16 line[256];
+        CHAR16 *out = Append(line, "Ring: ");
+        uint32_t exponent = (uint32_t)(ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF);
+        for (size_t i = 0; i < topology->Count; ++i) {
+            const SOCKET *socket = &topology->Sockets[topology->Order[i]];
+            if (i != 0) out = Append(out, " | ");
+            if (topology->Count > 1) {
+                out = Append(out, "CPU");
+                out = AppendNumber(out, (uint32_t)i);
+                *out++ = ' ';
+            }
+            if (socket->UvUncoreChanged) out = AppendRatio(Append(out, "x"), (uint8_t)(socket->UvUncoreTarget & 0x7F));
+            else out = Append(out, "n/a");
+            out = Append(out, " / PL1 ");
+            out = AppendWatts(out, socket->RaplLimit, exponent);
+            out = Append(out, " W / PL2 ");
+            out = AppendWatts(out, socket->RaplLimit >> 32, exponent);
+            out = Append(out, " W");
         }
         *Append(out, "\r\n") = 0;
         displayed |= !EFI_ERROR(console->OutputString(console, line));

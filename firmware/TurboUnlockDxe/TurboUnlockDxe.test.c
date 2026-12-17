@@ -52,7 +52,7 @@ static int abortUvWrite;
 static size_t stall;
 static const void *eventContext;
 static EFI_EVENT_NOTIFY notify;
-static char output[9][640];
+static char output[10][640];
 static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
 static int useVariables, variablePresent, rejectVariableWrite, useGop;
@@ -372,10 +372,12 @@ static EFI_STATUS EFIAPI Print(EFI_TEXT_OUTPUT *console, const CHAR16 *line)
     return EFI_SUCCESS;
 }
 
-static size_t ExpectedBootRows(void)
+static size_t ExpectedBootRows(size_t actual)
 {
     size_t rows = 7u + (mUvConfig.Count != 0 || strstr(output[5], "Bug FIVR write failed") != NULL);
     if (mUvConfig.Reserved[0] != 0 || strstr(output[5], "Bug FIVR write failed") != NULL) ++rows;
+    // The Ring line is the optional last line.
+    if (actual > rows && strncmp(output[actual - 1], "Ring: ", 6) == 0) ++rows;
     return rows;
 }
 
@@ -386,7 +388,7 @@ static EFI_STATUS EFIAPI Stall(size_t microseconds)
         stall = microseconds;
         return EFI_SUCCESS;
     }
-    assert(row == ExpectedBootRows() && stall == 0 && microseconds == 10000000);
+    assert(row == ExpectedBootRows(row) && stall == 0 && microseconds == 10000000);
     stall = microseconds;
     return EFI_SUCCESS;
 }
@@ -527,7 +529,7 @@ static void BootWithLock(int display, void (*lockSmm)(void *), void *lockContext
     notify(&notify, (void *)eventContext);
     assert(notify == NULL && running == bsp);
     if (!useVariables) {
-        assert(display ? row == ExpectedBootRows() && stall != 0 : row == 0 && stall == 0);
+        assert(display ? row == ExpectedBootRows(row) && stall != 0 : row == 0 && stall == 0);
     }
 }
 
@@ -608,7 +610,7 @@ static void TestFailureSummary(void)
         row = 0;
         Render(&system, &result, 0);
         ExpectActivation(cases[i].Expected);
-        assert(row == 9 && strcmp(output[7], "Undervolt: CPU0 profile skipped, state unverified") == 0);
+        assert(row == 10 && strcmp(output[7], "Undervolt: CPU0 profile skipped, state unverified") == 0);
         assert(strcmp(output[8], cases[i].Fivr) == 0);
     }
     mSetupBoot = mSetupDefaults;
@@ -719,7 +721,7 @@ static void TestSetup(void)
     savedSettings.Values.Socket[0][0] = 60;
     savedSettings.Values.Socket[1][1] = 35;
     Boot(1);
-    assert(row == 8 && stall == 0 && strcmp(output[7], "Undervolt: CPU0 0/35 | CPU1 60/0") == 0);
+    assert(row == 9 && stall == 0 && strcmp(output[7], "Undervolt: CPU0 0/35 | CPU1 60/0") == 0);
     assert(cpus[0].Uv[0] == 0 && cpus[0].Uv[1] != 0 && cpus[1].Uv[0] != 0 && cpus[1].Uv[1] == 0);
     assert(cpus[0].Fivr3Writes == 0 && cpus[1].Fivr3Writes == 0);
 
@@ -1432,7 +1434,7 @@ int main(void)
     cpus[1].RejectSvid = 1;
     Boot(1);
     ExpectActivation("Activate TurboBoost: CPU0 VCCIN unverified / CPU1 Bug FIVR write failed");
-    assert(row == 9 && strcmp(output[7], "CPU1 state unverified") == 0);
+    assert(row == 10 && strcmp(output[7], "CPU1 state unverified") == 0);
     assert(strcmp(output[8], "Bug FIVR: CPU0 VCCIN unverified / CPU1 0x13 -> 0x02") == 0);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
@@ -1453,6 +1455,7 @@ int main(void)
     assert(strcmp(output[2], "Check microcode: 00000000 / 00000000 / 00000000 / 00000000") == 0);
     assert(strcmp(output[3], "Check OC Lock: clear / clear / clear / clear") == 0);
     assert(strcmp(output[4], "Check MAX_RATIO: x34 / x35 / x36 / x37") == 0);
+    assert(strncmp(output[7], "Ring: CPU0 x28 / PL1 200 W / PL2 250 W", 38) == 0);
     ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35 / CPU2 x36 / CPU3 x37");
     Reset(1);
     total = 36;
