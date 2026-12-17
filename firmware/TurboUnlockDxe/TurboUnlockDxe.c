@@ -668,7 +668,7 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             *out++ = '/';
             out = AppendNumber(out, (uint32_t)-socket->UvRequested[1]);
             if (socket->UvSaRequested) {
-                out = Append(out, " SA ");
+                *out++ = '/';
                 out = AppendNumber(out, (uint32_t)-socket->UvSaRequested);
             }
         }
