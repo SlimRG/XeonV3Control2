@@ -6,6 +6,7 @@ public static class OperationError
     public const string AdministratorRequired = nameof(AdministratorRequired);
     public const string PlatformUnsupported = nameof(PlatformUnsupported);
     public const string UndervoltPlatformUnsupported = nameof(UndervoltPlatformUnsupported);
+    public const string XeonV4Unsupported = nameof(XeonV4Unsupported);
     public const string VoltageMailboxUnavailable = nameof(VoltageMailboxUnavailable);
     public const string VoltageMailboxHypervisor = nameof(VoltageMailboxHypervisor);
     public const string VoltageMailboxRejected = nameof(VoltageMailboxRejected);

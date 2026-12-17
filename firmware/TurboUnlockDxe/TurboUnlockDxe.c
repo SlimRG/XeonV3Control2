@@ -495,6 +495,14 @@ static CHAR16 *AppendWatts(CHAR16 *line, uint64_t raw, uint32_t exponent)
     return line;
 }
 
+// Broadwell-EP/E: family 6, model 0x4F (CPUID signature 0x406F1).
+static int IsBroadwellE(uint32_t signature)
+{
+    uint32_t family = (signature >> 8) & 0xFU;
+    uint32_t model = (((signature >> 16) & 0xFU) << 4) | ((signature >> 4) & 0xFU);
+    return family == 6U && model == 0x4FU;
+}
+
 static const char *ActivationStatus(STAGE stage)
 {
     switch (stage) {
@@ -524,6 +532,8 @@ static CHAR16 *AppendActivation(CHAR16 *out, const SOCKET *socket, STAGE stage)
 {
     if (stage == Applied) return AppendRatio(Append(out, "x"), socket->Ratio);
     if (stage == Restored && socket->SvidAttempted) return Append(out, "VCCIN unverified");
+    if (stage == UnsupportedCpu && IsBroadwellE(socket->Signature))
+        return Append(out, "v4 - unlock not applied");
     out = Append(out, ActivationStatus(stage));
     if ((stage != UvWriteFailed && stage != UvReadFailed && stage != UvReadbackFailed) ||
         socket->UvFailure == UvCommandOk) return out;

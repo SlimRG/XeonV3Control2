@@ -799,6 +799,7 @@
   "UndervoltHypervisorHint": "Активен гипервизор (Hyper-V/VBS или другой), он может перехватывать MSR 0x150, необходимый для подбора напряжений. Если подбор не работает, отключите изоляцию ядра (Безопасность Windows → Безопасность устройства → Изоляция ядра → Целостность памяти) и гипервизор: от администратора выполните bcdedit /set hypervisorlaunchtype off, затем перезагрузитесь. Вернуть: bcdedit /set hypervisorlaunchtype auto, снова включить целостность памяти, затем перезагрузка. Пока гипервизор выключен, не работают WSL2 и виртуальные машины Hyper-V.",
   "VoltageMailboxHypervisor": "OC Mailbox недоступна, пока активен гипервизор. Отключите изоляцию ядра и гипервизор, затем перезагрузитесь.",
   "UndervoltPlatformUnsupported": "Для подбора Undervolt нужен Intel Haswell-E/EP (CPUID 306F2).",
+  "XeonV4Unsupported": "Обнаружен Xeon E5 v4 (Broadwell-EP). Turbo Unlock на v4 не применяется.",
   "VoltageExistingOffsets": "Обнаружены ненулевые смещения напряжения; перед подбором верните смещения к нулю.",
   "VoltageMailboxRejected": "OC Mailbox отклонила команду; подбор напряжений на этой платформе недоступен.",
   "VoltageMailboxUnavailable": "OC Mailbox (MSR 0x150) не отвечает. Возможно, регистры напряжения перехватывает гипервизор (VBS/Hyper-V).",

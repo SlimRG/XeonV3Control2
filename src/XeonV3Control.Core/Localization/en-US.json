@@ -799,6 +799,7 @@
   "UndervoltHypervisorHint": "A hypervisor (Hyper-V/VBS or another) is active and may intercept MSR 0x150, which voltage tuning needs. If tuning fails, turn off Core isolation (Windows Security → Device security → Core isolation details → Memory integrity) and the hypervisor: from an administrator prompt run bcdedit /set hypervisorlaunchtype off, then restart. To restore: bcdedit /set hypervisorlaunchtype auto, re-enable Memory integrity, then restart. WSL2 and Hyper-V virtual machines stop working while it is off.",
   "VoltageMailboxHypervisor": "OC mailbox is unavailable while a hypervisor is active. Disable core isolation and the hypervisor, then restart.",
   "UndervoltPlatformUnsupported": "Adaptive undervolt requires an Intel Haswell-E/EP CPU (CPUID 306F2).",
+  "XeonV4Unsupported": "Xeon E5 v4 (Broadwell-EP) detected. Turbo Unlock does not apply on v4 CPUs.",
   "VoltageExistingOffsets": "Existing undervolt offsets detected; restore zero offsets before searching.",
   "VoltageMailboxRejected": "OC mailbox rejected the command; voltage tuning is not available on this platform.",
   "VoltageMailboxUnavailable": "OC mailbox (MSR 0x150) did not answer. A hypervisor such as VBS or Hyper-V may be intercepting voltage registers.",

@@ -799,6 +799,7 @@
   "UndervoltHypervisorHint": "虚拟机监控程序（Hyper-V/VBS 或其他）已启用，它可能拦截电压调校所需的 MSR 0x150。若调校失败，请关闭内核隔离（Windows 安全中心 → 设备安全性 → 内核隔离详细信息 → 内存完整性）并关闭虚拟机监控程序：以管理员身份运行 bcdedit /set hypervisorlaunchtype off，然后重启。恢复：bcdedit /set hypervisorlaunchtype auto，重新启用内存完整性，然后重启。关闭期间 WSL2 和 Hyper-V 虚拟机将无法使用。",
   "VoltageMailboxHypervisor": "虚拟机监控程序启用时 OC Mailbox 不可用。请关闭内核隔离和虚拟机监控程序，然后重启。",
   "UndervoltPlatformUnsupported": "降压调校需要 Intel Haswell-E/EP（CPUID 306F2）。",
+  "XeonV4Unsupported": "检测到 Xeon E5 v4（Broadwell-EP）。Turbo Unlock 不适用于 v4。",
   "VoltageExistingOffsets": "检测到已有的降压偏移；搜索前请先将偏移恢复为零。",
   "VoltageMailboxRejected": "OC Mailbox 拒绝了命令；此平台无法进行电压调校。",
   "VoltageMailboxUnavailable": "OC Mailbox（MSR 0x150）无响应。可能有虚拟机监控程序（VBS/Hyper-V）拦截了电压寄存器。",

@@ -159,6 +159,11 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         // comparison, OC Lock and non-adaptive-mode rejection. On the target PC the Hyper-V/VBS
         // hypervisor did intercept MSR 0x150, so a rejected probe while this bit is set is
         // reported with instructions to disable core isolation and the hypervisor.
+        int model = ((cpu.Eax >> X99Platform.CpuBaseModelShift) & X99Platform.CpuNibbleMask) |
+            ((cpu.Eax >> X99Platform.CpuExtendedModelShift) & X99Platform.CpuExtendedModelMask);
+        if (((cpu.Eax >> X99Platform.CpuBaseFamilyShift) & X99Platform.CpuNibbleMask) == X99Platform.IntelCpuFamily &&
+            model == X99Platform.BroadwellEModel)
+            throw new NotSupportedException(OperationError.XeonV4Unsupported);
         if (vendor.Ebx != X99Platform.IntelVendorEbx || vendor.Edx != X99Platform.IntelVendorEdx ||
             vendor.Ecx != X99Platform.IntelVendorEcx || cpu.Eax != 0x306F2 ||
             (cpu.Edx & (1 << 5)) == 0)

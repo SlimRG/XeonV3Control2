@@ -27,6 +27,7 @@ typedef UINT16 CHAR16;
 #define FLAG_TURBO_CPUID (1U << 1)
 #define FLAG_MSR_SNAPSHOT (1U << 2)
 #define FLAG_TURBO_DISABLED (1U << 3)
+#define FLAG_V4_CPU (1U << 4) /* Broadwell-EP/E: Unlock does not apply */
 
 typedef struct {
     UINT32 Data1;
@@ -177,6 +178,10 @@ EFI_STATUS EFIAPI TurboCheckEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* Syst
         report.MicrocodeSignature = ReadMsr(0x8BU);
         report.Flags |= FLAG_MSR_SNAPSHOT;
         if ((report.MiscEnable & (1ULL << 38)) != 0ULL) report.Flags |= FLAG_TURBO_DISABLED;
+    } else if (((report.Cpuid1Eax >> 8) & 0xFU) == 6U &&
+        ((((report.Cpuid1Eax >> 16) & 0xFU) << 4) | ((report.Cpuid1Eax >> 4) & 0xFU)) == 0x4FU) {
+        /* Xeon E5 v4 (Broadwell-EP): explicit "Unlock does not apply" status. */
+        report.Flags |= FLAG_V4_CPU;
     }
     report.ReportCrc32 = 0U;
     report.ReportCrc32 = Crc32(&report, sizeof(report));
