@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <setjmp.h>
+#include <stdio.h>
 #include <string.h>
 #define TURBO_UNLOCK_TEST
 #include "TurboS3Pei.c"
@@ -12,10 +13,11 @@ static struct {
     EFI_STATUS VariableStatus;
     SETUP_SETTINGS Settings;
     int NoMp, NoVariables, DispatchFailure, RejectWrite, Busy;
-    int TurboDisabled, RatioReadOnly, InvalidRatio;
+    int TurboDisabled, RatioReadOnly, InvalidRatio, CoreResetsSa;
     unsigned AbortWrite;
     unsigned TimeoutDispatch, Dispatches, MailboxCommands, Writes;
-    uint32_t Id[MAX_SOCKETS], Values[MAX_SOCKETS][UV_DOMAIN_COUNT], PowerLimit;
+    uint32_t Id[MAX_SOCKETS], Values[MAX_SOCKETS][UV_DOMAIN_COUNT], SaValue[MAX_SOCKETS];
+    unsigned FaultCommands, RejectFault, UnknownFault;
     uint64_t Reply;
     int DiagPresent;
 } test;
@@ -39,14 +41,16 @@ static int UvPackageId(uint32_t *id)
     return 1;
 }
 
+static uint64_t testRapl;
+
 static uint64_t ReadMsr(uint32_t index)
 {
     if (index == MSR_BIOS_SIGN_ID)
         return (uint64_t)(test.Processor == test.PatchedProcessor ? 1 : test.Microcode) << 32;
     if (index == MSR_PLATFORM_INFO) return (test.RatioReadOnly ? 0 : RATIO_LIMIT_WRITABLE) | (20U << 8);
-    if (index == 0x610) return test.PowerLimit;
-    if (index == 0x606) return 3; // 1/8 W power unit
     if (index == MSR_FLEX_RATIO) return test.Locked ? OC_LOCK : 0;
+    if (index == 0x606) return 3;
+    if (index == 0x610) return testRapl;
     assert(index == MSR_OC_MAILBOX);
     return test.Busy ? MAILBOX_BUSY : test.Reply;
 }
@@ -54,19 +58,30 @@ static uint64_t ReadMsr(uint32_t index)
 static void WriteMsr(uint32_t index, uint64_t value)
 {
     if (index == MSR_BIOS_SIGN_ID) { assert(value == 0); return; }
-    if (index == MSR_FLEX_RATIO) { assert(!(value & OC_LOCK)); test.Locked = 0; return; }
-    if (index == 0x610) { test.PowerLimit = (uint32_t)value; return; }
+    if (index == MSR_FLEX_RATIO) { test.Locked = (value & OC_LOCK) != 0; return; }
+    if (index == 0x610) { testRapl = value; return; }
     assert(index == MSR_OC_MAILBOX && (value & MAILBOX_BUSY));
-    ++test.MailboxCommands;
     uint8_t command = (uint8_t)(value >> 32), domain = (uint8_t)(value >> 40);
-    assert(domain == 0 || domain == 2);
-    uint32_t *current = &test.Values[test.Running][domain / 2];
+    assert(domain == 0 || domain == 2 || domain == 3);
+    uint32_t *current = domain == 3 ? &test.SaValue[test.Running] : &test.Values[test.Running][domain / 2];
+    ++test.MailboxCommands;
+    if (command == 0x14) {
+        assert(domain == 0 && !(uint32_t)value && test.FaultCommands);
+        test.Reply = test.FaultCommands == test.UnknownFault ? 0 : FIVR_FAULTS_ENABLE;
+        return;
+    }
+    if (command == 0x15) {
+        assert(domain == 0 && (uint32_t)value == 1);
+        test.Reply = ++test.FaultCommands == test.RejectFault ? UINT64_C(2) << 32 : 0;
+        return;
+    }
     if (command == 1) {
         test.Reply = test.InvalidRatio ? 20 : 34;
         return;
     }
     if (command == 0x11) {
         *current = (uint32_t)value;
+        if (domain == 0 && test.CoreResetsSa) test.SaValue[test.Running] = 0;
         ++test.Writes;
         if (test.Writes == test.AbortWrite) {
             assert(test.Processor != 1);
@@ -164,6 +179,14 @@ static EFI_STATUS EFIAPI Locate(PEI services, const EFI_GUID *guid, size_t index
     return EFI_SUCCESS;
 }
 
+static void *mockHobList;
+static EFI_STATUS EFIAPI GetHobs(PEI services, void **list)
+{
+    assert(services);
+    *list = mockHobList;
+    return EFI_SUCCESS;
+}
+
 static void Resume(void)
 {
     static const PEI_SERVICES table = {.LocatePpi = Locate, .GetBootMode = GetMode};
@@ -171,8 +194,11 @@ static void Resume(void)
     assert(TurboS3Entry(NULL, &services) == EFI_SUCCESS);
 }
 
+static unsigned caseNumber;
+
 static void Init(size_t count)
 {
+    ++caseNumber;
     memset(&test, 0, sizeof(test));
     memset(diagPage, 0, sizeof(diagPage));
     memcpy(diagPage, S3_DIAG_MAGIC, sizeof(S3_DIAG_MAGIC) - 1);
@@ -194,19 +220,121 @@ static void Init(size_t count)
 static void ExpectSkipped(void)
 {
     Resume();
+    if (test.MailboxCommands || test.Writes)
+        fprintf(stderr, "skip failed at case %u: mailbox=%u writes=%u Reserved=%u Uv=%u Enabled=%u NoMp=%u\n",
+            caseNumber, test.MailboxCommands, test.Writes, test.Settings.Values.Reserved,
+            test.Settings.Values.Undervolt, test.Settings.Values.Enabled, test.NoMp);
     assert(!test.MailboxCommands && !test.Writes);
 }
 
 // Stage byte, failure code and detail left by the last resume.
 static void ExpectStage(uint8_t stage, uint8_t fail, uint8_t detail)
 {
+    if (diagPage[S3_DIAG_STAGE_OFFSET] != stage || diagPage[S3_DIAG_FAIL_OFFSET] != fail || diagPage[S3_DIAG_DETAIL_OFFSET] != detail) fprintf(stderr, "stage expected %02X/%02X/%02X actual %02X/%02X/%02X`n", stage, fail, detail, diagPage[S3_DIAG_STAGE_OFFSET], diagPage[S3_DIAG_FAIL_OFFSET], diagPage[S3_DIAG_DETAIL_OFFSET]);
     assert(diagPage[S3_DIAG_STAGE_OFFSET] == stage &&
            diagPage[S3_DIAG_FAIL_OFFSET] == fail &&
            diagPage[S3_DIAG_DETAIL_OFFSET] == detail);
 }
 
+static void TestSystemAgent(void)
+{
+    Init(2);
+    test.Settings.Values.Undervolt = UvOff;
+    test.Settings.Values.Reserved = 20;
+    ExpectSkipped();
+
+    Init(2);
+    test.Settings.Values.Undervolt = UvPerSocket;
+    test.Settings.Count = 2;
+    test.Settings.PackageIds[0] = test.Id[0];
+    test.Settings.PackageIds[1] = test.Id[1] + 1;
+    test.Settings.Values.Reserved = 20;
+    ExpectSkipped();
+    ExpectStage(S3DiagPackages, S3DiagSelectFail, 1);
+
+    for (size_t count = 1; count <= 4; count *= 2) {
+        Init(count);
+        test.Settings.Values.Reserved = 20;
+        for (size_t i = 0; i < count; i++)
+            mProfile.Entries[i] = (UV_ENTRY){test.Id[i], {0, 0}, (uint32_t)(-60 + (int)i)};
+        Resume();
+        ExpectStage(S3DiagDone, 0, 0);
+        for (size_t i = 0; i < count; i++) assert(test.SaValue[i] == UvEncode(-60 + (int)i));
+        assert(test.FaultCommands == count && test.Writes == count);
+        Resume();
+        assert(test.FaultCommands == count && test.Writes == count);
+    }
+
+    Init(2);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.Reserved = 20;
+    test.SaValue[1] = UV_OVERRIDE;
+    Resume();
+    ExpectStage(S3DiagProbed, S3DiagPreviousFail, 1);
+    assert(test.FaultCommands == 0 && test.Writes == 0);
+
+    Init(2);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.Reserved = 20;
+    test.AbortWrite = 2;
+    Resume();
+    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
+    assert(test.Writes == 4 && !test.SaValue[0] && !test.SaValue[1]);
+
+    Init(2);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.Reserved = 20;
+    test.UnknownFault = 2;
+    Resume();
+    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
+    assert(test.Writes == 2 && !test.SaValue[0] && !test.SaValue[1]);
+
+    Init(2);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.Reserved = 20;
+    test.RejectFault = 2;
+    Resume();
+    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
+    assert(test.Writes == 2 && !test.SaValue[0] && !test.SaValue[1]);
+
+    Init(2);
+    test.NoMp = 1;
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.All[0] = 30;
+    test.Settings.Values.Reserved = 20;
+    test.RejectFault = 1;
+    Resume();
+    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
+    assert(test.Writes == 2 && test.Values[0][0] == 0x135 && !test.SaValue[0]);
+
+    Init(1);
+    test.CoreResetsSa = 1;
+    test.SaValue[0] = UvEncode(-20);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.All[0] = 30;
+    test.Settings.Values.Reserved = 20;
+    Resume();
+    ExpectStage(S3DiagDone, 0, 0);
+    assert(test.Writes == 2 && test.SaValue[0] == UvEncode(-20));
+
+    for (int reject = 0; reject <= 1; ++reject) {
+        Init(1);
+        test.CoreResetsSa = 1;
+        test.SaValue[0] = UvEncode(-25);
+        test.Settings.Values.Undervolt = UvAll;
+        test.Settings.Values.All[0] = 30;
+        test.RejectWrite = reject;
+        Resume();
+        if (reject) ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
+        else ExpectStage(S3DiagDone, 0, 0);
+        assert(test.SaValue[0] == UvEncode(-25) && !test.FaultCommands);
+        assert(test.Values[0][0] == (reject ? 0x135 : UvEncode(-30) | 0x135));
+    }
+}
+
 int main(void)
 {
+    TestSystemAgent();
     for (size_t count = 1; count <= 4; count *= 2) {
         Init(count);
         test.VariableStatus = EFI_NOT_FOUND;
@@ -229,8 +357,10 @@ int main(void)
     test.Settings.PackageIds[1] = test.Id[0];
     test.Settings.Values.Socket[0][1] = 30;
     test.Settings.Values.Socket[1][0] = 60;
+    test.Settings.Values.Reserved = 20;
     Resume();
-    assert(test.Writes == 2 && test.Values[1][1] == UvEncode(-30) &&
+    assert(test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
+    assert(test.Writes == 4 && test.Values[1][1] == UvEncode(-30) &&
            test.Values[0][0] == (UvEncode(-60) | 0x135));
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
@@ -244,13 +374,13 @@ int main(void)
     Init(2); test.Signature++; ExpectSkipped();
     ExpectStage(S3DiagPackages, S3DiagProbeFail, 0);
     Init(2); test.Microcode = 1; Resume();
-    assert(test.Writes == 6 && test.Values[0][0] == (UvEncode(-50) | 0x135));
+    assert(test.Writes == 4 && test.Values[0][0] == (UvEncode(-50) | 0x135));
     ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.Microcode = 1; test.RejectWrite = 1; Resume();
-    assert(test.Writes == 1 && test.Values[0][0] == 0x135);
+    assert(test.Writes == 2 && test.Values[0][0] == 0x135);
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
     Init(2); test.Locked = 1; Resume();
-    assert(!test.Locked && test.Writes == 4); // OC lock is cleared like on a normal boot
+    assert(test.Locked && test.Writes == 4); // OC lock is restored after programming
     ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.NoMp = 1; Resume();
     assert(test.Writes == 2); // local restore of the package running the PEIM
@@ -262,29 +392,40 @@ int main(void)
     // Without variable services the baked image profile still restores; the stage page stays dark.
     Init(2); test.NoVariables = 1; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
-    // The PEIM records the package power limit it sees: 200 W at 1/8 W units.
-    Init(2); test.PowerLimit = 200 * 8; Resume();
-    assert(diagPage[S3_DIAG_POWER_OFFSET] == 0x40 && diagPage[S3_DIAG_POWER_OFFSET + 1] == 0x06);
-    // After the restore it re-raises RAPL with the distinctive 198/248 W values.
     Init(2); Resume();
-    assert((test.PowerLimit & 0x7FFF) == 198 * 8);
     // Page lookup by magic for the no-variable resume path.
-    assert(FindDiag(diagPage, sizeof(diagPage)) == diagPage);
+    static const PEI_SERVICES noHobs = {.LocatePpi = Locate, .GetBootMode = GetMode};
+    const PEI_SERVICES *local = &noHobs;
+    assert(FindDiag(&local, diagPage, sizeof(diagPage)) == diagPage);
     uint8_t blank[S3_DIAG_PAGE_SIZE] = {0};
-    assert(FindDiag(blank, sizeof(blank)) == NULL);
+    assert(FindDiag(&local, blank, sizeof(blank)) == NULL);
+    // With a HOB list only pages of RAM memory HOBs are scanned.
+    static const PEI_SERVICES withHobs = {.LocatePpi = Locate, .GetBootMode = GetMode, .GetHobList = GetHobs};
+    const PEI_SERVICES *hobServices = &withHobs;
+    _Alignas(8) uint8_t hobs[sizeof(MEMORY_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *memory = (void *)hobs;
+    *memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)blank, .Length = sizeof(blank), .MemoryType = 7};
+    *(HOB_HEADER *)(hobs + sizeof(MEMORY_HOB)) = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = hobs;
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    memory->Base = (uintptr_t)diagPage;
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
+    mockHobList = NULL;
     Init(2); test.Settings.Version++; ExpectSkipped();
     ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);
     Init(2); test.Settings.Values.Enabled = 0; ExpectSkipped();
-    ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);
+    ExpectStage(S3DiagResume, 0, 0); // deliberately disabled, not a failure
     Init(2); test.Settings.Values.Undervolt = UvOff; ExpectSkipped();
-    ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);
-    Init(2); test.Settings.Values.Reserved = 1; ExpectSkipped();
-    ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);
+    ExpectStage(S3DiagResume, 0, 0);
+    Init(2); test.Settings.Values.Reserved = 1; Resume();
+    assert(test.Writes == 4);
+    ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.Id[1] = test.Id[0]; ExpectSkipped();
     ExpectStage(S3DiagPackages, S3DiagProbeFail, 1);
     Init(2); mProfile.Count = 4; ExpectSkipped();
     ExpectStage(S3DiagSettings, S3DiagPackagesFail, 1);
-    Init(2); mProfile.Entries[1].Mv[1] = -126; ExpectSkipped();
+    Init(2); mProfile.Entries[1].Mv[1] = -151; ExpectSkipped();
     ExpectStage(S3DiagPackages, S3DiagSelectFail, 1);
     Init(2); test.Busy = 1; ExpectSkipped();
     ExpectStage(S3DiagProbed, S3DiagPreviousFail, 0);

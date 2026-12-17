@@ -13,18 +13,10 @@ internal static class S3DiagReader
     internal const string VariableName = "XV3S3Diag";
     internal const string VariableGuid = "{7B2C4E19-5D83-4A6F-9127-D46E385BA0C7}";
 
-    private const int PageWordCount = 10;
+    private const int PageWordCount = 256;
     private const int StageOffset = 8;
     private const int FailOffset = 9;
     private const int DetailOffset = 10;
-    private const int ScriptOffset = 16;
-    private const int PowerOffset = 12;
-    private const int PowerAfterOffset = 20;
-    private const int LateOffset = 24;
-    private const int LateAfterOffset = 28;
-    private const int StackOffset = 32;
-    private const int ReturnOffset = 36;
-    private const uint ScriptMarker = 0x53424447; // "SBDG", written by the S3 boot script
     private const int ErrorEnvironmentVariableNotFound = 203;
     private const int ErrorPrivilegeNotHeld = 1314;
     private const int ErrorNotAllAssigned = 1300;
@@ -63,27 +55,46 @@ internal static class S3DiagReader
 
         byte stage = page[StageOffset];
         byte fail = page[FailOffset];
-        uint script = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(ScriptOffset));
-        uint power = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(PowerOffset));
-        uint powerAfter = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(PowerAfterOffset));
-        uint late = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(LateOffset));
-        uint lateAfter = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(LateAfterOffset));
+        // Fixed trace slots (see TurboS3Pei DiagTrace): value/completion/OC_LOCK.
+        string trace = string.Join(" ", new[] { 16, 24, 32, 40, 48, 56 }.Select(slot =>
+            $"0x{slot:X2}=0x{BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(slot)):X8}/" +
+            $"{page[slot + 4]:X2}/{(page[slot + 5] != 0 ? 1 : 0)}"));
         return new S3DiagReading(
             string.Create(CultureInfo.InvariantCulture, $"0x{address:X}"),
             Encoding.ASCII.GetString(page, 0, Magic.Length) == Magic,
             Name(StageNames, stage),
             fail == 0 ? null : Name(FailNames, fail),
             fail == 0 ? null : page[DetailOffset],
-            script == ScriptMarker ? "written" : string.Create(CultureInfo.InvariantCulture, $"0x{script:X8}"),
-            string.Create(CultureInfo.InvariantCulture,
-                $"PL1 {(power & 0x7FFF) / 8.0:0.#} W, PL2 {((power >> 32) & 0x7FFF) / 8.0:0.#} W"),
-            string.Create(CultureInfo.InvariantCulture, $"PL1 {(powerAfter & 0x7FFF) / 8.0:0.#} W"),
-            string.Create(CultureInfo.InvariantCulture, $"late PL1 {(late & 0x7FFF) / 8.0:0.#} W"),
-            string.Create(CultureInfo.InvariantCulture, $"late after PL1 {(lateAfter & 0x7FFF) / 8.0:0.#} W"),
-            string.Create(CultureInfo.InvariantCulture,
-                $"esp=0x{BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(StackOffset)):X8} " +
-                $"ret=0x{BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(ReturnOffset)):X8}"),
+            trace,
+            ReadS3Tables(),
             Convert.ToHexString(page));
+    }
+
+    // Mailbox and uncore rows of the S3 restore tables, dumped by the DXE driver.
+    private static string[] ReadS3Tables()
+    {
+        byte[] buffer = new byte[800];
+        uint length = GetFirmwareEnvironmentVariable(
+            "XV3S3Tables", "{9C41A7E2-3B6D-4F58-8E21-7AC4550D9136}", buffer, (uint)buffer.Length);
+        if (length == 0) return [$"<missing {Marshal.GetLastWin32Error()}>"];
+        if (length < 8) return [$"<short {length}>"];
+        int count = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(buffer), 32u);
+        List<string> rows = Enumerable.Range(0, count).Select(n =>
+        {
+            ReadOnlySpan<byte> entry = buffer.AsSpan(8 + n * 24, 24);
+            return $"T{BinaryPrimitives.ReadUInt32LittleEndian(entry)}:" +
+                $"0x{BinaryPrimitives.ReadUInt32LittleEndian(entry[4..]):X3}:" +
+                $"b{entry[8]}/{entry[9]}=0x{BinaryPrimitives.ReadUInt64LittleEndian(entry[16..]):X16}";
+        }).ToList();
+        if (length >= 800)
+        {
+            // Effective inputs the driver saw: Setup mode and SA, profile SA per socket.
+            rows.Add($"setup mode={BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(776))} " +
+                $"sa={BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(780))} " +
+                $"profileSa=[{string.Join(",", Enumerable.Range(0, 4).Select(s =>
+                    BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(784 + s * 4))))}]");
+        }
+        return rows.ToArray();
     }
 
     internal static FanSensorsReading ReadFanSensors()
@@ -231,5 +242,4 @@ internal sealed record FanSensorsReading(
 }
 
 internal sealed record S3DiagReading(
-    string Address, bool MagicOk, string Stage, string? Fail, byte? Detail, string Script, string Power,
-    string PowerAfter, string Late, string LateAfter, string Context, string Page);
+    string Address, bool MagicOk, string Stage, string? Fail, byte? Detail, string Trace, string[] Tables, string Page);

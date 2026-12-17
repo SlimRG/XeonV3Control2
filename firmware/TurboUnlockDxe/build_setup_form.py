@@ -74,6 +74,12 @@ def generate(output):
             "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.") +
             pack("BBBB", 0x10, 0, limit, 1)) for i, (domain, limit) in enumerate(zip(("Core", "Cache"), limits)))
 
+    def sa_row():
+        limit = int(constants["SETUP_SA_LIMIT"])
+        return opcode(0x07, question(4, "  System Agent reduction (mV)",
+            f"Enter a reduction in mV for the System Agent. {limit} means -{limit} mV, the maximum. Zero leaves it unchanged.") +
+            pack("BBBB", 0x10, 0, limit, 1))
+
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
@@ -101,7 +107,7 @@ def generate(output):
     forms += show_if(0, 1)
     forms += one_of(1, "Undervolt", "Use the BIOS image profile, disable offsets, or set Core and Cache for all CPUs or each CPU separately. Only the image profile can enable Bug FIVR.",
                     ((0, "BIOS image profile"), (1, "Disabled"), (2, "All CPUs"), (3, "Per CPU")), 0, per_socket=3)
-    forms += show_if(1, 2) + reductions(5, "  All CPUs") + end
+    forms += show_if(1, 2) + reductions(5, "  All CPUs") + sa_row() + end
     forms += show_if(1, 3)
     slot_conditions = []
     for i in range(sockets):

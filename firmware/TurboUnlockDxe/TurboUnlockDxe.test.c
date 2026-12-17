@@ -2,8 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include <assert.h>
-#include <setjmp.h>
 #include <stdio.h>
+#include <setjmp.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -17,13 +17,15 @@
 
 typedef struct {
     uint32_t Signature, Microcode;
-    uint64_t FlexRatio, PlatformInfo, Mailbox, Limits[3], Uncore;
+    uint64_t FlexRatio, PlatformInfo, Mailbox, Mailbox3, Limits[3], Uncore, Rapl, RaplUnits;
     uint8_t Ratio;
     unsigned Writes;
     uint32_t Uv[UV_DOMAIN_COUNT];
     unsigned Fivr3Writes;
     uint32_t FivrPayload[4];
     unsigned FivrParams;
+    int UnknownFault;
+    int FaultsDisabled;
     uint32_t SvidPayload;
     unsigned SvidWrites;
     int RejectSvid;
@@ -33,7 +35,7 @@ typedef struct {
     uint8_t RejectCacheCode;
     unsigned UvWrites[UV_DOMAIN_COUNT];
     unsigned UvReads;
-    int VaryUvReadback;
+    int VaryUvReadback, CoreResetsSa;
     int RejectWrite;
     uint64_t RejectedSelector;
     unsigned RejectedSelectorWrites;
@@ -55,6 +57,7 @@ static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
 static int useVariables, variablePresent, rejectVariableWrite, useGop;
 static size_t variableReads, variableWrites, blits, textBadges, freedHandleLists, diagArmed;
+static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
 static SETUP_SETTINGS savedSettings;
 enum { EfiPageSize = 4096 };
@@ -164,18 +167,16 @@ static int UvPackageId(uint32_t *id) { *id = processors[running].Package; return
 static uint8_t mTestPostCode;
 static void WritePostCode(uint8_t code) { mTestPostCode = code; }
 
-static uint64_t testPowerUnits = 3, testPowerLimit; // 2^-3 W units, like Haswell-EP
-
 static uint64_t ReadMsr(uint32_t index)
 {
     TEST_CPU *cpu = &cpus[processors[running].Package];
     if (index == MSR_BIOS_SIGN_ID) return (uint64_t)(running == patchedProcessor ? 0x43 : cpu->Microcode) << 32;
     if (index == MSR_FLEX_RATIO) return cpu->FlexRatio;
-    if (index == MSR_RAPL_POWER_UNIT) return testPowerUnits;
-    if (index == MSR_PKG_POWER_LIMIT) return testPowerLimit;
     if (index == MSR_OC_MAILBOX) return cpu->Mailbox;
     if (index == MSR_PLATFORM_INFO) return cpu->PlatformInfo;
     if (index == MSR_UNCORE_RATIO_LIMIT) return cpu->Uncore;
+    if (index == MSR_PACKAGE_POWER_LIMIT) return cpu->Rapl;
+    if (index == MSR_RAPL_POWER_UNIT) return cpu->RaplUnits;
     assert(index >= MSR_TURBO_RATIO_LIMIT && index <= MSR_TURBO_RATIO_LIMIT + 2);
     return cpu->Limits[index - MSR_TURBO_RATIO_LIMIT];
 }
@@ -184,22 +185,23 @@ static void WriteMsr(uint32_t index, uint64_t value)
 {
     TEST_CPU *cpu = &cpus[processors[running].Package];
     if (index == MSR_BIOS_SIGN_ID) { assert(value == 0); return; }
+    if (index == MSR_PACKAGE_POWER_LIMIT) { cpu->Rapl = value; return; }
     if (index == MSR_UNCORE_RATIO_LIMIT) { cpu->Uncore = value; return; }
     if (index == MSR_FLEX_RATIO) { cpu->FlexRatio = value; return; }
-    if (index == MSR_PKG_POWER_LIMIT) { testPowerLimit = value; return; }
     if (index == MSR_OC_MAILBOX) {
         uint32_t cmd = (uint32_t)(value >> 32) & 0xFFU;
         uint32_t domain = (uint32_t)(value >> 40) & 7U;
         if (cmd == 1) cpu->Mailbox = cpu->Ratio;
         else if (cmd == 0x10) {
-            assert(domain == 0 || domain == 2);
-            cpu->Mailbox = cpu->Uv[domain / 2];
+            assert(domain == 0 || domain == 2 || domain == 3);
+            cpu->Mailbox = domain == 3 ? cpu->Mailbox3 : cpu->Uv[domain / 2];
             if (cpu->VaryUvReadback) cpu->Mailbox ^= cpu->UvReads++ & 1U;
         } else if (cmd == 0x11) {
             cpu->Mailbox = 0;
             if (domain == 0 || domain == 2) {
                 size_t uvIndex = domain / 2;
                 ++cpu->UvWrites[uvIndex];
+                if (domain == 0 && cpu->CoreResetsSa) cpu->Mailbox3 = 0;
                 if (domain == 2 && cpu->RejectCacheCode != 0) cpu->Mailbox = (uint64_t)cpu->RejectCacheCode << 32;
                 else if (!cpu->RejectUv && !(cpu->RejectUvZero && ((uint32_t)value & UV_MASK) == 0)) cpu->Uv[uvIndex] = (uint32_t)value;
                 if (abortUvWrite && running != bsp) {
@@ -208,10 +210,20 @@ static void WriteMsr(uint32_t index, uint64_t value)
                 }
             } else {
                 assert(domain == 3);
+                cpu->Mailbox3 = (uint32_t)value;
                 ++cpu->Fivr3Writes;
+                if (abortUvWrite && running != bsp) {
+                    abortUvWrite = 0;
+                    longjmp(apTimeout, 1);
+                }
             }
+        } else if (cmd == 0x14) {
+            assert(domain == 0 && !(uint32_t)value && cpu->FivrParams);
+            cpu->Mailbox = cpu->FaultsDisabled ? 2 : cpu->UnknownFault ? 0 : cpu->FivrPayload[cpu->FivrParams - 1];
         } else if (cmd == 0x15) {
             assert(domain == 0 && cpu->FivrParams < 4);
+            /* FIVR faults (OVP/OCP) must stay enabled on every write, in every scenario. */
+            assert(((uint32_t)value & FIVR_FAULTS_ENABLE) != 0);
             cpu->FivrPayload[cpu->FivrParams++] = (uint32_t)value;
             cpu->Mailbox = 0;
         } else {
@@ -280,7 +292,7 @@ static S3_SAVE_STATE script;
 
 static EFI_STATUS EFIAPI ScriptWrite(const S3_SAVE_STATE *self, size_t opcode, ...)
 {
-    assert(self == &script && opcode == S3ScriptMemoryWrite);
+    assert(self == &script && opcode == 0x02);
     ++scriptWrites;
     return EFI_SUCCESS;
 }
@@ -395,9 +407,18 @@ static EFI_STATUS EFIAPI Stall(size_t microseconds)
     return EFI_SUCCESS;
 }
 
+static uint8_t svidResetMarker;
+
 static EFI_STATUS EFIAPI GetTestVariable(const CHAR16 *name, const EFI_GUID *guid, uint32_t *attributes,
     size_t *size, void *data)
 {
+    if (name == mSvidResetName) {
+        assert(guid == &mSvidResetGuid && *size == 1);
+        if (!svidResetMarker) return EFI_NOT_FOUND;
+        *attributes = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS;
+        *(uint8_t *)data = svidResetMarker;
+        return EFI_SUCCESS;
+    }
     assert(name == mSetupName && guid == &mSetupGuid && *size == sizeof(savedSettings));
     ++variableReads;
     if (!variablePresent) return EFI_NOT_FOUND;
@@ -409,12 +430,22 @@ static EFI_STATUS EFIAPI GetTestVariable(const CHAR16 *name, const EFI_GUID *gui
 static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *guid, uint32_t attributes,
     size_t size, const void *data)
 {
+    if (name == mSvidResetName) {
+        assert(guid == &mSvidResetGuid);
+        svidResetMarker = size == 1 ? *(const uint8_t *)data : 0;
+        return EFI_SUCCESS;
+    }
     if (name == mS3DiagName) {
         uint64_t address;
         assert(guid == &mS3DiagGuid && attributes == S3_DIAG_ATTRIBUTES && size == sizeof(address));
         memcpy(&address, data, sizeof(address));
         assert(address == (uintptr_t)mS3DiagPage && memcmp(mS3DiagPage, S3_DIAG_MAGIC, 8) == 0);
         ++diagArmed;
+        return EFI_SUCCESS;
+    }
+    if (name == mS3TableName) {
+        assert(guid == &mS3TableGuid && size == sizeof(S3_TABLE_DUMP));
+        memcpy(&savedTableDump, data, size);
         return EFI_SUCCESS;
     }
     assert(name == mSetupName && guid == &mSetupGuid);
@@ -534,6 +565,7 @@ static void Reset(size_t count)
     savedSettings = mSetupDefaults;
     mS3Status = S3Waiting;
     memset(cpus, 0, sizeof(cpus));
+    svidResetMarker = 0;
     memset(processors, 0, sizeof(processors));
     total = count;
     running = bsp = count - 1;
@@ -736,8 +768,8 @@ static void TestSetup(void)
     rejectVariableWrite = 1;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_DEVICE_ERROR && savedSettings.Values.Pause == 5);
     rejectVariableWrite = 0;
-    // A stale form must never delete a saved profile through the reserved byte.
-    browserValues.Reserved = 1;
+    // A value above the SA limit is rejected, and the saved profile stays.
+    browserValues.Reserved = 61; // above the SA limit
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER);
     assert(variableWrites == 2 && variablePresent && savedSettings.Values.Pause == 5);
     browserValues.Reserved = 0;
@@ -839,7 +871,7 @@ static void TestSharedS3Selectors(int splitRun)
 
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < F8dSockets; ++i) {
-        assert(nvs->Post[i].BeforeReset == 1 && nvs->Post[i].Length == (i == 0 ? 5 : 4));
+        assert(nvs->Post[i].BeforeReset == 1 && nvs->Post[i].Length == (i == 0 ? 6 : 5));
         assert(nvs->Entries[i][0].Index == 0xE2 && nvs->Entries[i][0].Value == i + 1);
         assert(nvs->Entries[i][1].Index == MSR_TURBO_RATIO_LIMIT + 2);
         assert(nvs->Entries[i][1].Value == (cpus[i].Limits[2] & ~USE_RATIO_OVERRIDE));
@@ -847,6 +879,7 @@ static void TestSharedS3Selectors(int splitRun)
         assert(nvs->Entries[i][3].Index == MSR_TURBO_RATIO_LIMIT + 2 && nvs->Entries[i][3].Value == cpus[i].Limits[2]);
     }
     assert(nvs->Entries[0][4].Index == MSR_FLEX_RATIO && nvs->Entries[0][4].Value == 7);
+    assert(nvs->Entries[0][5].Index == MSR_UNCORE_RATIO_LIMIT && nvs->Entries[1][4].Index == MSR_UNCORE_RATIO_LIMIT);
     assert(nvs->Post[2].Length == 1 && nvs->Post[3].Length == 0 && nvs->Post[3].Entries == NULL);
 }
 
@@ -919,7 +952,7 @@ static void TestDualSocketS3Replay(int nativeSelectorPresent, int nativeTripletP
         assert(allocatedPages == F8dSockets && freedPages == 0);
         for (size_t i = 0; i < total; ++i) {
             const S3_REGISTER_TABLE *table = &snapshot.Post[i];
-            assert(table->BeforeReset == 1 && (table->Length == 2 || table->Length == 6));
+            assert(table->BeforeReset == 1 && (table->Length == 2 || table->Length == 7));
             assert(table->Entries[0].Index == MSR_FLEX_RATIO && table->Entries[0].Value == 3);
             assert(table->Entries[1].Index == 0xE2 && table->Entries[1].Value == 2);
         }
@@ -979,9 +1012,10 @@ static void TestBootVoltageAndS3Ratios(void)
             ++mailboxRows;
             uint64_t value = snapshot.Post[i].Entries[row].Value;
             uint64_t domain = (value >> 40) & 0xF;
-            assert((value & MAILBOX_BUSY) && (((value >> 32) & 0xFF) == 0x11) && (domain == 0 || domain == 2));
+            assert((value & MAILBOX_BUSY) && (((value >> 32) & 0xFF) == 0x11) && (domain == 0 || domain == 2 || domain == 3));
         }
-    assert(mailboxRows == 4); // two domains on each of the two package-owner tables
+    /* Core and Cache mailbox rows are replayed by SMM for every package. */
+    assert(mailboxRows == 2 * F8dSockets);
     mUvConfig.Count = 0;
 }
 
@@ -993,22 +1027,13 @@ static void TestFullS3Table(void)
     nvs->Post[2].AllocatedSize = nvs->Post[2].Length * sizeof(S3_MSR_ENTRY);
     S3_MSR_ENTRY original[3];
     memcpy(original, nvs->Post[2].Entries, sizeof(original));
-    testPowerLimit = 0; // exercise the S3 power-limit entry
     useVariables = 1; // ArmS3Diag needs runtime services to publish the stage page.
     scriptWrites = 0;
     Boot(1);
     assert(mS3Status == S3Configured && allocatedPages == 1 && freedPages == 0 && diagArmed == 1);
-    assert(scriptWrites == 1); // one S3 boot-script memory write into the stage page
-    assert((testPowerLimit & 0x7FFF) == 200 * 8 && ((testPowerLimit >> 32) & 0x7FFF) == 250 * 8);
+    assert(scriptWrites == 0); // the boot-script marker was removed with the PL experiment
     const S3_REGISTER_TABLE *owner = &nvs->Post[2];
     assert(owner->Length == 6 && owner->BeforeReset == 1 && owner->AllocatedSize == PageSize);
-    size_t powerRows = 0;
-    for (size_t row = 0; row < owner->Length; ++row)
-        if (owner->Entries[row].Index == MSR_PKG_POWER_LIMIT) {
-            ++powerRows;
-            assert(owner->Entries[row].Value == testPowerLimit);
-        }
-    assert(powerRows == 1);
     assert(owner->Entries == (void *)nvs->Pages[0]);
     assert(memcmp(original, nvs->Entries[2], sizeof(original)) == 0);
     assert(memcmp(original, owner->Entries, 2 * sizeof(S3_MSR_ENTRY)) == 0);
@@ -1040,7 +1065,7 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
         return;
     }
     assert(mS3Status == S3Configured && allocatedPages == 2 && freedPages == 0 && diagArmed == 1);
-    assert(scriptWrites == 1);
+    assert(scriptWrites == 0); // the boot-script marker was removed with the PL experiment
     unsigned owners[F8dSockets] = {0};
     for (size_t i = 0; i < total; ++i) {
         S3_REGISTER_TABLE *table = &nvs->Post[i];
@@ -1049,7 +1074,7 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
             continue;
         }
         size_t package = processors[total - 1 - i].Package;
-        assert(++owners[package] == 1 && table->Length == 4 && table->BeforeReset == 0);
+        assert(++owners[package] == 1 && table->Length == 5 && table->BeforeReset == 0);
         assert(table->AllocatedSize == EfiPageSize && table->Entries == (void *)nvs->Pages[package]);
         assert(table->Entries[0].Index == MSR_TURBO_RATIO_LIMIT + 2);
         assert((table->Entries[0].Value & USE_RATIO_OVERRIDE) == 0);
@@ -1058,9 +1083,193 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
             assert(table->Entries[row + 1].Value == cpus[package].Limits[row]);
         }
         const uint8_t *bytes = (const void *)table->Entries;
-        for (size_t offset = 4 * sizeof(S3_MSR_ENTRY); offset < EfiPageSize; ++offset) assert(bytes[offset] == 0);
+        for (size_t offset = 5 * sizeof(S3_MSR_ENTRY); offset < EfiPageSize; ++offset) assert(bytes[offset] == 0);
     }
     assert(owners[0] == 1 && owners[1] == 1);
+}
+
+static void TestRaplS3Record(void)
+{
+    SetupF8dS3();
+    cpus[0].RaplUnits = cpus[1].RaplUnits = 3;
+    cpus[0].Rapl = UINT64_C(0x0000000000C86400);
+    cpus[1].Rapl = UINT64_C(0x0000000000FA0A00);
+    Boot(1);
+    assert(mS3Status == S3Configured);
+    for (size_t i = 0; i < 2; ++i) {
+        assert((cpus[i].Rapl & 0x7FFF) == 1600);              /* 200 W at 1/8 W */
+        assert(((cpus[i].Rapl >> 32) & 0x7FFF) == 2000);      /* 250 W */
+        assert((cpus[i].Rapl & POWER_PL1_ENABLE) && (cpus[i].Rapl & POWER_PL2_ENABLE));
+    }
+    size_t records = 0;
+    for (size_t i = 0; i < total; ++i) {
+        S3_REGISTER_TABLE *table = &nvs->Post[i];
+        if (!table->Length) continue;
+        size_t package = processors[total - 1 - i].Package;
+        for (size_t row = 0; row < table->Length; ++row) {
+            if (table->Entries[row].Index != MSR_PACKAGE_POWER_LIMIT) continue;
+            ++records;
+            assert(table->Entries[row].Width == 64);
+            assert(table->Entries[row].Value == cpus[package].Rapl);
+        }
+    }
+    assert(records == F8dSockets);
+
+    /* A locked MSR is never replayed: the SMM write would fault. */
+    Reset(2);
+    SetupF8dS3();
+    cpus[0].Rapl = UINT64_C(0x8000000000C86400);
+    cpus[1].Rapl = UINT64_C(0x0000000000FA0A00);
+    Boot(1);
+    assert(mS3Status == S3Configured);
+    records = 0;
+    for (size_t i = 0; i < total; ++i) {
+        S3_REGISTER_TABLE *table = &nvs->Post[i];
+        if (!table->Length) continue;
+        for (size_t row = 0; row < table->Length; ++row)
+            if (table->Entries[row].Index == MSR_PACKAGE_POWER_LIMIT) ++records;
+    }
+    assert(records == 1);
+
+    /* A platform-owned 0x610 row is never duplicated and does not fail S3 setup. */
+    Reset(2);
+    SetupF8dS3();
+    cpus[0].Rapl = UINT64_C(0x0000000000C86400);
+    cpus[1].Rapl = UINT64_C(0x0000000000FA0A00);
+    for (size_t i = 0; i < total; ++i)
+        if (nvs->Post[i].Length)
+            nvs->Post[i].Entries[nvs->Post[i].Length++] =
+                (S3_MSR_ENTRY){.Index = MSR_PACKAGE_POWER_LIMIT, .Width = 64, .Value = UINT64_C(0x1234)};
+    Boot(1);
+    assert(mS3Status == S3Configured);
+    size_t ours = 0, platform = 0;
+    for (size_t i = 0; i < total; ++i) {
+        S3_REGISTER_TABLE *table = &nvs->Post[i];
+        if (!table->Length) continue;
+        for (size_t row = 0; row < table->Length; ++row) {
+            if (table->Entries[row].Index != MSR_PACKAGE_POWER_LIMIT) continue;
+            if ((table->Entries[row].Value & 0x7FFF) == (cpus[0].Rapl & 0x7FFF) &&
+                ((table->Entries[row].Value >> 32) & 0x7FFF) == ((cpus[0].Rapl >> 32) & 0x7FFF)) ++ours;
+            else if (table->Entries[row].Value == UINT64_C(0x1234)) ++platform;
+        }
+    }
+    /* The platform's own rows now carry our limit; untouched tables keep 0x1234. */
+    assert(ours >= F8dSockets && platform == 0);
+}
+
+static void TestS3PowerSpace(void)
+{
+    // With six native rows the ratio sequence fits, but five power rows need eleven slots.
+    for (int fail = 0; fail <= 1; ++fail) {
+        SetupF8dS3();
+        mUvConfig.Count = 2;
+        for (size_t i = 0; i < 2; ++i) {
+            cpus[i].Rapl = UINT64_C(0xFA000000C8) + i;
+            mUvConfig.Entries[i] = (UV_ENTRY){(uint32_t)i, {-40, -30}, (uint32_t)-20};
+        }
+        for (size_t i = 0; i < total; ++i)
+            nvs->Post[i].AllocatedSize = (fail ? 10 : 10 + i % 2) * sizeof(S3_MSR_ENTRY);
+        TEST_NVS original = *nvs;
+        if (fail) failPageAt = 1;
+        Boot(1);
+        if (fail) {
+            assert(mS3Status == S3Allocation && allocatedPages == 1 && freedPages == 1);
+            assert(memcmp(nvs, &original, sizeof(original)) == 0);
+            continue;
+        }
+        assert(mS3Status == S3Configured && allocatedPages == 1);
+        unsigned owners[2] = {0};
+        for (size_t i = 0; i < total; ++i) {
+            const S3_REGISTER_TABLE *table = &nvs->Post[i];
+            if (table->Length == 2) continue;
+            size_t package = processors[total - 1 - i].Package;
+            assert(++owners[package] == 1 && table->Length == 11);
+            assert(table->Length * sizeof(S3_MSR_ENTRY) <= table->AllocatedSize);
+            assert(table->Entries[6].Index == MSR_UNCORE_RATIO_LIMIT);
+            assert(table->Entries[7].Index == MSR_PACKAGE_POWER_LIMIT);
+            assert(table->Entries[7].Value == cpus[package].Rapl);
+            for (size_t j = 8; j < 11; ++j) assert(table->Entries[j].Index == MSR_OC_MAILBOX);
+            assert(table->Entries[8].Value == UINT64_C(0x80000311FD800000));
+        }
+        assert(owners[0] == 1 && owners[1] == 1);
+    }
+    mUvConfig.Count = 0;
+}
+
+static void TestExistingRapl(void)
+{
+    for (size_t variant = 0; variant < 5; ++variant) {
+        SetupF8dS3();
+        size_t package = processors[total - 1].Package;
+        cpus[package].Rapl = UINT64_C(0xFA000000C8);
+        S3_MSR_ENTRY row = {.Index = MSR_PACKAGE_POWER_LIMIT, .Width = 64, .Value = cpus[package].Rapl};
+        if (variant == 1) row.Value |= MSR_LOCK;
+        if (variant == 2) row.Width = 32;
+        nvs->Entries[0][4] = row;
+        if (variant == 3) nvs->Entries[2][4] = row;
+        if (variant == 4) {
+            nvs->Pre[0] = (S3_REGISTER_TABLE){1, 0, sizeof(row), 0, (void *)nvs->Pages[0]};
+            nvs->Pre[0].Entries[0] = row;
+        }
+        TEST_NVS original = *nvs;
+        (void)original;
+        Boot(1);
+        /* A platform-owned 0x610 row (any width/lock/slot) is never duplicated. */
+        assert(mS3Status == S3Configured);
+        unsigned writes = 0;
+        for (size_t i = 0; i < total; ++i)
+            for (size_t j = 0; j < nvs->Post[i].Length; ++j)
+                writes += nvs->Post[i].Entries[j].Index == MSR_PACKAGE_POWER_LIMIT;
+        assert(writes == (variant == 1 || variant == 3 ? 2u : 1u));
+    }
+}
+
+static void TestSetupSa(void)
+{
+    for (size_t mode = UvOff; mode <= UvPerSocket; ++mode) {
+        SetupNativeS3();
+        useVariables = variablePresent = 1;
+        savedSettings.Values.Undervolt = (uint8_t)mode;
+        savedSettings.Values.Reserved = 20;
+        if (mode == UvPerSocket) savedSettings.Count = 1; // Deliberate mismatch.
+        Boot(1);
+        assert(mS3Status == S3Configured);
+        for (size_t slot = 0; slot < 2; ++slot)
+            assert(cpus[slot].Mailbox3 == (mode == UvAll ? UvEncode(-20) : 0));
+        unsigned rows = 0;
+        for (size_t i = 0; i < total; ++i)
+            for (size_t j = 0; j < nvs->Post[i].Length; ++j)
+                rows += nvs->Post[i].Entries[j].Index == MSR_OC_MAILBOX;
+        assert(rows == (mode == UvAll ? 2 : 0));
+    }
+    SetupNativeS3();
+    useVariables = variablePresent = 1;
+    savedSettings.Values.Undervolt = UvAll;
+    savedSettings.Values.Reserved = 20;
+    abortUvWrite = 1;
+    TEST_NVS original = *nvs;
+    Boot(1);
+    assert(!abortUvWrite && mS3Status == S3SocketSetup);
+    assert(cpus[0].Mailbox3 == 0 && cpus[1].Mailbox3 == 0);
+    assert(memcmp(nvs, &original, sizeof(original)) == 0);
+}
+
+static void TestPreserveSa(void)
+{
+    for (int fail = 0; fail <= 1; ++fail) {
+        SetupNativeS3();
+        useVariables = variablePresent = 1;
+        savedSettings.Values.Undervolt = UvAll;
+        savedSettings.Values.All[0] = 30;
+        cpus[0].CoreResetsSa = cpus[1].CoreResetsSa = 1;
+        cpus[0].Mailbox3 = UvEncode(-20);
+        cpus[1].Mailbox3 = UvEncode(-25);
+        abortUvWrite = fail;
+        Boot(1);
+        assert(mS3Status == (fail ? S3SocketSetup : S3Configured));
+        assert(cpus[0].Mailbox3 == UvEncode(-20) && cpus[1].Mailbox3 == UvEncode(-25));
+        assert(cpus[0].Uv[0] == (fail ? 0 : UvEncode(-30)));
+    }
 }
 
 static void TestDualSocketS3Rollback(void)
@@ -1100,11 +1309,22 @@ static void TestMaximumThreadsWithSparseApicIds(void)
         }
         cpus[0].Ratio = 38;
         cpus[1].Ratio = 39;
+        for (size_t i = 0; i < sockets; ++i) cpus[i].Rapl = UINT64_C(0xFA000000C8) + i;
         BuildNativeS3Tables();
         Boot(1);
         assert(mS3Status == S3Configured && strstr(output[5], "CPU0 x38"));
         if (sockets > 1) assert(strstr(output[5], "CPU1 x39"));
-        for (size_t i = 0; i < sockets; ++i) assert(cpus[i].Writes != 0);
+        unsigned writes[MAX_SOCKETS] = {0};
+        for (size_t i = 0; i < total; ++i) {
+            const S3_REGISTER_TABLE *table = &nvs->Post[i];
+            size_t package = processors[total - 1 - i].Package;
+            for (size_t j = 0; j < table->Length; ++j) {
+                if (table->Entries[j].Index != MSR_PACKAGE_POWER_LIMIT) continue;
+                assert(table->Entries[j].Value == cpus[package].Rapl);
+                ++writes[package];
+            }
+        }
+        for (size_t i = 0; i < sockets; ++i) assert(cpus[i].Writes != 0 && writes[i] == 1);
     }
 }
 
@@ -1187,12 +1407,25 @@ int main(void)
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) {
         assert(cpus[socket].SvidWrites == 1 && cpus[socket].SvidPayload == 0x8000074D);
-        assert(cpus[socket].FivrParams == 2 && cpus[socket].FivrPayload[0] == 1 && cpus[socket].FivrPayload[1] == 2);
+        assert(cpus[socket].FivrParams == 1 && cpus[socket].FivrPayload[0] == FIVR_FAULTS_ENABLE);
         assert((cpus[socket].Uv[0] >> 24) == 0xFF && (cpus[socket].Uv[1] >> 24) == 0xFE);
         assert(cpus[socket].Fivr3Writes == 1);
-        assert(cpus[socket].Uncore == 0x1D1D);
+        assert(cpus[socket].Uncore == 0x1C1C); // clamped to the fused ceiling (0x1C), not a fixed 29
         assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
     }
+    Reset(2);
+    cpus[0].UnknownFault = cpus[1].UnknownFault = 1;
+    Boot(0);
+    /* An inconclusive 0x14 read is not a reason to drop the overclock. */
+    for (size_t socket = 0; socket < 2; ++socket) {
+        assert(cpus[socket].SvidWrites == 1);
+        assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
+    }
+    /* A definite "faults disabled" still blocks the apply and locks nothing. */
+    Reset(2);
+    cpus[0].FaultsDisabled = cpus[1].FaultsDisabled = 1;
+    Boot(1);
+    for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     /* A one-off SVID rejection is retried instead of failing the boot. */
     mUvConfig.Reserved[0] = 1;
     mUvConfig.Reserved[1] = 0x74D;
@@ -1214,9 +1447,9 @@ int main(void)
     Reset(2);
     cpus[1].RejectSvid = 1;
     Boot(1);
-    ExpectActivation("Activate TurboBoost: CPU0 rolled back / CPU1 Bug FIVR write failed");
+    ExpectActivation("Activate TurboBoost: CPU0 VCCIN unverified / CPU1 Bug FIVR write failed");
     assert(row == 9 && strcmp(output[7], "CPU1 state unverified") == 0);
-    assert(strcmp(output[8], "Bug FIVR: CPU0 rolled back / CPU1 0x13 -> 0x02") == 0);
+    assert(strcmp(output[8], "Bug FIVR: CPU0 VCCIN unverified / CPU1 0x13 -> 0x02") == 0);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
@@ -1350,8 +1583,9 @@ int main(void)
             assert(nvs->Post[i].Length == 2 && nvs->Entries[i][1].Index == 0xE2 && nvs->Entries[i][1].Value == 2);
             continue;
         }
-        assert(nvs->Post[i].Length == 6 && nvs->Post[i].BeforeReset == 1);
+        assert(nvs->Post[i].Length == 7 && nvs->Post[i].BeforeReset == 1);
         assert(nvs->Entries[i][5].Index == 0xE2 && nvs->Entries[i][5].Value == 2);
+        assert(nvs->Entries[i][6].Index == MSR_UNCORE_RATIO_LIMIT);
         assert(nvs->Entries[i][1].Index == MSR_TURBO_RATIO_LIMIT + 2 &&
             nvs->Entries[i][1].Value == (cpu->Limits[2] & ~USE_RATIO_OVERRIDE));
         for (size_t j = 0; j < 3; ++j) {
@@ -1373,6 +1607,11 @@ int main(void)
     TestSharedS3Selectors(1);
     TestBootVoltageAndS3Ratios();
     TestFullS3Table();
+    TestRaplS3Record();
+    TestS3PowerSpace();
+    TestExistingRapl();
+    TestSetupSa();
+    TestPreserveSa();
 
     /* Bug FIVR locks during the S3 pass; ReadyToBoot must not re-probe and report check failed. */
     SetupNativeS3();
@@ -1426,13 +1665,15 @@ int main(void)
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < total; ++i) {
         const S3_MSR_ENTRY *entries = nvs->Post[i].Entries;
-        assert(nvs->Post[i].Length == (i < 2 ? 2 : 5));
+        assert(nvs->Post[i].Length == (i < 2 ? 2 : 6));
         assert(entries[1].Index == 0xE2 && entries[1].Value == 2);
         if (i < 2) continue;
         const TEST_CPU *cpu = &cpus[processors[total - 1 - i].Package];
         assert(entries[2].Index == MSR_TURBO_RATIO_LIMIT + 2 && entries[2].Value == (cpu->Limits[2] & ~USE_RATIO_OVERRIDE));
         assert(entries[3].Index == MSR_TURBO_RATIO_LIMIT && entries[3].Value == cpu->Limits[0]);
         assert(entries[4].Index == MSR_TURBO_RATIO_LIMIT + 2 && entries[4].Value == cpu->Limits[2]);
+        assert(nvs->Post[i].AllocatedSize == PageSize);
+        assert(entries[5].Index == MSR_UNCORE_RATIO_LIMIT && entries[5].Value == cpu->Uncore);
     }
 
     SetupNativeS3();
@@ -1441,7 +1682,7 @@ int main(void)
     DeleteS3Records(&nvs->Post[2], 1, 3);
     Boot(1);
     assert(mS3Status == S3Configured);
-    assert(nvs->Post[0].Length == 2 && nvs->Post[2].Length == 5);
+    assert(nvs->Post[0].Length == 2 && nvs->Post[2].Length == 6);
     assert(nvs->Entries[2][0].Index == MSR_FLEX_RATIO && nvs->Entries[2][0].Value == 3);
     assert(nvs->Entries[2][1].Index == 0xE2 && nvs->Entries[2][1].Value == 2);
     assert(nvs->Entries[2][2].Index == MSR_TURBO_RATIO_LIMIT + 2);

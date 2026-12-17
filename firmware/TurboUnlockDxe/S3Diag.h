@@ -18,21 +18,10 @@
 #define S3_DIAG_STAGE_OFFSET 8U   /* last stage entered */
 #define S3_DIAG_FAIL_OFFSET 9U    /* 0 = no failure, else S3Diag*Fail code */
 #define S3_DIAG_DETAIL_OFFSET 10U /* failing socket index or check variant */
-// Memory-write record the DXE appends to the S3 boot script. The reader
-// reports it as proof that the script executed during resume.
-#define S3_DIAG_SCRIPT_OFFSET 16U
-#define S3_DIAG_SCRIPT_MARKER 0x53424447U /* "SBDG" */
-// Low dword of MSR 0x610 as seen by the resume PEIM: tells whether the package
-// power limit was already reset before PEI.
-#define S3_DIAG_POWER_OFFSET 12U
-// Low dword of MSR 0x610 read back immediately after the PEIM write.
-#define S3_DIAG_POWER_AFTER_OFFSET 20U
-// MSR 0x610 seen/reset by the late boot-script dispatch checkpoint.
-#define S3_DIAG_LATE_OFFSET 24U
-#define S3_DIAG_LATE_AFTER_OFFSET 28U
-// Stack pointer and return address of the late dispatch: identifies its context.
-#define S3_DIAG_STACK_OFFSET 32U
-#define S3_DIAG_RETURN_OFFSET 36U
+/* MSR 0x610 recorded by the PEIM, little-endian 8 bytes each. The page reader
+   already dumps the whole page, so no ABI change is needed. */
+#define S3_DIAG_POWER_BEFORE_OFFSET 16U
+#define S3_DIAG_POWER_AFTER_OFFSET 24U
 #define S3_DIAG_PAGE_SIZE 4096U
 // Explicitly reserved page address. The DXE tries AllocateAddress here first so
 // the PEIM can find the page without any variable or memory scan. It is kept as
@@ -41,8 +30,8 @@
 // The DXE driver allocates the page from ACPI NVS below 4 GB. When PEI variable
 // services are absent during resume, the PEIM locates it by its magic in this
 // window instead.
-#define S3_DIAG_FALLBACK_BASE 0x78000000U
-#define S3_DIAG_FALLBACK_SIZE 0x04000000U
+#define S3_DIAG_FALLBACK_BASE 0x7A000000U
+#define S3_DIAG_FALLBACK_SIZE 0x01000000U
 #define S3_DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
                             EFI_VARIABLE_RUNTIME_ACCESS)
 
@@ -64,5 +53,9 @@ enum {
 
 static const CHAR16 mS3DiagName[] = {'X', 'V', '3', 'S', '3', 'D', 'i', 'a', 'g', 0};
 static const EFI_GUID mS3DiagGuid = S3_DIAG_GUID;
+/* S3 restore-table dump (mailbox and uncore rows), written by the DXE driver. */
+#define S3_TABLE_GUID {0x9C41A7E2, 0x3B6D, 0x4F58, {0x8E, 0x21, 0x7A, 0xC4, 0x55, 0x0D, 0x91, 0x36}}
+static const CHAR16 mS3TableName[] = {'X', 'V', '3', 'S', '3', 'T', 'a', 'b', 'l', 'e', 's', 0};
+static const EFI_GUID mS3TableGuid = S3_TABLE_GUID;
 
 #endif

@@ -7,6 +7,82 @@ namespace XeonV3Control.Tests;
 public sealed class TurboS3ResumeImageUpdaterTests
 {
     [TestMethod]
+    public async Task PreviousDxeAndS3PeimUpgradeTogetherOnlyWithinErasedPad()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        byte[] image = TurboBoostSetupImageUpdater.Apply(source,
+            TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
+        byte[] dxe = UndervoltFfsProfile.Customize(
+            File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "PreviousPower", "Unlock.ffs")),
+            profile, default);
+        var driver = new EmbeddedTurboDriver(TurboBoostUnlockImageUpdater.FileGuid, dxe, TurboCheckDriverImageUpdater.FileGuid);
+        var plan = driver.Plan(image, BiosImageLoader.Analyze(image), TurboCheckDriverRequest.EnsureCurrent, default);
+        dxe.CopyTo(image, checked((int)plan.FileOffset!.Value));
+        byte[] pei = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "PreviousPower", "S3Pei.ffs"));
+        profile.ToBytes().CopyTo(pei, pei.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8) + 16);
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(pei, 24));
+        const int start = 0xEB3990, offset = 0xEF0000 - 112, end = 0xFFDEB8;
+        TurboS3ResumeImageUpdater.PadHeader(offset - start).CopyTo(image, start);
+        pei.CopyTo(image, offset);
+        TurboS3ResumeImageUpdater.PadHeader(end - offset - pei.Length).CopyTo(image, offset + pei.Length);
+        int firstPadByte = offset + pei.Length + 24;
+        image[firstPadByte] = 0;
+        Assert.AreEqual(TurboS3ResumeState.Conflict, BiosImageLoader.Analyze(image).TurboS3Resume);
+        image[firstPadByte] = 0xff;
+        var previous = BiosImageLoader.Analyze(image);
+        Assert.AreEqual(TurboS3ResumeState.Installed, previous.TurboS3Resume);
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string input = Path.Combine(directory.FullName, "before.bin");
+            await File.WriteAllBytesAsync(input, image);
+            var updated = await TurboBoostUnlockImageUpdater.InstallFileAsync(input,
+                Path.Combine(directory.FullName, "after.bin"), previous.Sha256);
+            Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(updated));
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(updated));
+            Assert.AreEqual(TurboS3ResumeState.Installed, updated.TurboS3Resume);
+
+            var changed = UndervoltProfile.Create([new UndervoltPackage(0, 0, 0, -20)]);
+            var withBugFivr = await TurboBoostUnlockImageUpdater.InstallFileAsync(updated.FilePath,
+                Path.Combine(directory.FullName, "sa-only.bin"), updated.Sha256, changed,
+                powerCut: true, vccin: UndervoltVccin.ManualSetpoint);
+            Assert.IsTrue(TurboBoostUnlockImageUpdater.InstalledBugFivrConfigured(withBugFivr));
+            Assert.AreEqual(changed, TurboBoostUnlockImageUpdater.InstalledUndervolt(withBugFivr));
+            Assert.AreEqual(TurboS3ResumeState.Installed, withBugFivr.TurboS3Resume);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void PreviousPowerTemplatesRequireExactCodeAndMatchingOffsets()
+    {
+        byte[] driver = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "PreviousPower", "Unlock.ffs"));
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(driver, default, out var stock));
+        Assert.AreEqual(UndervoltProfile.Disabled, stock);
+        driver[24] ^= 1;
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(driver, 24));
+        Assert.IsFalse(UndervoltFfsProfile.TryRecognizePreviousFingerprint(driver, default, out _));
+
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
+        byte[] pei = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "PreviousPower", "S3Pei.ffs"));
+        int marker = pei.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8);
+        Assert.IsTrue(marker > 0);
+        profile.ToBytes().CopyTo(pei, marker + 16);
+        Assert.IsFalse(TurboS3ResumeImageUpdater.MatchesPreviousPeim(pei, profile));
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(pei, 24));
+        Assert.IsTrue(TurboS3ResumeImageUpdater.MatchesPreviousPeim(pei, profile));
+        Assert.IsFalse(TurboS3ResumeImageUpdater.MatchesPreviousPeim(pei,
+            UndervoltProfile.Create([new UndervoltPackage(0, -40, -30)])));
+        pei[180] ^= 1;
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(pei, 24));
+        Assert.IsFalse(TurboS3ResumeImageUpdater.MatchesPreviousPeim(pei, profile));
+    }
+
+    [TestMethod]
     public void ApplyFailureAfterWritesLeavesCallerBufferUnchanged()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));

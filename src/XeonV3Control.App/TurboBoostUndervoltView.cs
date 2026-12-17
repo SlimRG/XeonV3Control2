@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private TurboBootAppearance bootAppearance;
     private static readonly byte[] DisplaySeconds = [0, 2, 5, 10];
     private bool manualPowerCut;
-    private double manualCore, manualCache;
+    private double manualCore, manualCache, manualSa;
     private CpuStateSnapshot? latestCpuState, preSleepCpuState;
     private Action? refreshCpuStateReadings;
     private bool systemSuspending;
@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private sealed record CpuStateSnapshot(DateTimeOffset Captured, uint SleepCycle, UndervoltSearch.CpuReading[] Readings)
     {
         public bool IsComplete => Readings.Length > 0 && Readings.All(r =>
-            r.Ratios.HasValue && r.CoreMv.HasValue && r.CacheMv.HasValue);
+            r.Ratios.HasValue && r.CoreMv.HasValue && r.CacheMv.HasValue && r.SaMv.HasValue);
     }
 
     private void ShowTurboBoostUndervolt()
@@ -30,20 +30,22 @@ public sealed partial class MainWindow
         undervoltFailure = null;
         manualPowerCut = TurboBoostUnlockImageUpdater.InstalledBugFivrConfigured(image) == true;
         bootAppearance = TurboBoostUnlockImageUpdater.InstalledBootAppearance(image) ?? TurboBootAppearance.Default;
-        manualCore = manualCache = 0;
+        manualCore = manualCache = manualSa = 0;
         manualOffsetsChanged = false;
         if (TurboBoostUnlockImageUpdater.InstalledUndervolt(image) is { Enabled: true } profile &&
             HasCommonOffsets(profile))
         {
             manualCore = profile.P0.CoreMv;
             manualCache = profile.P0.CacheMv;
+            manualSa = profile.P0.SaMv;
         }
         RenderTurboBoostUndervolt(image);
     }
 
     private static bool HasCommonOffsets(UndervoltProfile profile) =>
-        profile.P0.CacheMv >= profile.P0.CoreMv && Enumerable.Range(0, profile.Count).All(i =>
-            profile.Entry(i).CoreMv == profile.P0.CoreMv && profile.Entry(i).CacheMv == profile.P0.CacheMv);
+        Enumerable.Range(0, profile.Count).All(i =>
+            profile.Entry(i).CoreMv == profile.P0.CoreMv && profile.Entry(i).CacheMv == profile.P0.CacheMv &&
+            profile.Entry(i).SaMv == profile.P0.SaMv);
 
     private void AddImageProfile(StackPanel panel, BiosImage image)
     {
@@ -63,6 +65,8 @@ public sealed partial class MainWindow
             null => installedCopies == 0 ? "NotInstalled" : "UefiDriverStatusUnknown"
         };
         AddRow(panel, text["UndervoltBugFivrInImage"], text[bugFivrState]);
+        if (TurboBoostUnlockImageUpdater.InstalledVccin(image).HasValue)
+            panel.Children.Add(Label(text["UndervoltPowerCutWarning"]));
     }
 
     private void RenderTurboBoostUndervolt(BiosImage image)
@@ -137,8 +141,9 @@ public sealed partial class MainWindow
                     {
                         if (currentOperationKind == UiOperationKind.TuningUndervolt) BusyLabel.Text = value;
                     });
+                    string[] domainLabels = [text["UndervoltManualCore"], text["UndervoltManualCache"], text["UndervoltManualSa"]];
                     UndervoltSearchResult found = await Task.Run(() => UndervoltSearch.Run(
-                        pending is not null, key, progress, token), token);
+                        pending is not null, key, progress, token, domainLabels), token);
                     string noticeKey = found.RatiosChanged ? "UndervoltRatiosChanged" : "UndervoltComplete";
                     SetNotice(TurboBoostNoticeBar, text["UndervoltTitle"], text[noticeKey], InfoBarSeverity.Informational);
                 }
@@ -188,14 +193,13 @@ public sealed partial class MainWindow
             AddRow(panel, text["UndervoltResult"], saved.Completed.ToLocalTime().ToString("g", text.Culture));
             panel.Children.Add(Label(FormatUndervolt(saved.Profile)));
             panel.Children.Add(Label(text[saved.RatiosChanged ? "UndervoltRatiosChanged" : "UndervoltComplete"]));
-            if (prepared && pending is null && installed != saved.Profile && Enumerable.Range(0, saved.Profile.Count).Any(i =>
-                saved.Profile.Entry(i).CoreMv != 0 || saved.Profile.Entry(i).CacheMv != 0))
+            if (prepared && pending is null && installed != saved.Profile && saved.Profile.HasOffsets)
             {
                 var apply = new Button { Content = text["UndervoltApply"], HorizontalAlignment = HorizontalAlignment.Left };
                 apply.Click += async (_, _) =>
                 {
                     if (operation is not null || !ReferenceEquals(activeImage, image) || !settingsPersistenceEnabled ||
-                        !await ConfirmUndervolt(text["UndervoltApply"], text["UndervoltApplyWarning"]) ||
+                        !await ConfirmUndervolt(text["UndervoltApply"], WithVccinWarning(image, text["UndervoltApplyWarning"])) ||
                         operation is not null || !ReferenceEquals(activeImage, image)) return;
                     await RunOperation(async token =>
                     {
@@ -215,6 +219,7 @@ public sealed partial class MainWindow
             reset.Click += async (_, _) =>
             {
                 if (operation is not null || !ReferenceEquals(activeImage, image)) return;
+                if (!await ConfirmRetainedVccin(image, text["UndervoltReset"])) return;
                 await RunOperation(token => UpdateUndervoltImage(image, UndervoltProfile.Disabled, token), UiOperationKind.InstallingTurboBoostUnlock);
             };
             panel.Children.Add(reset);
@@ -224,26 +229,30 @@ public sealed partial class MainWindow
     private void AddManualUndervolt(StackPanel manualPanel, BiosImage image, string? writeBlockedReason, bool canTest)
     {
         manualPanel.Children.Add(Label(text["UndervoltManualHint"]));
-        NumberBox coreBox = ManualOffsetBox(text["UndervoltManualCore"], -100, manualCore);
-        // The cache offset cannot go below the core offset.
-        NumberBox cacheBox = ManualOffsetBox(text["UndervoltManualCache"], Math.Max(-125, (int)manualCore), Math.Max(manualCache, manualCore));
+        NumberBox coreBox = ManualOffsetBox(text["UndervoltManualCore"], -120, manualCore);
+        NumberBox cacheBox = ManualOffsetBox(text["UndervoltManualCache"], -150, manualCache);
         coreBox.ValueChanged += (_, e) =>
         {
             manualOffsetsChanged = true;
             manualCore = ManualValue(e.NewValue);
-            cacheBox.Minimum = manualCore;
-            cacheBox.Value = Math.Max(manualCache, manualCore);
         };
         cacheBox.ValueChanged += (_, e) =>
         {
             manualOffsetsChanged = true;
             manualCache = ManualValue(e.NewValue);
         };
+        NumberBox saBox = ManualOffsetBox(text["UndervoltManualSa"], -60, manualSa);
+        saBox.ValueChanged += (_, e) =>
+        {
+            manualOffsetsChanged = true;
+            manualSa = ManualValue(e.NewValue);
+        };
         Grid inputs = TurboActions();
         inputs.Children.Add(coreBox);
         Grid.SetColumn(cacheBox, 1);
         inputs.Children.Add(cacheBox);
         manualPanel.Children.Add(inputs);
+        manualPanel.Children.Add(saBox);
         var bugFivr = new ToggleSwitch
         {
             Header = text["UndervoltPowerCut"],
@@ -267,7 +276,7 @@ public sealed partial class MainWindow
             if (!canTest || operation is not null || !settingsPersistenceEnabled) return;
             if (!await ConfirmUndervolt(text["UndervoltManualTest"], text["UndervoltSearchWarning"]) ||
                 operation is not null || !ReferenceEquals(activeImage, image)) return;
-            int core = (int)manualCore, cache = (int)manualCache;
+            int core = (int)manualCore, cache = (int)manualCache, sa = (int)manualSa;
             undervoltFailure = null;
             await RunOperation(async token =>
             {
@@ -277,7 +286,7 @@ public sealed partial class MainWindow
                     {
                         if (currentOperationKind == UiOperationKind.TuningUndervolt) BusyLabel.Text = value;
                     });
-                    await Task.Run(() => UndervoltSearch.Manual(core, cache, progress, token), token);
+                    await Task.Run(() => UndervoltSearch.Manual(core, cache, progress, token, sa), token);
                     SetNotice(TurboBoostNoticeBar, text["UndervoltTitle"], text["UndervoltManualComplete"], InfoBarSeverity.Success);
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
@@ -301,7 +310,9 @@ public sealed partial class MainWindow
         {
             if (writeBlockedReason is not null || operation is not null ||
                 !ReferenceEquals(activeImage, image) || !settingsPersistenceEnabled) return;
-            int core = (int)manualCore, cache = (int)manualCache;
+            int core = (int)manualCore, cache = (int)manualCache, sa = (int)manualSa;
+            if (manualPowerCut && (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["UndervoltPowerCutWarning"]) ||
+                operation is not null || !ReferenceEquals(activeImage, image) || !settingsPersistenceEnabled)) return;
             UndervoltProfile? existing = TurboBoostUnlockImageUpdater.InstalledUndervolt(image);
             if (manualOffsetsChanged && existing is { Enabled: true } prior && !HasCommonOffsets(prior) &&
                 (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["TurboReplacePerCpu"]) ||
@@ -310,8 +321,8 @@ public sealed partial class MainWindow
             {
                 // Appearance-only edits must preserve socket IDs, even on another PC.
                 UndervoltProfile profile = !manualOffsetsChanged ? existing ?? UndervoltProfile.Disabled :
-                    core == 0 && cache == 0 ? UndervoltProfile.Disabled :
-                    await Task.Run(() => UndervoltSearch.ManualProfile(core, cache), token);
+                    core == 0 && cache == 0 && sa == 0 ? UndervoltProfile.Disabled :
+                    await Task.Run(() => UndervoltSearch.ManualProfile(core, cache, sa), token);
                 await UpdateUndervoltImage(image, profile, token, applyManualSettings: true);
             }, UiOperationKind.InstallingTurboBoostUnlock);
         };
@@ -370,6 +381,15 @@ public sealed partial class MainWindow
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
 
+    private string WithVccinWarning(BiosImage image, string message) =>
+        TurboBoostUnlockImageUpdater.InstalledVccin(image).HasValue
+            ? message + Environment.NewLine + text["UndervoltPowerCutWarning"] : message;
+
+    private async Task<bool> ConfirmRetainedVccin(BiosImage image, string title) =>
+        !TurboBoostUnlockImageUpdater.InstalledVccin(image).HasValue ||
+        await ConfirmUndervolt(title, text["UndervoltPowerCutWarning"]) &&
+        operation is null && ReferenceEquals(activeImage, image);
+
     private async Task UpdateUndervoltImage(BiosImage image, UndervoltProfile profile, CancellationToken token,
         bool applyManualSettings = false)
     {
@@ -398,7 +418,7 @@ public sealed partial class MainWindow
         Enumerable.Range(0, profile.Count).Select(i =>
         {
             UndervoltPackage p = profile.Entry(i);
-            return string.Format(text.Culture, text["TurboCpuOffsets"], i, p.CoreMv, p.CacheMv);
+            return string.Format(text.Culture, text["TurboCpuOffsets"], p.Id, p.CoreMv, p.CacheMv, p.SaMv);
         }));
 
     private async Task<bool> ConfirmUndervolt(string title, string message)

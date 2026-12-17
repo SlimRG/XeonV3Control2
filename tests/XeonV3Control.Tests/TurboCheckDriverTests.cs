@@ -178,6 +178,8 @@ public sealed class TurboCheckDriverTests
             "TurboUnlock", previousResource));
         UndervoltProfile profile = UndervoltProfile.Create([new(0, hasCoreAndCacheOffsets ? -40 : 0, hasCoreAndCacheOffsets ? -30 : 0)]);
         UndervoltProfile expectedProfile = hasCoreAndCacheOffsets ? profile : UndervoltProfile.Disabled;
+        if (hasCoreAndCacheOffsets && version is "v09" or "v10")
+            expectedProfile = expectedProfile.WithOffset(0, 2, -10); // the legacy fourth field is SA now
         byte[] customized = UndervoltFfsProfile.Customize(previous, profile, default);
         if (version is "v09" or "v10")
         {
@@ -554,6 +556,21 @@ public sealed class TurboCheckDriverTests
         CollectionAssert.AreEqual(updatedBytes, corrected);
     }
 
+    [TestMethod]
+    public void PreparationReportsOnlyTheEstablishedManagedSettings()
+    {
+        CollectionAssert.AreEquivalent(new[]
+        {
+            "Package C State limit", "Package C State Support",
+            "CPU C3 report", "CPU C3 State Support",
+            "CPU C6 report", "CPU C6 State Support",
+            "Pkg Clmp Lim1", "Pkg Clmp Lim2", "Current Config",
+            "Turbo Pwr Limit Lock", "Long Pwr Limit Ovrd", "Short Dur Pwr Limit En",
+            "Long Dur Pwr Limit", "Long Dur Time Window", "Short Dur Pwr Limit",
+            "FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE"
+        }, TurboBoostSetupImageUpdater.ManagedSettings.ToArray());
+    }
+
     [DataRow("tests/8DPV11.bin", 0x8002EE, 0x03, 0x00, 0x01)]
     [DataRow("tests/ReferenceBios/X9F8P012_F8D_PLUS_CURRENT.bin", 0x800304, 0x00, 0x01, 0x00)]
     [DataRow("tests/ReferenceBios/X10X9916DV10_DONOR.bin", 0x8005B9, 0x01, 0x00, 0x00)]
@@ -575,9 +592,61 @@ public sealed class TurboCheckDriverTests
         // This fixture range covers the entire standard defaults store and its adjacent space.
         const int storeStart = 0x800060;
         const int storeEnd = 0x840000;
-        CollectionAssert.AreEqual(source[storeStart..offset], prepared[storeStart..offset]);
-        CollectionAssert.AreEqual(source[(offset + 3)..storeEnd], prepared[(offset + 3)..storeEnd]);
+        List<(int Start, int Length)> ranges = IntelSetupRanges(source, bios);
+        Assert.IsTrue(ranges.Count > 0, "IntelSetup records not found");
+        for (int i = storeStart; i < storeEnd; i++)
+        {
+            if (i >= offset && i < offset + 3)
+            {
+                continue; // the C-state tuple asserted above
+            }
+            if (source[i] == prepared[i])
+            {
+                continue;
+            }
+            Assert.IsTrue(ranges.Any(range => i >= range.Start && i < range.Start + range.Length),
+                $"change outside IntelSetup at 0x{i:X}");
+            CollectionAssert.Contains(new byte[] { 0, 56, 64, 255, 0x7F }, prepared[i],
+                $"unexpected value at 0x{i:X}");
+        }
         Assert.AreEqual(TurboBoostCStateDefaults.Configured, BiosImageLoader.Analyze(prepared).CStateDefaults);
+    }
+
+    private static readonly Guid NvarStoreFile = new("cef5b9a3-476d-497f-9fdc-e98143e0422c");
+    private static readonly Guid AmiDefaults = new("4599d26f-1a11-49b8-b91f-858745cff824");
+    private static readonly Guid IntelSetupGuid = new("EC87D643-EBA4-4BB5-A1E5-3F3E36B20DA9");
+
+    private static List<(int Start, int Length)> IntelSetupRanges(ReadOnlySpan<byte> image, BiosImage bios)
+    {
+        var ranges = new List<(int Start, int Length)>();
+        foreach (FirmwareVolume volume in bios.Volumes)
+        {
+            if (!volume.HeaderChecksumValid ||
+                !UefiFfsVolumeScanner.TryReadFiles(image, volume, default, out _, out var files))
+            {
+                continue;
+            }
+            foreach (UefiFfsFileLocation file in files)
+            {
+                if (file.Guid != NvarStoreFile || file.State != FfsFileState.DataValid)
+                {
+                    continue;
+                }
+                ReadOnlySpan<byte> raw = image.Slice(file.Offset + file.HeaderSize, file.Size - file.HeaderSize);
+                if (AmiCStateDefaultsEditor.TryFindNvar(raw, "IntelSetup", IntelSetupGuid, out int at, out int size))
+                {
+                    ranges.Add((file.Offset + file.HeaderSize + at, size));
+                }
+                if (AmiCStateDefaultsEditor.TryFindNvar(raw, "StdDefaults", AmiDefaults, out int defaults, out int ds))
+                {
+                    if (AmiCStateDefaultsEditor.TryFindNvar(raw.Slice(defaults, ds), "IntelSetup", IntelSetupGuid,
+                            out int nested, out int ns))
+                    {
+                        ranges.Add((file.Offset + file.HeaderSize + defaults + nested, ns));
+                    }
+                }            }
+        }
+        return ranges;
     }
 
     [TestMethod]
@@ -658,8 +727,18 @@ public sealed class TurboCheckDriverTests
         int packageDefault = storeOffset + (0x8002EE - store.File.Offset);
         CollectionAssert.AreEqual(new byte[] { 1, 1, 0 }, updated[packageDefault..(packageDefault + 3)]);
         Assert.IsTrue(source.AsSpan(0, packageDefault).SequenceEqual(updated.AsSpan(0, packageDefault)));
-        Assert.IsTrue(source.AsSpan(packageDefault + 3, containerOffset - packageDefault - 3)
-            .SequenceEqual(updated.AsSpan(packageDefault + 3, containerOffset - packageDefault - 3)));
+        int[] other = Enumerable.Range(packageDefault + 3, containerOffset - packageDefault - 3)
+            .Where(index => source[index] != updated[index]).ToArray();
+        // Only the managed RAPL policy writes may differ outside the C-state triplet.
+        Assert.IsTrue(other.Length <= 7);
+        for (int at = 0; at < other.Length;)
+        {
+            int index = other[at];
+            int width = at + 1 < other.Length && other[at + 1] == index + 1 ? 2 : 1;
+            int value = updated[index] | (width == 2 ? updated[index + 1] << 8 : 0);
+            Assert.IsTrue(value is 255 or 32767 or 56 or 1 or 0, $"unexpected managed byte 0x{value:X}");
+            at += width;
+        }
 
         TurboBoostSetupPlan setupPlan = TurboBoostSetupImageUpdater.Plan(source, sourceImage);
         Assert.IsTrue(setupPlan.CanExecute, setupPlan.Reason);
@@ -768,7 +847,7 @@ public sealed class TurboCheckDriverTests
         byte[] live = [.. "NVAR"u8, 0x10, 0x00, 0xff, 0xff, 0xff, 0x82, 0x00, .. "Test\0"u8];
         live.CopyTo(source.AsSpan(backup + firstLiveRecord));
         BiosImage bios = BiosImageLoader.Analyze(source);
-        Assert.AreEqual(TurboBoostCStateDefaults.NeedsUpdate, bios.CStateDefaults);
+        Assert.AreEqual(TurboBoostCStateDefaults.NeedsUpdate, bios.CStateDefaults, $"actual={bios.CStateDefaults}");
 
         byte[] prepared = AmiCStateDefaultsEditor.Apply(source, bios, default);
         CollectionAssert.AreEqual(new byte[] { 1, 1, 0 },

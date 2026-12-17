@@ -328,7 +328,8 @@ public sealed partial class MainWindow
             if (operation is not null || !ReferenceEquals(activeImage, image) ||
                 !TurboBoostSetupImageUpdater.IsPrepared(image) ||
                 TurboBoostUnlockImageUpdater.HasModuleConflict(image) ||
-                TurboBoostUnlockImageUpdater.IsInstalled(image))
+                TurboBoostUnlockImageUpdater.IsInstalled(image) ||
+                !await ConfirmRetainedVccin(image, installLabel))
             {
                 return;
             }

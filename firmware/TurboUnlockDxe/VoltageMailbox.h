@@ -9,11 +9,31 @@
 #define TARGET_SIGNATURE UINT32_C(0x306F2)
 #define MSR_BIOS_SIGN_ID UINT32_C(0x8B)
 #define MSR_OC_MAILBOX UINT32_C(0x150)
+#define MSR_RAPL_POWER_UNIT UINT32_C(0x606)
+#define MSR_PACKAGE_POWER_LIMIT UINT32_C(0x610)
 #define MSR_FLEX_RATIO UINT32_C(0x194)
 #define MSR_PLATFORM_INFO UINT32_C(0xCE)
 #define RATIO_LIMIT_WRITABLE (UINT64_C(1) << 28)
 #define OC_LOCK (UINT64_C(1) << 20)
+#define MSR_LOCK (UINT64_C(1) << 63)
+
+/* Overclock RAPL package limits, in watts. */
+#define OVERRIDE_PL1_WATTS 200U
+#define OVERRIDE_PL2_WATTS 250U
+#define POWER_PL1_MASK UINT64_C(0x7FFF)
+#define POWER_PL2_MASK (UINT64_C(0x7FFF) << 32)
+#define POWER_PL1_ENABLE (UINT64_C(1) << 15)
+#define POWER_PL2_ENABLE (UINT64_C(1) << 47)
 #define MAILBOX_BUSY (UINT64_C(1) << 63)
+
+/* OC mailbox command 0x15 payload bits. Bit 0 keeps FIVR faults (OVP/OCP) enabled;
+   bit 1 is FIVR efficiency management. Never write this command without bit 0. */
+#define FIVR_FAULTS_ENABLE UINT32_C(1)
+/* 0x14 is experimental. A zero or undocumented payload cannot confirm bit 0,
+   but only a definite "faults disabled" (bit 1 set, bit 0 clear) blocks an apply. */
+#define UV_FAULTS_CONFIRMED(r) ((r) == FIVR_FAULTS_ENABLE || (r) == (FIVR_FAULTS_ENABLE | 2U))
+#define UV_FAULTS_DEFINITELY_DISABLED(r) ((r) == 2U)
+#define FIVR_EFFICIENCY_MANAGEMENT UINT32_C(2)
 
 typedef enum { UvCommandOk, UvBusyBefore, UvBusyAfter, UvRejected } UV_COMMAND_STATUS;
 

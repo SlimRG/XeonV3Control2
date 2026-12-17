@@ -20,9 +20,29 @@ if (args is ["--s3diag"])
     return ReadS3Diag();
 }
 
+if (args is ["--ring"])
+{
+    return ReadRing();
+}
+
+if (args is ["--compare-power", var beforePath, var afterPath])
+{
+    return ComparePower(beforePath, afterPath);
+}
+
 if (args is ["--power"])
 {
     return ReadPower();
+}
+
+if (args is ["--fivr-faults"])
+{
+    return ReadFivrFaults();
+}
+
+if (args is ["--fivr-faults-enable"])
+{
+    return EnableFivrFaults();
 }
 
 if (args is ["--fansensors"])
@@ -142,6 +162,71 @@ static int ReadTurboRatios()
     }
 }
 
+static int ReadRing()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong value = driver.ReadVoltageMsr(0x620);
+                    return new { PackageId = package.Id, UncoreRatioLimit = $"0x{value:X16}", MaxRatio = (int)(value & 0x7F), MinRatio = (int)((value >> 8) & 0x7F) };
+                }));
+            }
+        }
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ComparePower(string beforePath, string afterPath)
+{
+    static Dictionary<uint, PowerState> Load(string path)
+    {
+        using var file = File.OpenRead(path);
+        // A four-package --power dump fits comfortably in 16 KiB.
+        if (file.Length > 16 * 1024) throw new InvalidDataException("Oversized power snapshot.");
+        PowerState[]? rows = JsonSerializer.Deserialize<PowerState[]>(file, ProbePolicy.JsonOptions);
+        if (rows is not { Length: >= 1 and <= 4 } || rows.Any(row => row is null))
+            throw new InvalidDataException("Expected one to four packages.");
+        return rows.ToDictionary(row => row.PackageId);
+    }
+
+    try
+    {
+        var before = Load(beforePath);
+        var after = Load(afterPath);
+        bool match = true;
+        foreach (uint id in before.Keys.Union(after.Keys).Order())
+        {
+            before.TryGetValue(id, out var old);
+            after.TryGetValue(id, out var current);
+            if (old == current) continue;
+            Console.Error.WriteLine($"CPU {id}: {old?.ToString() ?? "missing"} -> {current?.ToString() ?? "missing"}");
+            match = false;
+        }
+        if (match) Console.WriteLine($"RAPL unchanged on {before.Count} package(s).");
+        return match ? ProbePolicy.SuccessExitCode : ProbePolicy.FailureExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
 static int ReadPower()
 {
     try
@@ -158,28 +243,150 @@ static int ReadPower()
                 {
                     ulong units = driver.ReadVoltageMsr(0x606);
                     ulong limit = driver.ReadVoltageMsr(0x610);
+                    ulong info = driver.ReadVoltageMsr(0x614);
                     ulong energy1 = driver.ReadVoltageMsr(0x611);
                     var stamp = System.Diagnostics.Stopwatch.StartNew();
                     Thread.Sleep(1000);
                     ulong energy2 = driver.ReadVoltageMsr(0x611);
                     double seconds = stamp.Elapsed.TotalSeconds;
-                    int pw = (int)(units & 0xF), eu = (int)((units >> 8) & 0x1F), tu = (int)((units >> 12) & 0xF);
-                    double powerUnit = 1.0 / (1 << pw), energyUnit = 1.0 / (1 << eu), timeUnit = 1.0 / (1 << tu);
+                    var reading = new RaplReading(units, limit, info);
                     uint delta = (uint)(energy2 - energy1);
                     return new PowerReading(package.Id,
-                        Math.Round((limit & 0x7FFF) * powerUnit, 1),
-                        Math.Round(((limit >> 32) & 0x7FFF) * powerUnit, 1),
-                        Math.Round(((limit >> 17) & 0x7F) * timeUnit, 3),
-                        Math.Round(((limit >> 49) & 0x7F) * timeUnit, 3),
-                        (limit & (1UL << 63)) != 0,
-                        (limit & (1UL << 15)) != 0, (limit & (1UL << 47)) != 0,
-                        (limit & (1UL << 16)) != 0, (limit & (1UL << 48)) != 0,
-                        Math.Round(delta * energyUnit / seconds, 1));
+                        Math.Round(reading.PackageLong.Watts, 1),
+                        Math.Round(reading.PackageShort.Watts, 1),
+                        reading.PackageLong.TauSeconds,
+                        reading.PackageShort.TauSeconds,
+                        reading.PackageLong.Locked,
+                        reading.PackageLong.Enabled, reading.PackageShort.Enabled,
+                        reading.PackageLong.Clamped, reading.PackageShort.Clamped,
+                        Math.Round(delta * reading.Unit.EnergyJoules / seconds, 1),
+                        units, limit, info,
+                        Math.Round(reading.ThermalSpecWatts, 1));
                 }));
+            }
+        }
+        if (readings.Count > 1)
+        {
+            PowerReading bsp = readings[0];
+            foreach (PowerReading other in readings.Skip(1))
+            {
+                if (other.UnitsRaw != bsp.UnitsRaw || other.PackageLimitRaw != bsp.PackageLimitRaw)
+                {
+                    Console.Error.WriteLine(
+                        $"RAPL mismatch: package {other.PackageId} 606/610 {other.UnitsRaw:X}/{other.PackageLimitRaw:X16} " +
+                        $"!= package {bsp.PackageId} {bsp.UnitsRaw:X}/{bsp.PackageLimitRaw:X16}");
+                }
             }
         }
         Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
         return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadFivrFaults()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<FivrFaultReading>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong before = driver.ReadVoltageMsr(0x150);
+                    if ((before & (1UL << 63)) != 0)
+                    {
+                        return new FivrFaultReading(package.Id, "Unknown", "mailbox busy before read",
+                            null, null, before, before);
+                    }
+                    // OC mailbox 0x14: read-only counterpart of 0x15 (FIVR parameters).
+                    driver.WriteVoltageMailbox((1UL << 63) | (0x14UL << 32));
+                    ulong response = PollMailbox(driver);
+                    var result = FivrFaultStatus.Decode(response);
+                    return new FivrFaultReading(package.Id, result.Status, result.Detail,
+                        result.FaultsEnabled, result.EfficiencyEnabled, before, response);
+                }));
+            }
+        }
+        if (readings.Where(reading => reading.Status is "Enabled" or "Disabled")
+                .Select(reading => reading.Status).Distinct().Count() > 1)
+        {
+            for (int index = 0; index < readings.Count; index++)
+            {
+                if (readings[index].Status is "Enabled" or "Disabled")
+                    readings[index] = readings[index] with { Status = "Mixed" };
+            }
+        }
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static ulong PollMailbox(ThrottleStopDriver driver)
+{
+    ulong response = 0;
+    for (int poll = 0; poll < 100000; poll++)
+    {
+        response = driver.ReadVoltageMsr(0x150);
+        if ((response & (1UL << 63)) == 0) return response;
+    }
+    return response;
+}
+
+static int EnableFivrFaults()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<FivrFaultWriteReading>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong before = driver.ReadVoltageMsr(0x150);
+                    if ((before & (1UL << 63)) != 0)
+                    {
+                        return new FivrFaultWriteReading(package.Id, "Unknown", "mailbox busy before write",
+                            before, null, null);
+                    }
+                    // Request faults enabled. Only a separate readback can confirm bit 0.
+                    driver.WriteVoltageMailbox((1UL << 63) | (0x15UL << 32) | 1UL);
+                    ulong writeResponse = PollMailbox(driver);
+                    if (FivrFaultStatus.WriteError(writeResponse) is { } error)
+                    {
+                        return new FivrFaultWriteReading(package.Id, "Unknown", error,
+                            before, writeResponse, null);
+                    }
+                    driver.WriteVoltageMailbox((1UL << 63) | (0x14UL << 32));
+                    ulong readResponse = PollMailbox(driver);
+                    var result = FivrFaultStatus.Decode(readResponse);
+                    return new FivrFaultWriteReading(package.Id, result.Status, result.Detail,
+                        before, writeResponse, readResponse);
+                }));
+                if (readings[^1].Status != "Enabled") break;
+            }
+        }
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return readings.Count > 0 && readings.Count == packages.Length && readings.All(r => r.Status == "Enabled")
+            ? ProbePolicy.SuccessExitCode : ProbePolicy.FailureExitCode;
     }
     catch (Exception error)
     {
@@ -233,7 +440,7 @@ static int ReadFivr()
                 {
                     ulong flex = driver.ReadVoltageMsr(0x194);
                     var domains = new List<FivrDomainReading>();
-                    foreach (uint domain in new uint[] { 0, 2 })
+                    foreach (uint domain in new uint[] { 0, 2, 3 })
                     {
                         uint payload = MailboxRead(driver, domain);
                         domains.Add(new FivrDomainReading(domain, $"0x{payload:X8}"));
@@ -343,9 +550,26 @@ sealed record FivrDomainReading(uint Domain, string Payload);
 sealed record FivrReading(
     uint PackageId, string FlexRatio, bool OcLocked, FivrDomainReading[] Domains);
 
+sealed record PowerState
+{
+    public required uint PackageId { get; init; }
+    public required ulong UnitsRaw { get; init; }
+    public required ulong PackageLimitRaw { get; init; }
+
+    public override string ToString() => $"606={UnitsRaw:X}, 610={PackageLimitRaw:X16}";
+}
+
 sealed record PowerReading(
     uint PackageId, double Pl1Watts, double Pl2Watts, double Tau1Seconds, double Tau2Seconds,
-    bool Locked, bool Pl1Enabled, bool Pl2Enabled, bool Pl1Clamped, bool Pl2Clamped, double PackageWatts);
+    bool Locked, bool Pl1Enabled, bool Pl2Enabled, bool Pl1Clamped, bool Pl2Clamped, double PackageWatts,
+    ulong UnitsRaw, ulong PackageLimitRaw, ulong PackageInfoRaw, double ThermalSpecWatts);
+
+sealed record FivrFaultReading(
+    uint PackageId, string Status, string? Detail, bool? FaultsEnabled, bool? EfficiencyEnabled,
+    ulong MailboxBefore, ulong MailboxRaw);
+
+sealed record FivrFaultWriteReading(
+    uint PackageId, string Status, string? Detail, ulong MailboxBefore, ulong? WriteResponse, ulong? ReadResponse);
 
 sealed class ObservedReader(IFirmwareReader inner, Action<string> log, string output) : IFirmwareReader
 {

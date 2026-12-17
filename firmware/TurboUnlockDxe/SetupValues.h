@@ -4,8 +4,9 @@
 #include "SetupProtocol.h"
 #define SETUP_SOCKET_LIMIT 4
 #define SETUP_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS)
-#define SETUP_CORE_LIMIT 100
-#define SETUP_CACHE_LIMIT 125
+#define SETUP_CORE_LIMIT 120
+#define SETUP_CACHE_LIMIT 150
+#define SETUP_SA_LIMIT 60
 
 enum { UvImage, UvOff, UvAll, UvPerSocket };
 enum { DisplayFull, DisplayCompact };
@@ -39,7 +40,7 @@ static int ValidPause(uint8_t pause)
 static int SetupValuesValid(const SETUP_VALUES *values)
 {
     if (values->Enabled > 1 || values->Undervolt > UvPerSocket || values->Display > DisplayCompact ||
-        values->Reserved != 0 || !ValidPause(values->Pause) ||
+        values->Reserved > SETUP_SA_LIMIT || !ValidPause(values->Pause) ||
         values->All[0] > SETUP_CORE_LIMIT || values->All[1] > SETUP_CACHE_LIMIT) return 0;
     for (size_t i = 0; i < SETUP_SOCKET_LIMIT; ++i)
         if (values->Socket[i][0] > SETUP_CORE_LIMIT || values->Socket[i][1] > SETUP_CACHE_LIMIT) return 0;

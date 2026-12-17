@@ -397,7 +397,9 @@ public static class TurboBoostUnlockImageUpdater
         }
         byte[] output = driver.Apply(source, plan, token);
         TurboS3ResumeImageUpdater.Synchronize(image, output,
-            requestedSettings is { PowerCut: false } active ? active.Profile : default);
+            requestedSettings?.Profile ?? default);
+        BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
+        TurboBoostSetupImageUpdater.ValidatePreparationStage(source, image, output, result);
         return await EmbeddedTurboDriver.CommitAsync(destinationPath, output, token);
     }
 
@@ -418,6 +420,8 @@ public static class TurboBoostUnlockImageUpdater
         }
         byte[] output = Driver.RemoveOwnedCopies(source, image, token);
         TurboS3ResumeImageUpdater.Synchronize(image, output, default);
+        BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
+        TurboBoostSetupImageUpdater.ValidatePreparationStage(source, image, output, result);
         return await EmbeddedTurboDriver.CommitAsync(destinationPath, output, token);
     }
 }

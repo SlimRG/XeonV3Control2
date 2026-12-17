@@ -10,7 +10,8 @@ using static XeonV3Control.App.Hardware.XeonPackageAffinity;
 
 namespace XeonV3Control.App.Hardware;
 
-internal sealed record UndervoltSearchResult(UndervoltProfile Profile, string HardwareKey, bool RatiosChanged, DateTimeOffset Completed, string SessionId = "");
+internal sealed record UndervoltSearchResult(UndervoltProfile Profile, string HardwareKey, bool RatiosChanged,
+    DateTimeOffset Completed, string SessionId = "", int SearchVersion = 0);
 
 /// <summary>Explicitly started, temporary, per-package screening. No startup service or BIOS writes.</summary>
 internal static partial class UndervoltSearch
@@ -32,17 +33,11 @@ internal static partial class UndervoltSearch
             if (!File.Exists(ResultPath)) return null;
             using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(ResultPath));
             JsonElement root = document.RootElement;
-            // Existing results with a third offset need another combined stability test.
-            if (root.TryGetProperty("Profile", out JsonElement profile) &&
-                Enumerable.Range(0, 4).Any(i => profile.TryGetProperty($"P{i}", out JsonElement entry) &&
-                    entry.TryGetProperty("SaMv", out JsonElement retiredOffset) && retiredOffset.GetInt32() != 0))
-            {
-                return null;
-            }
             UndervoltSearchResult? result = root.Deserialize<UndervoltSearchResult>();
+            if (result is null || !UndervoltCheckpoint.SupportsResult(result.Profile, result.SearchVersion)) return null;
             // A journal for the same session means the run never committed its cleanup:
             // do not present that saved result as confirmation while the session is unfinished.
-            return result is not null && result.SessionId == Pending?.SessionId ? null : result;
+            return result.SessionId == Pending?.SessionId ? null : result;
         }
     }
     internal static void EnsureCanResume(UndervoltCheckpoint checkpoint)
@@ -62,7 +57,8 @@ internal static partial class UndervoltSearch
 
 
     private sealed record Snapshot(Package Package, uint[] Payloads, RatioLimits Ratios);
-    private static readonly uint[] Domains = [0, 2];
+    // Core and Cache writes may disturb SA. Apply and restore SA last.
+    private static readonly uint[] Domains = new uint[UndervoltPackage.DomainCount] { 0, 2, 3 };
     private sealed class UnstableException(string message) : Exception(message);
 
     private static ulong Idle(ThrottleStopDriver driver)
@@ -185,7 +181,7 @@ internal static partial class UndervoltSearch
             OnPackage(s.Package, () =>
             {
                 for (int d = 0; d < s.Payloads.Length; d++)
-                    if ((Read(driver, Domains[d]) & UndervoltProfile.OffsetMask) != UndervoltProfile.EncodeOffset(entry.Offset(d)))
+                    if ((Read(driver, Domains[d]) & (UndervoltProfile.OffsetMask | OverrideMode)) != UndervoltProfile.EncodeOffset(entry.Offset(d)))
                         throw new IOException("Voltage offset changed during testing; restart and retry.");
                 return true;
             });
@@ -195,7 +191,7 @@ internal static partial class UndervoltSearch
     {
         var failures = new List<Exception>();
         foreach (Snapshot s in snapshots.Reverse())
-            for (int d = s.Payloads.Length - 1; d >= 0; d--)
+            for (int d = 0; d < s.Payloads.Length; d++)
                 try { OnPackage(s.Package, () => { Set(driver, Domains[d], s.Payloads[d]); return true; }); }
                 catch (Exception e) { failures.Add(e); }
         if (failures.Count != 0)
@@ -366,13 +362,15 @@ internal static partial class UndervoltSearch
         Cpu[] cpus = snapshots.SelectMany(s => s.Package.Processors).ToArray();
         DateTimeOffset since = DateTimeOffset.UtcNow;
         string[] names = ["Idle", "SSE2", "AVX2/FMA", "Cache/RAM", "Variable SSE2"];
-        // Below -50 mV every intermediate candidate gets a longer screen.
+        // Below -50 mV every intermediate candidate gets a longer screen; SA always does.
         const int DeepMv = 50, DeepScreenSeconds = 90, ScreenSeconds = 30;
-        int deepest = Enumerable.Range(0, p.Count).Min(i => Math.Min(p.Entry(i).CoreMv, p.Entry(i).CacheMv));
+        int deepest = Enumerable.Range(0, p.Count).Min(i =>
+            Math.Min(p.Entry(i).CoreMv, Math.Min(p.Entry(i).CacheMv, p.Entry(i).SaMv)));
+        bool saActive = Enumerable.Range(0, p.Count).Any(i => p.Entry(i).SaMv != 0);
         for (int mode = 0; mode < names.Length; mode++)
         {
             TimeSpan duration = TimeSpan.FromSeconds(final ? mode == 0 ? 1800 : 900
-                : deepest <= -DeepMv ? DeepScreenSeconds : ScreenSeconds);
+                : saActive || deepest <= -DeepMv ? DeepScreenSeconds : ScreenSeconds);
             string phase = $"{label} · {names[mode]} ({mode+1}/5)";
             if (mode == 0)
             {
@@ -394,11 +392,12 @@ internal static partial class UndervoltSearch
         string.Join(";", packages.Select(p => $"{p.Id}:{p.Processors.Length}"));
     internal static string CurrentHardwareKey(string key) => HardwareKey(key, Topology());
     internal sealed record CpuReading(uint PackageId, RatioLimits? Ratios, double? CoreMv, double? CacheMv,
-        double? ActiveRatio)
+        double? ActiveRatio, double? SaMv = null)
     {
         // A changing clock is expected, even when all settings survive S3.
         internal bool SameSettings(CpuReading other) =>
-            PackageId == other.PackageId && Ratios == other.Ratios && CoreMv == other.CoreMv && CacheMv == other.CacheMv;
+            PackageId == other.PackageId && Ratios == other.Ratios &&
+            CoreMv == other.CoreMv && CacheMv == other.CacheMv && SaMv == other.SaMv;
     }
 
     private readonly record struct ClockSample(ulong Reference, ulong Actual)
@@ -435,8 +434,10 @@ internal static partial class UndervoltSearch
                 double? coreMv = TryRead(() => ReadStableAdaptiveOffset(driver, Domains[0]));
                 token.ThrowIfCancellationRequested();
                 double? cacheMv = TryRead(() => ReadStableAdaptiveOffset(driver, Domains[1]));
+                token.ThrowIfCancellationRequested();
+                double? saMv = TryRead(() => ReadStableAdaptiveOffset(driver, Domains[2]));
                 double? ratio = clock is { } start ? TryRead(() => start.ActiveRatio(driver) ?? 0) : null;
-                return new CpuReading(package.Id, ratios, coreMv, cacheMv, ratio > 0 ? ratio : null);
+                return new CpuReading(package.Id, ratios, coreMv, cacheMv, ratio > 0 ? ratio : null, saMv);
             }));
         }
         token.ThrowIfCancellationRequested();
@@ -472,25 +473,27 @@ internal static partial class UndervoltSearch
         finally { _ = SetThreadExecutionState(0x80000000u); }
     }
     /// <summary>Manual offsets for every package, built from the live topology.</summary>
-    internal static UndervoltProfile ManualProfile(int coreMv, int cacheMv) =>
-        UndervoltProfile.Create(Topology().Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv)));
+    internal static UndervoltProfile ManualProfile(int coreMv, int cacheMv, int saMv = 0)
+    {
+        if (saMv is < UndervoltPackage.MinimumSaMv or > 0) throw new ArgumentOutOfRangeException(nameof(saMv));
+        return UndervoltProfile.Create(Topology().Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv, saMv)));
+    }
 
     /// <summary>
     /// One fixed manual vector through the same capture, verify, screening and rollback path as
     /// the automatic search. Offsets are temporary: original payloads are restored in finally.
     /// </summary>
-    internal static void Manual(int coreMv, int cacheMv, IProgress<string> progress, CancellationToken token)
+    internal static void Manual(int coreMv, int cacheMv, IProgress<string> progress, CancellationToken token,
+        int saMv = 0)
     {
-        if (!new UndervoltPackage(0, coreMv, cacheMv).IsValid) throw new ArgumentOutOfRangeException(nameof(coreMv));
-        if (cacheMv < coreMv)
-            throw new NotSupportedException(OperationError.VoltageDomainOrder,
-                new InvalidDataException($"Core {coreMv} mV, cache {cacheMv} mV: cache must not be below core."));
+        if (saMv is < UndervoltPackage.MinimumSaMv or > 0) throw new ArgumentOutOfRangeException(nameof(saMv));
+        if (!new UndervoltPackage(0, coreMv, cacheMv, saMv).IsValid) throw new ArgumentOutOfRangeException(nameof(coreMv));
         if (Pending is not null) throw new IOException("Resolve the unfinished tuning session first.");
         using ThrottleStopDriver driver = ThrottleStopDriver.OpenForVoltage(token);
         Package[] packages = Topology();
         ProbeMailbox(driver, packages);
         UndervoltProfile target = UndervoltProfile.Create(
-            packages.Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv)));
+            packages.Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv, saMv)));
         Snapshot[] snapshots = packages.Select(p => Capture(driver, p, requireZero: true)).ToArray();
         if (SetThreadExecutionState(0x80000001u) == 0) throw new IOException("Cannot prevent automatic sleep during tuning.");
         try
@@ -515,8 +518,10 @@ internal static partial class UndervoltSearch
         }
     }
 
-    internal static UndervoltSearchResult Run(bool resume, string key, IProgress<string> progress, CancellationToken token)
+    internal static UndervoltSearchResult Run(bool resume, string key, IProgress<string> progress,
+        CancellationToken token, string[] domainLabels)
     {
+        if (domainLabels.Length != Domains.Length) throw new ArgumentException(nameof(domainLabels));
         UndervoltCheckpoint? previous = Pending;
         if (previous is not null && !resume) throw new IOException("An unfinished voltage session exists.");
         if (previous is not null) EnsureCanResume(previous);
@@ -553,13 +558,10 @@ internal static partial class UndervoltSearch
             for (; coordinate < count; coordinate++)
             {
                 int index = coordinate % packages.Length, domain = coordinate / packages.Length;
-                string domainName = domain == 0 ? "Core" : "Cache";
+                string domainName = domainLabels[domain];
                 string label = $"{coordinate+1}/{count} · CPU ID {packages[index].Id} · {domainName}";
                 Journal(UndervoltStage.Ready, passed);
-                // Keep the cache offset at or above the core offset of this package.
-                int floor = domain == 0
-                    ? UndervoltCheckpoint.Limit(domain)
-                    : Math.Max(UndervoltCheckpoint.Limit(domain), passed.Entry(index).CoreMv);
+                int floor = UndervoltCheckpoint.Limit(domain);
                 for (int mv = UndervoltCheckpoint.NextOffset(passed.Entry(index).Offset(domain)); mv >= floor; mv -= UndervoltCheckpoint.StepMv)
                 {
                     token.ThrowIfCancellationRequested();
@@ -577,20 +579,11 @@ internal static partial class UndervoltSearch
                 Screen(driver, snapshots, guarded, false, label + " · guard", progress, token);
                 passed = guarded;
             }
-            // One weak package decides for both: level every searched domain to the least
-            // aggressive offset across packages so both CPUs run the same safe value. Each
-            // coordinate already carries the +10 mV guard, so after leveling every package
-            // stays at least GuardMv away from its last stable value.
+            // Match the least aggressive guarded offset across packages before final screening.
             for (int domain = 0; domain < Domains.Length; domain++)
             {
                 int level = Enumerable.Range(0, passed.Count).Max(i => passed.Entry(i).Offset(domain));
                 for (int i = 0; i < passed.Count; i++) passed = passed.WithOffset(i, domain, level);
-            }
-            // Leveling is per domain, so keep cache at or above the final core value.
-            for (int i = 0; i < passed.Count; i++)
-            {
-                UndervoltPackage entry = passed.Entry(i);
-                passed = passed.WithEntry(i, entry with { CacheMv = Math.Max(entry.CacheMv, entry.CoreMv) });
             }
             Journal(UndervoltStage.Final, passed); Apply(driver, snapshots, passed);
             Screen(driver, snapshots, passed, true, "Final combined test", progress, token);
@@ -625,7 +618,8 @@ internal static partial class UndervoltSearch
                 if (success)
                 {
                     // Persist the result first; the journal is removed only once it is durable.
-                    Save(ResultPath, new UndervoltSearchResult(passed, hardware, ratiosChanged, DateTimeOffset.UtcNow, sessionId));
+                    Save(ResultPath, new UndervoltSearchResult(passed, hardware, ratiosChanged, DateTimeOffset.UtcNow,
+                        sessionId, UndervoltCheckpoint.CurrentSearchVersion));
                     File.Delete(JournalPath);
                 }
                 else Journal(canPause ? UndervoltStage.Paused : UndervoltStage.Failed, passed);

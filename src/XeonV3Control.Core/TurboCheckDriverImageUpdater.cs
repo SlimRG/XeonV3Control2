@@ -88,14 +88,18 @@ internal sealed class EmbeddedTurboDriver
     private readonly byte[] template;
     private readonly string highEraseHash;
     private readonly string lowEraseHash;
+    private readonly byte ffsType;
 
-    internal EmbeddedTurboDriver(Guid fileGuid, string folder, string fileName, Guid? placementAnchor = null)
-        : this(fileGuid, ReadTemplate(folder, fileName), placementAnchor) { }
+    internal EmbeddedTurboDriver(Guid fileGuid, string folder, string fileName, Guid? placementAnchor = null,
+        byte ffsType = UefiPiCode.FfsDriver)
+        : this(fileGuid, ReadTemplate(folder, fileName), placementAnchor, ffsType) { }
 
-    internal EmbeddedTurboDriver(Guid fileGuid, byte[] bytes, Guid? placementAnchor = null)
+    internal EmbeddedTurboDriver(Guid fileGuid, byte[] bytes, Guid? placementAnchor = null,
+        byte ffsType = UefiPiCode.FfsDriver)
     {
         this.fileGuid = fileGuid;
         this.placementAnchor = placementAnchor;
+        this.ffsType = ffsType;
         template = bytes.ToArray();
         highEraseHash = Convert.ToHexString(SHA256.HashData(AdaptPhysicalState(template, byte.MaxValue)));
         lowEraseHash = Convert.ToHexString(SHA256.HashData(AdaptPhysicalState(template, 0)));
@@ -357,6 +361,8 @@ internal sealed class EmbeddedTurboDriver
         token.ThrowIfCancellationRequested();
         BiosImage result = BiosImageLoader.Analyze(updated, destination, token);
         BiosImageLoader.EnsureValidBiosImage(result);
+        if (!TurboBoostSetupImageUpdater.HasCompleteAnalysis(result))
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destination, updated, token);
         return result;
     }
@@ -603,7 +609,7 @@ internal sealed class EmbeddedTurboDriver
             : logical;
         if (!UefiFfsChecksum.TryRecalculate(candidate, AmiSecureBootSpecification.FfsFileHeaderBytes) ||
             !UefiFfsFileParser.TryRead(candidate, 0, candidate.Length, eraseByte, out FfsFileHeaderInfo header) ||
-            header.Guid != fileGuid || header.Type != UefiPiCode.FfsDriver ||
+            header.Guid != fileGuid || header.Type != ffsType ||
             header.State != FfsFileState.DataValid)
         {
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);

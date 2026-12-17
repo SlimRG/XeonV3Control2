@@ -119,8 +119,8 @@ public sealed partial class MainWindow
             string clock = reading.ActiveRatio is double multiplier
                 ? string.Format(text.Culture, text["TurboClock"], multiplier, multiplier / 10)
                 : text["TurboClockMissing"];
-            AddRow(host, $"CPU{index}", string.Join(Environment.NewLine, clock, ratios,
-                $"IA {Offset(reading.CoreMv)} / CLR {Offset(reading.CacheMv)}"));
+            AddRow(host, $"CPU{reading.PackageId}", string.Join(Environment.NewLine, clock, ratios,
+                string.Format(text.Culture, text["TurboMeasuredOffsets"], Offset(reading.CoreMv), Offset(reading.CacheMv), Offset(reading.SaMv))));
         }
     }
 }

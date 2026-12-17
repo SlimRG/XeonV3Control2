@@ -1,16 +1,21 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 
 namespace XeonV3Control.Core;
 
-public readonly record struct UndervoltPackage(uint Id, int CoreMv, int CacheMv)
+public readonly record struct UndervoltPackage(uint Id, int CoreMv, int CacheMv, int SaMv = 0)
 {
-    internal const int DomainCount = 2;
-    public bool IsValid => CoreMv is >= -100 and <= 0 && CacheMv is >= -125 and <= 0;
-    public int Offset(int domain) => domain switch { 0 => CoreMv, 1 => CacheMv, _ => throw new ArgumentOutOfRangeException(nameof(domain)) };
+    public const int DomainCount = 3;
+    [JsonIgnore]
+    public bool HasOffsets => CoreMv != 0 || CacheMv != 0 || SaMv != 0;
+    public const int MinimumSaMv = -60;
+    public bool IsValid => CoreMv is >= -120 and <= 0 && CacheMv is >= -150 and <= 0 &&
+        SaMv is >= MinimumSaMv and <= 0;
+    public int Offset(int domain) => domain switch { 0 => CoreMv, 1 => CacheMv, 2 => SaMv, _ => throw new ArgumentOutOfRangeException(nameof(domain)) };
     public UndervoltPackage WithOffset(int domain, int mv) => domain switch
     {
-        0 => this with { CoreMv = mv }, 1 => this with { CacheMv = mv },
+        0 => this with { CoreMv = mv }, 1 => this with { CacheMv = mv }, 2 => this with { SaMv = mv },
         _ => throw new ArgumentOutOfRangeException(nameof(domain))
     };
 }
@@ -22,6 +27,8 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
     public const int ByteSize = 68;
     public const uint OffsetMask = 0xFFE00000;
     public bool Enabled => Count > 0;
+    [JsonIgnore]
+    public bool HasOffsets => IsValid && (P0.HasOffsets || P1.HasOffsets || P2.HasOffsets || P3.HasOffsets);
     public UndervoltPackage Entry(int index) => index switch
     { 0 => P0, 1 => P1, 2 => P2, 3 => P3, _ => throw new ArgumentOutOfRangeException(nameof(index)) };
     public UndervoltProfile WithEntry(int index, UndervoltPackage value) => index switch
@@ -62,7 +69,8 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
             BinaryPrimitives.WriteUInt32LittleEndian(span, p.Id);
             BinaryPrimitives.WriteInt32LittleEndian(span[4..], p.CoreMv);
             BinaryPrimitives.WriteInt32LittleEndian(span[8..], p.CacheMv);
-            // Keep the existing FFS layout. The final 4 bytes of each entry are reserved.
+            // The final 4 bytes of each entry carry the SA offset.
+            BinaryPrimitives.WriteInt32LittleEndian(span[12..], p.SaMv);
         }
         return bytes;
     }
@@ -78,16 +86,17 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
         {
             var s = bytes[(4+i*16)..];
             int reserved = BinaryPrimitives.ReadInt32LittleEndian(s[12..]);
-            if (reserved != 0 && (!legacy || i >= p.Count || reserved is < -50 or > 0)) return false;
+            // SA offset: -60..0 (0 = leave unchanged).
+            if (reserved is < UndervoltPackage.MinimumSaMv or > 0) return false;
             p = p.WithEntry(i, new(BinaryPrimitives.ReadUInt32LittleEndian(s), BinaryPrimitives.ReadInt32LittleEndian(s[4..]),
-                BinaryPrimitives.ReadInt32LittleEndian(s[8..])));
+                BinaryPrimitives.ReadInt32LittleEndian(s[8..]), reserved));
         }
         if (!p.IsValid) return false;
         profile = p; return true;
     }
     public static uint EncodeOffset(int mv)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(mv, -125);
+        ArgumentOutOfRangeException.ThrowIfLessThan(mv, -150);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(mv, 0);
         return ((uint)(-((-mv * 1024 + 500) / 1000)) & 0x7FFu) << 21;
     }
@@ -278,7 +287,10 @@ internal static class UndervoltFfsProfile
             Convert.ToHexString(fingerprint) is not
                 ("3A6E58D6DE0288CDAFA5DE71C6550C5A4F0A67C1145C37781B0B516AEDF02D19" or // v.35
                  "6AC4AFD9547143A433308D856C94A0623463D08ADC24A1C4C33BE580390705F1" or // v.36
-                 "4EA8AE50C85033779E9F762410AD34261A718A68841B5CBC7BCBF56619C2DB84")) // v.38
+                 "4EA8AE50C85033779E9F762410AD34261A718A68841B5CBC7BCBF56619C2DB84" or // v.38
+                 "530CCD951D052F0141145F3E4579FC50FD8EF359177D21612C5638E390AA92CE" or // v.39
+                 "87B4675005B4AE07072D260B99981F2824C2F8A9B54F1A2EA2ABFFBE6EBC7E4B" or // 94c27c0
+                 "90B80DF39D2B16E47F358FF7AED9F716C0E0044681323FC137813BB7F1FC105F")) // 6FA8F96F candidate
             return false;
         powerCut = cut;
         vccin = setpoint;

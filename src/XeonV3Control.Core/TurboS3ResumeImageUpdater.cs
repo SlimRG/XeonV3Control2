@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace XeonV3Control.Core;
@@ -51,6 +52,22 @@ public static class TurboS3ResumeImageUpdater
 
     public static TurboS3ResumeState Inspect(BiosImage image) => image.TurboS3Resume;
 
+    // A customized unlock module differs from the template only inside the
+    // profile block. The catalog cannot identify it, so compare the expanded
+    // streams here before treating it as foreign.
+    private static bool HasForeignUnlock(ReadOnlySpan<byte> data, BiosImage image)
+    {
+        if (!TurboBoostUnlockImageUpdater.HasForeignUnlockModule(image)) return false;
+        UefiDriverInfo[] drivers = EmbeddedTurboDriver.AllDrivers(image)
+            .Where(driver => driver.FileGuid == TurboBoostUnlockImageUpdater.FileGuid).ToArray();
+        if (drivers.Length != 1) return true;
+        UefiDriverInfo installed = drivers[0];
+        if (installed.FileOffset < 0 || installed.FileOffset > data.Length - installed.FileSize) return true;
+        return !UndervoltFfsProfile.TryRecognize(
+            data.Slice((int)installed.FileOffset, installed.FileSize),
+            TurboBoostUnlockImageUpdater.Driver.TemplateBytes, default, out _);
+    }
+
     internal static TurboS3ResumeState Inspect(ReadOnlySpan<byte> data, BiosImage image)
     {
         if (data.Length != ImageSize || image.Kind != ImageKind.IntelSpiImage)
@@ -63,18 +80,30 @@ public static class TurboS3ResumeImageUpdater
             return TurboS3ResumeState.Conflict;
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image) ?? default;
-        if (!HasOffsets(profile) || !TurboBoostUnlockImageUpdater.IsInstalled(image) ||
+        // A recognized previous DXE can be upgraded or removed together with its
+        // matching PEIM. New PEIM installations still require the current DXE.
+        bool supportedDriver = TurboBoostUnlockImageUpdater.IsInstalled(image) ||
+            (present && IsPreviousDriver(data, image, profile));
+        if (!HasOffsets(profile) || !supportedDriver ||
             !TurboBoostSetupImageUpdater.IsPrepared(image) || !TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image) ||
-            TurboBoostUnlockImageUpdater.HasForeignUnlockModule(image) ||
+            HasForeignUnlock(data, image) ||
             !image.Volumes.Any(v => v.Offset == Pei && v.Length == ImageSize - Pei && v.HeaderChecksumValid) ||
             Template.Length == 0)
             return present ? TurboS3ResumeState.Conflict : TurboS3ResumeState.Unsupported;
 
         if (!present) return IdentifyLayout(data[Pei..], false) is null
             ? TurboS3ResumeState.Unsupported : TurboS3ResumeState.Available;
-        return IdentifyLayout(data[Pei..], true) is not null &&
-            data.Slice(FileOffset, Template.Length).SequenceEqual(Customize(profile))
+        return InstalledLayout(data[Pei..], profile) is not null
             ? TurboS3ResumeState.Installed : TurboS3ResumeState.Conflict;
+    }
+
+    private static bool IsPreviousDriver(ReadOnlySpan<byte> data, BiosImage image, UndervoltProfile profile)
+    {
+        if (image.UefiDrivers.Drivers.Where(d => d.FileGuid == TurboBoostUnlockImageUpdater.FileGuid)
+            .ToArray() is not [var driver] || !TurboBoostUnlockImageUpdater.Driver.IsAtSupportedLocation(image, driver) ||
+            driver.FileOffset < 0 || driver.FileOffset > data.Length - driver.FileSize) return false;
+        return UndervoltFfsProfile.TryRecognizePreviousFingerprint(
+            data.Slice((int)driver.FileOffset, driver.FileSize), default, out var recognized) && recognized == profile;
     }
 
     public static async Task<BiosImage> SetEnabledFileAsync(string sourcePath, string destinationPath,
@@ -88,10 +117,12 @@ public static class TurboS3ResumeImageUpdater
             throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value;
-        Apply(bytes, !enabled, enabled ? profile : default);
+        Apply(bytes, enabled ? null : profile, enabled ? profile : default);
         BiosImage result = BiosImageLoader.Analyze(bytes, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(result);
-        if (result.TurboS3Resume != (enabled ? TurboS3ResumeState.Installed : TurboS3ResumeState.Available))
+        TurboS3ResumeState expected = enabled ? TurboS3ResumeState.Installed :
+            TurboBoostUnlockImageUpdater.IsInstalled(image) ? TurboS3ResumeState.Available : TurboS3ResumeState.Unsupported;
+        if (result.TurboS3Resume != expected)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(result.FilePath, bytes, token);
         return result;
@@ -100,16 +131,12 @@ public static class TurboS3ResumeImageUpdater
     // Existing installations track changes to the DXE profile. Never install implicitly.
     internal static void Synchronize(BiosImage image, byte[] output, UndervoltProfile profile)
     {
-        if (image.TurboS3Resume == TurboS3ResumeState.Installed) Apply(output, true, profile);
+        if (image.TurboS3Resume == TurboS3ResumeState.Installed)
+            Apply(output, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile);
     }
 
     private static bool HasOffsets(UndervoltProfile profile)
-    {
-        if (!profile.IsValid || profile.Count is not (1 or 2 or 4)) return false;
-        for (int i = 0; i < profile.Count; ++i)
-            if (profile.Entry(i) is not { CoreMv: 0, CacheMv: 0 }) return true;
-        return false;
-    }
+        => profile.Count is 1 or 2 or 4 && profile.HasOffsets;
 
     private static byte[] Customize(UndervoltProfile profile)
     {
@@ -123,27 +150,95 @@ public static class TurboS3ResumeImageUpdater
         return file;
     }
 
+    private static readonly Guid VolumeTopFile = new("1ba0062e-c779-4582-8566-336ae8f78f09");
+
+    // Derives the layout of an unrecognized board: the pad chain ends at the
+    // volume top file, and the digest is of the restored (stock) volume.
+    private static Layout? Discover(ReadOnlySpan<byte> volume)
+    {
+        FirmwareVolume record = new(0, volume.Length, new Guid(volume.Slice(0x10, 16)), true);
+        if (!UefiFfsVolumeScanner.TryReadFiles(volume, record, default, out _,
+                out IReadOnlyList<UefiFfsFileLocation> files))
+            return null;
+        List<int> offsets = files.Select(file => file.Offset).ToList();
+        List<Guid> guids = files.Select(file => file.Guid).ToList();
+        List<byte> types = files.Select(file => file.Type).ToList();
+        int top = guids.IndexOf(VolumeTopFile);
+        if (top < 1) return null;
+        int first = top - 1;
+        while (first > 0 && (types[first] == 0xF0 || guids[first] == FileGuid)) --first;
+        if (first + 1 >= top || types[first + 1] != 0xF0) return null;
+        int pad = offsets[first + 1];
+        if (FileOffset < pad + Pei || FileOffset >= offsets[top] + Pei) return null;
+        byte[] restored = volume.ToArray();
+        PadHeader(PadEnd - (pad + Pei)).CopyTo(restored.AsSpan(pad));
+        if (guids.IndexOf(FileGuid) >= 0) restored.AsSpan(FileOffset - Pei, Template.Length + HeaderSize).Fill(0xFF);
+        string digest = Convert.ToHexString(SHA256.HashData(restored));
+        return new Layout(pad + Pei, digest);
+    }
+
     private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed)
     {
         foreach (Layout layout in Layouts)
-        {
-            if (!volume.Slice(layout.Pad - Pei, HeaderSize).SequenceEqual(
-                PadHeader((installed ? FileOffset : PadEnd) - layout.Pad))) continue;
-            if (installed)
-            {
-                if (!volume.Slice(RightPad - Pei, HeaderSize).SequenceEqual(PadHeader(PadEnd - RightPad))) continue;
-                byte[] original = volume.ToArray();
-                RestorePad(original, layout);
-                if (Convert.ToHexString(SHA256.HashData(original)) == layout.Digest) return layout;
-            }
-            else if (Convert.ToHexString(SHA256.HashData(volume)) == layout.Digest) return layout;
-        }
-        return null;
+            if (Matches(volume, installed, layout, checkPadHeader: true)) return layout;
+        return Discover(volume) is { } candidate && Matches(volume, installed, candidate, checkPadHeader: false)
+            ? candidate : null;
     }
 
-    private static void Apply(Span<byte> bytes, bool installed, UndervoltProfile profile)
+    // Fixed layouts must already carry the prepared pad header; a discovered one
+    // is normalized first, so its digest covers the state the installer creates.
+    private static bool Matches(ReadOnlySpan<byte> volume, bool installed, Layout layout, bool checkPadHeader)
     {
-        Layout layout = IdentifyLayout(bytes[Pei..], installed)
+        if (checkPadHeader && !volume.Slice(layout.Pad - Pei, HeaderSize).SequenceEqual(
+            PadHeader((installed ? FileOffset : PadEnd) - layout.Pad))) return false;
+        if (checkPadHeader && installed &&
+            !volume.Slice(RightPad - Pei, HeaderSize).SequenceEqual(PadHeader(PadEnd - RightPad))) return false;
+        byte[] candidate = volume.ToArray();
+        if (installed || !checkPadHeader) RestorePad(candidate, layout);
+        return Convert.ToHexString(SHA256.HashData(candidate)) == layout.Digest;
+    }
+
+    private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile)
+    {
+        ReadOnlySpan<byte> slot = volume.Slice(FileOffset - Pei, PadEnd - FileOffset);
+        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true);
+        // A smaller historical PEIM can grow only into erased bytes of its right pad.
+        if (!UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
+            header.Size >= Template.Length || header.Size + HeaderSize > slot.Length ||
+            !MatchesPreviousPeim(slot[..header.Size], profile) ||
+            !slot[header.Size..].StartsWith(PadHeader(slot.Length - header.Size)) ||
+            slot.Slice(header.Size + HeaderSize, Template.Length - header.Size).IndexOfAnyExcept(byte.MaxValue) >= 0)
+            return null;
+
+        // Preserve the restored volume digest when the right pad moves.
+        byte[] normalized = volume.ToArray();
+        Template.CopyTo(normalized.AsSpan(FileOffset - Pei));
+        PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - Pei));
+        Layout? layout = IdentifyLayout(normalized, true);
+        return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
+            volume[(layout.Pad - Pei)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
+    }
+
+    internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile)
+    {
+        if (file.Length is not (4912 or 5616) || !HasOffsets(profile)) return false;
+        int marker = file.IndexOf(Marker);
+        if (marker < 0 || marker > file.Length - Marker.Length - UndervoltProfile.ByteSize) return false;
+        int start = marker + Marker.Length;
+        if (!file[start..].StartsWith(profile.ToBytes())) return false;
+        byte[] normalized = file.ToArray();
+        if (!UefiFfsChecksum.TryRecalculate(normalized, HeaderSize) ||
+            !file[..HeaderSize].SequenceEqual(normalized.AsSpan(0, HeaderSize))) return false;
+        normalized.AsSpan(start, UndervoltProfile.ByteSize).Clear();
+        if (!UefiFfsChecksum.TryRecalculate(normalized, HeaderSize)) return false;
+        return Convert.ToHexString(SHA256.HashData(normalized)) is
+            "D52E65EBEEF45C498FD022BD83F0CFD1ACF172CAD269A87B0708A936DECD8F42" or
+            "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29";
+    }
+
+    private static void Apply(Span<byte> bytes, UndervoltProfile? installed, UndervoltProfile profile)
+    {
+        Layout layout = (installed is { } previous ? InstalledLayout(bytes[Pei..], previous) : IdentifyLayout(bytes[Pei..], false))
             ?? throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
         Apply(bytes, layout, profile);
     }

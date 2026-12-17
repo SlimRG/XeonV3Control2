@@ -13,10 +13,46 @@ static int HasMagic(const uint8_t *page)
     return 1;
 }
 
-static uint8_t *FindDiag(uint8_t *base, size_t length)
+static uint8_t *FindDiagBlind(uint8_t *base, size_t length)
 {
     for (size_t offset = 0; offset + S3_DIAG_PAGE_SIZE <= length; offset += S3_DIAG_PAGE_SIZE)
         if (HasMagic(base + offset)) return base + offset;
+    return NULL;
+}
+
+typedef struct {
+    uint16_t Type, Length;
+    uint32_t Reserved;
+} HOB_HEADER;
+
+typedef struct {
+    HOB_HEADER Header;
+    EFI_GUID Name;
+    uint64_t Base, Length;
+    uint32_t MemoryType, Reserved;
+} MEMORY_HOB;
+
+// The scan window may cover MMIO on other boards, and reading that faults.
+// With the HOB list available, only pages of RAM memory HOBs are examined.
+static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
+{
+    void *list = NULL;
+    if ((*services)->GetHobList == NULL ||
+        (*services)->GetHobList(services, &list) != EFI_SUCCESS || list == NULL)
+        return FindDiagBlind(base, length);
+    uintptr_t first = (uintptr_t)base, last = first + length;
+    for (const HOB_HEADER *hob = list; !(hob->Type & 0x8000) && hob->Length >= sizeof(HOB_HEADER);
+         hob = (const HOB_HEADER *)((const uint8_t *)hob + hob->Length)) {
+        if (hob->Type != 0x0002) continue; /* EFI_HOB_TYPE_MEMORY_ALLOCATION */
+        const MEMORY_HOB *memory = (const void *)hob;
+        if (memory->MemoryType == 0 || memory->MemoryType > 10) continue; /* reserved/MMIO are not RAM */
+        uint64_t end = memory->Base + memory->Length;
+        if (end < memory->Base) continue;
+        for (uint64_t page = memory->Base; page + S3_DIAG_PAGE_SIZE <= end; page += S3_DIAG_PAGE_SIZE) {
+            if (page < first || page >= last) continue;
+            if (HasMagic((const uint8_t *)(uintptr_t)page)) return (uint8_t *)(uintptr_t)page;
+        }
+    }
     return NULL;
 }
 
@@ -44,7 +80,7 @@ static uint8_t *OpenDiag(PEI services)
     // The DXE reserves this exact page first; fall back to the NVS window.
     if (page == NULL || !HasMagic(page)) page = (uint8_t *)(uintptr_t)S3_DIAG_FIXED_ADDRESS;
     if (!HasMagic(page))
-        page = FindDiag((uint8_t *)(uintptr_t)S3_DIAG_FALLBACK_BASE, S3_DIAG_FALLBACK_SIZE);
+        page = FindDiag(services, (uint8_t *)(uintptr_t)S3_DIAG_FALLBACK_BASE, S3_DIAG_FALLBACK_SIZE);
 #endif
     if (page == NULL || !HasMagic(page)) return NULL;
     page[S3_DIAG_FAIL_OFFSET] = 0;
@@ -62,6 +98,16 @@ static void DiagFail(uint8_t *page, uint8_t stage, uint8_t detail)
     if (!page) return;
     page[S3_DIAG_FAIL_OFFSET] = stage;
     page[S3_DIAG_DETAIL_OFFSET] = detail;
+}
+
+// Diagnostic record: readback, mailbox completion, OC_LOCK state.
+// Slots are fixed offsets in the stage page, read back by HardwareProbe.
+static void DiagTrace(uint8_t *page, size_t slot, uint32_t value, uint8_t completion)
+{
+    if (!page) return;
+    for (size_t i = 0; i < 4; ++i) page[slot + i] = (uint8_t)(value >> (i * 8));
+    page[slot + 4] = completion;
+    page[slot + 5] = (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0;
 }
 
 typedef struct {
@@ -84,6 +130,10 @@ typedef struct {
     size_t CoreCount;
     int32_t Requested[UV_DOMAIN_COUNT];
     uint32_t Previous[UV_DOMAIN_COUNT];
+    int32_t SaRequested;
+    uint32_t SaPrevious;
+    uint8_t SaChanged;
+    uint8_t *Diag;
     uint8_t Changed;
     int Success;
 } RESUME_SOCKET;
@@ -112,8 +162,9 @@ static int ReadSettings(PEI services, SETUP_SETTINGS *settings)
     size_t size = sizeof(*settings);
     EFI_STATUS status = vars->GetVariable(vars, mSetupName, &mSetupGuid, &attributes, &size, settings);
     if (status == EFI_NOT_FOUND) *settings = mSetupDefaults;
-    else if (status != EFI_SUCCESS || !SetupSettingsValid(settings, size, attributes)) return 0;
-    return settings->Values.Enabled && settings->Values.Undervolt != UvOff;
+    else if (status != EFI_SUCCESS || !SetupSettingsValid(settings, size, attributes)) return -1;
+    // 1 = enabled, 0 = deliberately disabled, -1 = invalid.
+    return settings->Values.Enabled && settings->Values.Undervolt != UvOff ? 1 : 0;
 }
 
 static int FindPackages(RESUME_CONTEXT *ctx)
@@ -147,6 +198,7 @@ static int FindPackages(RESUME_CONTEXT *ctx)
             ctx->Sockets[n].Package = cpu.Package;
             ctx->Sockets[n].CoreCount = 0;
             ctx->Sockets[n].Changed = 0;
+            ctx->Sockets[n].Diag = ctx->Diag;
             ++ctx->Count;
         }
         if (i == ctx->Bsp) ctx->Sockets[n].Processor = i;
@@ -180,8 +232,7 @@ static uint8_t ProgramBlock(uint32_t *id)
         WriteMsr(MSR_FLEX_RATIO, flex & ~OC_LOCK);
         if (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) return 1;
     }
-    // The mailbox probe in Apply is the real capability check: it verifies a
-    // no-op write before any offset changes.
+    // Apply verifies the requested writes without issuing a separate probe write.
     return 0xFF;
 }
 
@@ -208,12 +259,14 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
 {
     const SETUP_VALUES *values = &settings->Values;
     const uint8_t *offsets = NULL;
+    cpu->SaRequested = 0;
     if (values->Undervolt == UvImage) {
+        if (mProfile.Count > MAX_SOCKETS) return 0;
         const volatile UV_ENTRY *match = NULL;
         for (size_t i = 0; i < mProfile.Count; ++i) {
             const volatile UV_ENTRY *entry = &mProfile.Entries[i];
             if (entry->Id != cpu->Id) continue;
-            if (match || entry->Reserved) return 0;
+            if (match) return 0;
             match = entry;
         }
         if (!match) return 0;
@@ -221,6 +274,9 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
             cpu->Requested[d] = match->Mv[d];
             if (!UvValid(cpu->Requested[d], d)) return 0;
         }
+        // SA is programmed exactly like Core/Cache: read back, write, verify.
+        cpu->SaRequested = (int32_t)match->Reserved;
+        if (cpu->SaRequested < -SETUP_SA_LIMIT || cpu->SaRequested > 0) return 0;
         return 1;
     }
     if (values->Undervolt == UvAll) offsets = values->All;
@@ -228,6 +284,7 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
         for (size_t i = 0; i < settings->Count; ++i)
             if (settings->PackageIds[i] == cpu->Id) offsets = values->Socket[i];
     if (!offsets) return 0;
+    cpu->SaRequested = -(int32_t)values->Reserved;
     for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) cpu->Requested[d] = -(int32_t)offsets[d];
     return 1;
 }
@@ -238,13 +295,26 @@ static int ReadOffset(size_t d, uint32_t *value)
     return UvExchange(mUvDomains[d], 0x10, 0, value, &completion) == UvCommandOk && !(*value & UV_OVERRIDE);
 }
 
+static int ReadSa(uint32_t *value)
+{
+    uint8_t completion;
+    return UvExchange(3, 0x10, 0, value, &completion) == UvCommandOk && !(*value & UV_OVERRIDE);
+}
+
 static void EFIAPI ReadPrevious(void *argument)
 {
     RESUME_SOCKET *cpu = argument;
     uint8_t ratio;
+    for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) cpu->Previous[d] = 0;
     if (UvReadRatio(ReadMsr(MSR_PLATFORM_INFO), &ratio) != UvCommandOk || !ratio) return;
     for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d)
         if (cpu->Requested[d] && !ReadOffset(d, &cpu->Previous[d])) return;
+    cpu->SaPrevious = 0;
+    cpu->SaChanged = 0;
+    // A Core/Cache transaction can reset SA even with no new SA target.
+    int saveSa = cpu->SaRequested != 0;
+    for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) saveSa |= cpu->Requested[d] != 0;
+    if (saveSa && !ReadSa(&cpu->SaPrevious)) return;
     cpu->Success = 1;
 }
 
@@ -259,15 +329,47 @@ static int WriteOffset(RESUME_SOCKET *cpu, size_t d, uint32_t value)
 static void EFIAPI Apply(void *argument)
 {
     RESUME_SOCKET *cpu = argument;
+    cpu->Success = 0;
     uint32_t id;
     if (!CanProgram(&id) || id != cpu->Id) return;
-    // Microcode is normally loaded after resume. Probe the mailbox with the
-    // unchanged value first: the restore may only proceed if it is accepted.
-    if (ReadMicrocode() && !WriteOffset(cpu, 0, cpu->Previous[0])) return;
+    // No separate probe write: every real write is verified, and an extra 0x11
+    // transaction may make the PCU re-apply the domain configuration (SA reset).
+    (void)ReadMicrocode();
     for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
         if (!cpu->Requested[d]) continue;
         uint32_t target = (cpu->Previous[d] & ~UV_MASK) | UvEncode(cpu->Requested[d]);
         if (target != cpu->Previous[d] && !WriteOffset(cpu, d, target)) return;
+    }
+    // Core/Cache transactions can reset SA. Compare with the live value.
+    uint8_t completion = 0;
+    uint32_t sa = 0;
+    int verifySa = cpu->SaRequested || cpu->Changed;
+    if (cpu->Diag || verifySa) {
+        UV_COMMAND_STATUS status = UvExchange(3, 0x10, 0, &sa, &completion);
+        if (cpu->Diag) DiagTrace(cpu->Diag, 24, sa, completion);
+        if (verifySa && (status != UvCommandOk || (sa & UV_OVERRIDE))) return;
+    }
+    uint32_t offset = cpu->SaRequested ? UvEncode(cpu->SaRequested) : cpu->SaPrevious & UV_MASK;
+    if (verifySa && (sa & UV_MASK) != offset) {
+        uint32_t response;
+        if (cpu->SaRequested &&
+            (UvExchange(0, 0x15, FIVR_FAULTS_ENABLE, &response, &completion) != UvCommandOk ||
+             UvExchange(0, 0x14, 0, &response, &completion) != UvCommandOk ||
+             !UV_FAULTS_CONFIRMED(response))) return;
+        if (!ReadSa(&sa)) return;
+        if (cpu->Diag) DiagTrace(cpu->Diag, 48, sa, 0);
+        uint32_t target = (sa & ~UV_MASK) | offset;
+        // AP termination may interrupt a command after the PCU accepted it.
+        cpu->SaChanged = 1;
+        if (UvExchange(3, 0x11, target, &response, &completion) != UvCommandOk ||
+            !ReadSa(&response) || ((response ^ target) & UV_VERIFY_MASK)) return;
+    }
+    if (cpu->Diag) {
+        // Trace the final SA state even when the requested offset was already active.
+        completion = 0;
+        sa = 0;
+        (void)UvExchange(3, 0x10, 0, &sa, &completion);
+        DiagTrace(cpu->Diag, 56, sa, completion);
     }
     cpu->Success = 1;
 }
@@ -284,6 +386,16 @@ static void EFIAPI Rollback(void *argument)
         if (ReadOffset(d, &current) && !((current ^ cpu->Previous[d]) & UV_VERIFY_MASK)) continue;
         if (!WriteOffset(cpu, d, cpu->Previous[d])) cpu->Success = 0;
     }
+    // A Core/Cache write can also disturb an existing SA offset.
+    if (cpu->SaChanged || cpu->Changed) {
+        uint32_t response;
+        uint8_t completion;
+        if (!ReadSa(&response)) cpu->Success = 0;
+        else if ((response ^ cpu->SaPrevious) & UV_VERIFY_MASK) {
+            if (UvExchange(3, 0x11, cpu->SaPrevious, &response, &completion) != UvCommandOk ||
+                !ReadSa(&response) || ((response ^ cpu->SaPrevious) & UV_VERIFY_MASK)) cpu->Success = 0;
+        }
+    }
 }
 
 // MP services are absent in the S3 resume path on this platform. Still
@@ -293,8 +405,17 @@ static void RestoreLocal(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
 {
     uint8_t *diag = ctx->Diag;
     RESUME_SOCKET *cpu = &ctx->Sockets[0];
+    cpu->Diag = ctx->Diag;
     cpu->Changed = 0;
     cpu->Success = 0;
+    // Earliest readbacks: is the FIVR state already lost before the PEIM changes anything?
+    uint8_t completion = 0;
+    uint32_t core = 0, sa = 0;
+    (void)UvExchange(0, 0x10, 0, &core, &completion);
+    DiagTrace(diag, 40, core, completion);
+    completion = 0;
+    (void)UvExchange(3, 0x10, 0, &sa, &completion);
+    DiagTrace(diag, 16, sa, completion);
     uint8_t blocked = ProgramBlock(&cpu->Id);
     if (blocked != 0xFF) {
         DiagFail(diag, S3DiagProbeFail, blocked);
@@ -313,6 +434,7 @@ static void RestoreLocal(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
     DiagStage(diag, S3DiagPrevious);
     Apply(cpu);
     if (!cpu->Success) {
+        if (cpu->Changed || cpu->SaChanged) Rollback(cpu);
         DiagFail(diag, S3DiagApplyFail, 0);
         return;
     }
@@ -365,7 +487,7 @@ static void RestoreOffsets(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
         // Recovery is best effort if an AP or the mailbox stops responding.
         for (size_t j = i + 1; j-- > 0;) {
             RESUME_SOCKET *previous = &ctx->Sockets[j];
-            if (previous->Changed) Dispatch(ctx, previous, previous->Processor, Rollback);
+            if (previous->Changed || previous->SaChanged) Dispatch(ctx, previous, previous->Processor, Rollback);
         }
         DiagFail(diag, S3DiagApplyFail, (uint8_t)i);
         return;
@@ -373,44 +495,32 @@ static void RestoreOffsets(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
     DiagStage(diag, S3DiagApplied);
 }
 
-// Re-raise RAPL limits after the platform reset that happens before this PEIM.
-// Distinctive values separate a PEIM restore from the DXE S3-table entry.
-static uint32_t RestorePowerLimit(void)
-{
-    uint64_t limit = ReadMsr(0x610);
-    if (limit & (UINT64_C(1) << 63)) return (uint32_t)limit; /* Power Limit Lock */
-    uint32_t scale = 1U << (ReadMsr(0x606) & 0xF);
-    uint64_t target = limit | (UINT64_C(1) << 15) | (UINT64_C(1) << 47);
-    target = (target & ~UINT64_C(0x7FFF)) | ((uint32_t)198 * scale);
-    target = (target & ~(UINT64_C(0x7FFF) << 32)) | ((uint64_t)((uint32_t)248 * scale) << 32);
-    WriteMsr(0x610, target);
-    return (uint32_t)ReadMsr(0x610);
-}
-
 // Runs from the S3 boot script DISPATCH record at the very end of resume.
-// No PEI services are available here: only MSRs and the fixed stage page.
+// No PEI services here: MSRs, the mailbox and the fixed stage page only.
 void EFIAPI TurboLatePower(void)
 {
     uint8_t *page = (uint8_t *)(uintptr_t)S3_DIAG_FIXED_ADDRESS;
     if (!HasMagic(page)) return;
-    uint32_t esp = 0, caller = 0;
-    __asm__ volatile("movl %%esp, %0" : "=r"(esp));
-    caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
-    for (size_t i = 0; i < 4; ++i) {
-        page[S3_DIAG_STACK_OFFSET + i] = (uint8_t)(esp >> (i * 8));
-        page[S3_DIAG_RETURN_OFFSET + i] = (uint8_t)(caller >> (i * 8));
-    }
+    /* The PCU rejects SA programming after resume (step 5), so SA stays a
+       boot-time setting. The markers and the trace stay for diagnostics. */
+    page[12] = 0xAA;
+    page[13] = 0xBB;
+    uint8_t completion = 0;
+    uint32_t sa = 0;
+    (void)UvExchange(3, 0x10, 0, &sa, &completion);
+    DiagTrace(page, 32, sa, completion);
+}
+
+// Re-raise RAPL limits after the platform reset that happens before this PEIM.
+static void RestorePowerLimit(void)
+{
     uint64_t limit = ReadMsr(0x610);
-    uint32_t before = (uint32_t)limit;
-    for (size_t i = 0; i < 4; ++i) page[S3_DIAG_LATE_OFFSET + i] = (uint8_t)(before >> (i * 8));
     if (limit & (UINT64_C(1) << 63)) return; /* Power Limit Lock */
     uint32_t scale = 1U << (ReadMsr(0x606) & 0xF);
     uint64_t target = limit | (UINT64_C(1) << 15) | (UINT64_C(1) << 47);
     target = (target & ~UINT64_C(0x7FFF)) | ((uint32_t)200 * scale);
     target = (target & ~(UINT64_C(0x7FFF) << 32)) | ((uint64_t)((uint32_t)250 * scale) << 32);
     WriteMsr(0x610, target);
-    uint32_t after = (uint32_t)ReadMsr(0x610);
-    for (size_t i = 0; i < 4; ++i) page[S3_DIAG_LATE_AFTER_OFFSET + i] = (uint8_t)(after >> (i * 8));
 }
 
 EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
@@ -424,21 +534,28 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
     uint8_t *diag = OpenDiag(services);
     DiagStage(diag, S3DiagResume);
     if (diag) {
-        uint32_t power = (uint32_t)ReadMsr(0x610); /* MSR_PKG_POWER_LIMIT, low dword */
-        for (size_t i = 0; i < 4; ++i) diag[S3_DIAG_POWER_OFFSET + i] = (uint8_t)(power >> (i * 8));
+        uint64_t power = ReadMsr(0x610);
+        for (size_t i = 0; i < 8; ++i) diag[S3_DIAG_POWER_BEFORE_OFFSET + i] = (uint8_t)(power >> (i * 8));
     }
-    if (!ReadSettings(services, &settings)) {
+    int configured = ReadSettings(services, &settings);
+    if (configured < 0) {
         DiagFail(diag, S3DiagSettingsFail, 0);
         return EFI_SUCCESS;
     }
+    if (configured == 0) return EFI_SUCCESS; /* undervolt deliberately disabled */
     DiagStage(diag, S3DiagSettings);
     RESUME_CONTEXT context;
     context.Services = services;
     context.Diag = diag;
     context.Mp = NULL;
     RestoreOffsets(&context, &settings);
-    uint32_t power = RestorePowerLimit();
-    if (diag) for (size_t i = 0; i < 4; ++i) diag[S3_DIAG_POWER_AFTER_OFFSET + i] = (uint8_t)(power >> (i * 8));
+    RestorePowerLimit();
+    if (diag) {
+        uint64_t power = ReadMsr(0x610);
+        for (size_t i = 0; i < 8; ++i) diag[S3_DIAG_POWER_AFTER_OFFSET + i] = (uint8_t)(power >> (i * 8));
+    }
+    /* Later platform code must not reprogram FIVR domains: keep OC locked. */
+    WriteMsr(MSR_FLEX_RATIO, ReadMsr(MSR_FLEX_RATIO) | OC_LOCK);
     if (diag && !diag[S3_DIAG_FAIL_OFFSET]) DiagStage(diag, S3DiagDone);
     return EFI_SUCCESS;
 }

@@ -30,24 +30,23 @@ public sealed class UndervoltProfileTests
     {
         var profile = UndervoltProfile.Create([new(3, -20, -40), new(7, -30, -60)]);
         Assert.IsFalse((profile with { Count = 5 }).IsValid);
-        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => profile.WithOffset(1, 2, -55));
+        Assert.IsFalse(profile.WithOffset(1, 2, -65).IsValid); // SA is limited to -60
         Assert.IsFalse(profile.WithOffset(0, 0, 5).IsValid);
         Assert.IsFalse(profile.WithEntry(1, profile.P1 with { Id = 3 }).IsValid);
         Assert.IsFalse((profile with { Count = 1 }).IsValid);
         byte[] bytes = profile.ToBytes();
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -25);
+        Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var withSa));
+        Assert.AreEqual(-25, withSa.Entry(0).SaMv);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -61);
         Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
-        Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var migrated, legacy: true));
-        Assert.AreEqual(profile, migrated);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -51);
-        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _, legacy: true));
     }
 
     [TestMethod]
     public void OffsetEncodingUsesSignedElevenBitField()
     {
         Assert.AreEqual(0xFD800000u, UndervoltProfile.EncodeOffset(-20));
-        for (int mv = -125; mv <= 0; mv++)
+        for (int mv = -150; mv <= 0; mv++)
         {
             uint payload = UndervoltProfile.EncodeOffset(mv);
             Assert.AreEqual(0u, payload & ~UndervoltProfile.OffsetMask);
@@ -68,10 +67,10 @@ public sealed class UndervoltProfileTests
         Assert.AreEqual("session", roundTrip.SessionId);
         var (recovered, next) = roundTrip.Resume(zero);
         Assert.AreEqual(7, next);
-        Assert.AreEqual(passed.WithOffset(2, 1, -20), recovered);
+        Assert.AreEqual(passed.WithOffset(2, 1, -25), recovered);
         // A restore checkpoint is an unfinished session: resume restarts from zero.
         Assert.AreEqual((zero, 0), (checkpoint with { Stage = UndervoltStage.Restoring }).Resume(zero));
-        Assert.AreEqual((zero, 0), (checkpoint with { Stage = UndervoltStage.Final, Coordinate = 8, Candidate = passed }).Resume(zero));
+        Assert.AreEqual((zero, 0), (checkpoint with { Stage = UndervoltStage.Final, Coordinate = 12, Candidate = passed }).Resume(zero));
         Assert.AreEqual((passed, 6), (checkpoint with { Stage = UndervoltStage.Paused, Candidate = passed }).Resume(zero));
         Assert.IsFalse((checkpoint with { Candidate = trial.WithEntry(2, trial.P2 with { Id = 6 }) }).IsValid);
     }
@@ -94,7 +93,50 @@ public sealed class UndervoltProfileTests
         Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Ready }).IsValid);
         Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Ready, Candidate = passed }).IsValid);
         Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Final, Candidate = passed }).IsValid);
-        Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Final, Coordinate = 8, Candidate = passed }).IsValid);
+        Assert.IsFalse((checkpoint with { Stage = UndervoltStage.Final, Coordinate = 8, Candidate = passed }).IsValid);
+        Assert.IsTrue((checkpoint with { Stage = UndervoltStage.Final, Coordinate = 12, Candidate = passed }).IsValid);
+    }
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(4)]
+    public void InterruptedSaTrialPreservesPackageIdentityAndRequiresZeroBaseline(int count)
+    {
+        var zero = UndervoltProfile.Create(Enumerable.Range(0, count).Select(i => new UndervoltPackage((uint)i * 2, 0, 0)));
+        int last = count - 1;
+        int coordinate = count * 3 - 1;
+        int floor = UndervoltCheckpoint.Limit(2);
+        Assert.AreEqual(-60, floor);
+        var passed = zero.WithOffset(last, 2, floor + UndervoltCheckpoint.StepMv);
+        var trial = passed.WithOffset(last, 2, floor);
+        var checkpoint = new UndervoltCheckpoint(UndervoltStage.Trial, coordinate, trial, passed, "cpu",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+        var parsed = UndervoltCheckpoint.ParseJournal(JsonSerializer.SerializeToUtf8Bytes(checkpoint));
+        Assert.AreEqual((zero.WithOffset(last, 2, -40), coordinate + 1), parsed.Resume(zero));
+        Assert.ThrowsExactly<InvalidDataException>(() => parsed.Resume(passed));
+        Assert.IsFalse(UndervoltCheckpoint.SupportsResult(passed, 0));
+        Assert.IsTrue(UndervoltCheckpoint.SupportsResult(passed, UndervoltCheckpoint.CurrentSearchVersion));
+        Assert.IsFalse(UndervoltCheckpoint.SupportsResult(passed, int.MaxValue));
+    }
+
+    [TestMethod]
+    public void LegacyTwoDomainFinalDoesNotBecomeSaProgress()
+    {
+        var passed = UndervoltProfile.Create([new(3, -60, -45)]);
+        var zero = UndervoltProfile.Create([new(3, 0, 0)]);
+        var checkpoint = new UndervoltCheckpoint(UndervoltStage.Final, 2, passed, passed, "cpu",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "session");
+        var legacy = JsonSerializer.SerializeToNode(checkpoint)!.AsObject();
+        legacy.Remove("SearchVersion");
+        var migrated = UndervoltCheckpoint.ParseJournal(JsonSerializer.SerializeToUtf8Bytes(legacy));
+        Assert.AreEqual(UndervoltStage.Baseline, migrated.Stage);
+        Assert.AreEqual((zero, 0), migrated.Resume(zero));
+        Assert.AreEqual("session", migrated.SessionId);
+        Assert.IsTrue(UndervoltCheckpoint.SupportsResult(passed, 0));
+        legacy["SearchVersion"] = int.MaxValue;
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            UndervoltCheckpoint.ParseJournal(JsonSerializer.SerializeToUtf8Bytes(legacy)));
     }
 
     [TestMethod]

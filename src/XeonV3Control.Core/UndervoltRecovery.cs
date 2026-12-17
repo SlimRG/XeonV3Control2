@@ -10,13 +10,17 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
     UndervoltProfile LastPassed, string HardwareKey, DateTimeOffset BootTime, DateTimeOffset Started,
     string SessionId = "")
 {
+    // Unversioned searches either skipped SA or used an incompatible search order.
+    public const int CurrentSearchVersion = 1;
+    public int SearchVersion { get; init; } = CurrentSearchVersion;
     public const int StepMv = 5;
-    public const int FirstMv = 15;
-    public const int GuardMv = 20;
+    public const int FirstMv = 20;
+    public const int GuardMv = 15;
     // First trial for a coordinate starts at -FirstMv instead of one 5 mV step.
     public static int NextOffset(int passedMv) => passedMv == 0 ? -FirstMv : passedMv - StepMv;
     public int Coordinates => LastPassed.Count * UndervoltPackage.DomainCount;
-    public bool IsValid => Enum.IsDefined(Stage) && LastPassed.Enabled && LastPassed.IsValid && Candidate.IsValid &&
+    public bool IsValid => SearchVersion == CurrentSearchVersion && Enum.IsDefined(Stage) &&
+        LastPassed.Enabled && LastPassed.IsValid && Candidate.IsValid &&
         SamePackages(Candidate, LastPassed) && Coordinate >= 0 && Coordinate <= Coordinates &&
         (Stage != UndervoltStage.Trial || Coordinate < Coordinates) && !string.IsNullOrWhiteSpace(HardwareKey) &&
         IsStageConsistent();
@@ -27,11 +31,14 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
         JsonElement root = document.RootElement;
         UndervoltCheckpoint checkpoint = root.Deserialize<UndervoltCheckpoint>() ??
             throw new InvalidDataException("Invalid checkpoint.");
-        if (root.TryGetProperty("SearchSa", out JsonElement legacy) && legacy.GetBoolean() &&
-            Enum.IsDefined(checkpoint.Stage) && checkpoint.LastPassed.Enabled &&
-            SamePackages(checkpoint.LastPassed, checkpoint.Candidate))
+        if (checkpoint.SearchVersion != CurrentSearchVersion)
+            throw new InvalidDataException("Unsupported checkpoint version.");
+        if (!root.TryGetProperty(nameof(SearchVersion), out _) || root.TryGetProperty("SearchSa", out _))
         {
-            // A three-domain search cannot resume from its old trial or stability evidence.
+            if (!Enum.IsDefined(checkpoint.Stage) || !checkpoint.LastPassed.Enabled ||
+                !SamePackages(checkpoint.LastPassed, checkpoint.Candidate))
+                throw new InvalidDataException("Invalid legacy checkpoint.");
+            // Preserve the restart interlock and topology, never legacy trial evidence.
             UndervoltProfile zero = UndervoltProfile.Create(Enumerable.Range(0, checkpoint.LastPassed.Count)
                 .Select(i => new UndervoltPackage(checkpoint.LastPassed.Entry(i).Id, 0, 0)));
             checkpoint = checkpoint with
@@ -71,7 +78,19 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
     }
     public static bool SamePackages(UndervoltProfile a, UndervoltProfile b) => a.IsValid && b.IsValid &&
         a.Count == b.Count && Enumerable.Range(0, a.Count).All(i => a.Entry(i).Id == b.Entry(i).Id);
-    public static int Limit(int domain) => domain switch { 0 => -100, 1 => -125, _ => throw new ArgumentOutOfRangeException(nameof(domain)) };
+
+    // Legacy results can still describe a screened Core/Cache pair, never a verified SA offset.
+    public static bool SupportsResult(UndervoltProfile profile, int version) =>
+        profile.Enabled && profile.IsValid && (version == CurrentSearchVersion ||
+            version == 0 && Enumerable.Range(0, profile.Count).All(i => profile.Entry(i).SaMv == 0));
+
+    public static int Limit(int domain) => domain switch
+    {
+        0 => -120,
+        1 => -150,
+        2 => UndervoltPackage.MinimumSaMv,
+        _ => throw new ArgumentOutOfRangeException(nameof(domain))
+    };
     public static UndervoltProfile Guard(UndervoltProfile last, int coordinate)
     {
         if (!last.Enabled || !last.IsValid || coordinate < 0 || coordinate >= last.Count * UndervoltPackage.DomainCount)
@@ -81,8 +100,7 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
     }
     public (UndervoltProfile Profile, int Next) Resume(UndervoltProfile zero)
     {
-        if (!IsValid || !SamePackages(zero, LastPassed) || Enumerable.Range(0, zero.Count).Any(i =>
-            zero.Entry(i).CoreMv != 0 || zero.Entry(i).CacheMv != 0))
+        if (!IsValid || !SamePackages(zero, LastPassed) || zero.HasOffsets)
             throw new InvalidDataException("Undervolt checkpoint does not match CPU topology.");
         // A crash during a trial is inconclusive, but the trial is conservatively rejected.
         // Guard/final/restore interruption cannot isolate one coordinate, so start from zero.

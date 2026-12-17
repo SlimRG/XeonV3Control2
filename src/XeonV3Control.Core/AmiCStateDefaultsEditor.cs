@@ -18,19 +18,46 @@ internal static class AmiCStateDefaultsEditor
     private static readonly Guid NvarStoreFile = new("cef5b9a3-476d-497f-9fdc-e98143e0422c");
     private static readonly Guid AmiDefaultsGuid = new("4599d26f-1a11-49b8-b91f-858745cff824");
 
-    private static readonly (string[] Prompts, string[] Selections)[] Settings =
+    private static readonly (string[] Prompts, string[] Selections, bool Required)[] Settings =
     [
-        (["Package C State limit", "Package C State Support"], ["C2 state"]),
-        (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"]),
-        (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"])
+        (["Package C State limit", "Package C State Support"], ["C2 state"], true),
+        (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"], true),
+        (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"], true),
+        (["Pkg Clmp Lim1"], ["Bewtee P1/P0"], true),
+        (["Pkg Clmp Lim2"], ["Bewtee P1/P0"], true),
+        (["Turbo Pwr Limit Lock"], ["Disable"], true),
+        (["Long Pwr Limit Ovrd"], ["Enable", "Enabled"], true),
+        (["Short Dur Pwr Limit En"], ["Enable", "Enabled"], true),
+        // Optional: images without the prompt are still supported.
+        (["Current Config"], ["Disable"], false)
+    ];
+
+    // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.
+    private static readonly (string Prompt, ushort Desired)[] NumericSettings =
+    [
+        ("Long Dur Pwr Limit", 255),
+        ("Long Dur Time Window", 56),
+        ("Short Dur Pwr Limit", 32767),
+        ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
 
     private const byte StandardDefault = 0x10;
 
+    // Section titles that are renamed to a warning. The replacement keeps the
+    // exact UTF-16 length (padding with spaces), so no HII package grows.
+    private const string WarningTitle = "[DON'T TOUCH!]";
+    private static readonly string[] ProtectedTitles =
+        ["SOCKET RAPL Config", "CPU - Advanced PM Tuning", "CPU C State Control"];
+
+    internal static IReadOnlyList<string> ManagedSettings =>
+        Settings.SelectMany(item => item.Prompts).Concat(NumericSettings.Select(item => item.Prompt))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
     private readonly record struct Variable(Guid Guid, ushort Size, string Name);
     private readonly record struct FormDefault(int CurrentFlagsOffset, int DesiredFlagsOffset);
-    private sealed record Setting(ushort StoreId, ushort Offset, byte Current, byte Desired,
-        HashSet<byte> Options, List<FormDefault> Defaults);
+    private sealed record Setting(ushort StoreId, ushort Offset, ushort Current, ushort Desired,
+        HashSet<byte> Options, List<FormDefault> Defaults, ushort Maximum = 0xFF, int Width = 1,
+        bool Numeric = false, ushort Minimum = 0, bool Required = true);
 
     private readonly record struct DefaultsStore(UefiFfsFileLocation File, int VariableDataOffset);
 
@@ -52,7 +79,7 @@ internal static class AmiCStateDefaultsEditor
         }
 
         byte[] output = image.ToArray();
-        if (layout.Settings.Any(item => item.Current != item.Desired))
+        if (layout.Settings.Any(item => !item.Numeric && item.Current != item.Desired))
         {
             RewritePlatform(image, output, layout, token);
         }
@@ -61,7 +88,15 @@ internal static class AmiCStateDefaultsEditor
         {
             foreach (Setting item in layout.Settings)
             {
-                output[store.VariableDataOffset + item.Offset] = item.Desired;
+                int at = store.VariableDataOffset + item.Offset;
+                if (item.Width == 1)
+                {
+                    output[at] = (byte)item.Desired;
+                }
+                else
+                {
+                    BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(at), item.Desired);
+                }
             }
             if (!UefiFfsChecksum.TryRecalculate(
                     output.AsSpan(store.File.Offset, store.File.Size), store.File.HeaderSize))
@@ -69,7 +104,9 @@ internal static class AmiCStateDefaultsEditor
                 throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
             }
         }
-        if (Inspect(output, bios, token) != TurboBoostCStateDefaults.Configured)
+        BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
+        TurboBoostSetupImageUpdater.ValidatePreparationStage(image, bios, output, result);
+        if (result.CStateDefaults != TurboBoostCStateDefaults.Configured)
         {
             throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
         }
@@ -158,7 +195,7 @@ internal static class AmiCStateDefaultsEditor
 
         var stores = new List<DefaultsStore>();
         UefiFfsFileLocation platformContainer = nested?.Container ?? platform;
-        bool configured = settings.All(item => item.Current == item.Desired);
+        bool configured = settings.All(item => item.Numeric || item.Current == item.Desired);
         foreach (FirmwareVolume volume in bios.Volumes)
         {
             if (!volume.HeaderChecksumValid ||
@@ -181,12 +218,24 @@ internal static class AmiCStateDefaultsEditor
                 }
                 foreach (Setting item in settings)
                 {
-                    byte stored = image[dataOffset + item.Offset];
-                    if (!item.Options.Contains(stored))
+                    int stored = item.Width == 1
+                        ? image[dataOffset + item.Offset]
+                        : ReadUInt16(image[(dataOffset + item.Offset)..]);
+                    if (item.Numeric)
+                    {
+                        if (stored < item.Minimum || stored > item.Maximum)
+                        {
+                            return false;
+                        }
+                    }
+                    else if (item.Width != 1 || !item.Options.Contains((byte)stored))
                     {
                         return false;
                     }
-                    configured &= stored == item.Desired;
+                    if (!item.Numeric)
+                    {
+                        configured &= stored == item.Desired;
+                    }
                 }
                 stores.Add(new(file, dataOffset));
             }
@@ -257,6 +306,30 @@ internal static class AmiCStateDefaultsEditor
                 expanded[form.DesiredFlagsOffset] |= StandardDefault;
             }
         }
+        RenameProtectedSections(expanded);
+    }
+
+    // Marks the power submenus as off-limits. Same-length UTF-16 replacement
+    // (space padding keeps the NUL at its original position), so package
+    // lengths and all following offsets stay unchanged.
+    private static void RenameProtectedSections(Span<byte> expanded)
+    {
+        foreach (string title in ProtectedTitles)
+        {
+            byte[] original = Encoding.Unicode.GetBytes(title + "\0");
+            byte[] replacement = Encoding.Unicode.GetBytes(WarningTitle.PadRight(title.Length) + "\0");
+            if (replacement.Length != original.Length)
+            {
+                continue;
+            }
+            for (int at = 0; at <= expanded.Length - original.Length; at++)
+            {
+                if (expanded[at..].StartsWith(original))
+                {
+                    replacement.CopyTo(expanded[at..]);
+                }
+            }
+        }
     }
 
     private static bool TryReadDefaultsStore(
@@ -277,7 +350,7 @@ internal static class AmiCStateDefaultsEditor
         return true;
     }
 
-    private static bool TryFindNvar(
+    internal static bool TryFindNvar(
         ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize)
     {
         // AMI NVAR GuidIndex entries count backwards from the end of each store, including nested stores.
@@ -392,6 +465,7 @@ internal static class AmiCStateDefaultsEditor
         variable = default;
         settings = [];
         var matched = new Setting?[Settings.Length];
+        var numericMatched = new Setting?[NumericSettings.Length];
         var variables = new Dictionary<ushort, Variable>();
         int depth = 0;
         for (int cursor = PackageHeaderSize; cursor < forms.Length;)
@@ -455,24 +529,60 @@ internal static class AmiCStateDefaultsEditor
                     }
                     else
                     {
-                        matched[index] = new(store, offset, current, desired, options, [form]);
+                        matched[index] = new(store, offset, current, desired, options, [form],
+                            Required: Settings[index].Required);
                     }
+                }
+            }
+            if (op[0] == 0x07 && op.Length >= 15) // EFI_IFR_NUMERIC
+            {
+                string? prompt = StringAt(strings, ReadUInt16(op[2..]));
+                for (int index = 0; index < NumericSettings.Length; index++)
+                {
+                    if (prompt is null ||
+                        !NumericSettings[index].Prompt.Equals(prompt, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    int width = 1 << (op[13] & 0x3);
+                    if (width > 2 || op.Length < 14 + 3 * width)
+                    {
+                        continue; // wider or malformed numerics are not managed here
+                    }
+                    ushort minimum = width == 1 ? op[14] : ReadUInt16(op[14..]);
+                    ushort maximum = width == 1 ? op[15] : ReadUInt16(op[16..]);
+                    ushort desired = NumericSettings[index].Desired;
+                    if (minimum > maximum || desired < minimum || desired > maximum)
+                    {
+                        continue;
+                    }
+                    ushort store = ReadUInt16(op[8..]);
+                    ushort offset = ReadUInt16(op[10..]);
+                    if (numericMatched[index] is not null)
+                    {
+                        // Keep the first form; AMI repeats the same question in several forms.
+                        continue;
+                    }
+                    numericMatched[index] = new Setting(store, offset, desired, desired, [], [], maximum, width,
+                        true, minimum, Required: false);
                 }
             }
             cursor += op.Length;
         }
-        Setting[] complete = matched.OfType<Setting>().ToArray();
-        if (depth != 0 || complete.Length != Settings.Length ||
+        Setting[] complete = matched.OfType<Setting>().Concat(numericMatched.OfType<Setting>()).ToArray();
+        if (depth != 0 || complete.Count(item => item.Required) != Settings.Count(item => item.Required) ||
+            complete.Length == 0 ||
             !variables.TryGetValue(complete[0].StoreId, out variable) ||
             !string.Equals(variable.Name, "IntelSetup", StringComparison.Ordinal))
         {
             return false;
         }
+        complete = complete.Where(item => !item.Numeric || item.StoreId == complete[0].StoreId).ToArray();
 
         ushort storeId = complete[0].StoreId;
         ushort storeSize = variable.Size;
-        if (complete.Any(item => item.StoreId != storeId || item.Offset >= storeSize) ||
-            complete.Select(item => item.Offset).Distinct().Count() != Settings.Length)
+        if (complete.Any(item => item.StoreId != storeId || item.Offset + item.Width > storeSize) ||
+            complete.Select(item => item.Offset).Distinct().Count() != complete.Length)
         {
             return false;
         }

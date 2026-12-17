@@ -24,13 +24,14 @@ public sealed record TurboBoostSetupPlan(
 /// </summary>
 public static class TurboBoostSetupImageUpdater
 {
-    public static bool IsPrepared(BiosImage image) =>
-        !image.TurboBoostUnlock.Incomplete &&
-        !image.UefiDrivers.Incomplete &&
+    public static bool IsPrepared(BiosImage image) => HasCompleteAnalysis(image) &&
         !image.TurboBoostUnlock.HasXeonE5V3CpuPatch &&
-        image.NestedTurboDxe is not { Incomplete: true } and not { Unlock.HasXeonE5V3CpuPatch: true } &&
+        image.NestedTurboDxe is not { Unlock.HasXeonE5V3CpuPatch: true } &&
         image.CStateDefaults == TurboBoostCStateDefaults.Configured &&
         TurboCheckDriverImageUpdater.AnalysisHasCurrentInstallation(image);
+
+    /// <summary>Setup settings the preparation rewrites, by their HII prompt names.</summary>
+    public static IReadOnlyList<string> ManagedSettings => AmiCStateDefaultsEditor.ManagedSettings;
 
     public static TurboBoostSetupPlan Plan(
         ReadOnlySpan<byte> source,
@@ -46,7 +47,7 @@ public static class TurboBoostSetupImageUpdater
         int patchCount = image.TurboBoostUnlock.XeonE5V3CpuPatches.Count;
         int removablePatchCount = image.TurboBoostUnlock.RemovableXeonE5V3CpuPatchCount;
 
-        if (image.TurboBoostUnlock.Incomplete)
+        if (!HasCompleteAnalysis(image))
         {
             return Blocked(image, patchCount, removablePatchCount, driverPlan, TurboCheckDriverReason.Incomplete);
         }
@@ -96,6 +97,8 @@ public static class TurboBoostSetupImageUpdater
 
         BiosImage sourceImage = BiosImageLoader.Analyze(source, cancellationToken: token);
         BiosImageLoader.EnsureValidBiosImage(sourceImage);
+        if (!HasCompleteAnalysis(sourceImage))
+            throw new InvalidDataException(TurboCheckDriverReason.Incomplete);
         TurboBoostSetupPlan fresh = Plan(source, sourceImage, token);
         if (!fresh.CanExecute || fresh != requestedPlan)
         {
@@ -116,7 +119,7 @@ public static class TurboBoostSetupImageUpdater
                 ?? throw new InvalidDataException(OperationError.CpuPatchRemovalUnsupported);
             updated = CpuPatchImageUpdater.Remove(updated, patchPlan, token);
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
-            BiosImageLoader.EnsureValidBiosImage(updatedImage);
+            ValidatePreparationStage(source, sourceImage, updated, updatedImage);
             int next = updatedImage.TurboBoostUnlock.XeonE5V3CpuPatches.Count;
             if (next >= remaining)
             {
@@ -134,7 +137,7 @@ public static class TurboBoostSetupImageUpdater
         {
             updated = TurboCheckDriverImageUpdater.Apply(updated, driverPlan, token);
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
-            BiosImageLoader.EnsureValidBiosImage(updatedImage);
+            ValidatePreparationStage(source, sourceImage, updated, updatedImage);
         }
         else if (!string.Equals(driverPlan.Reason, TurboCheckDriverReason.AlreadyCurrent, StringComparison.Ordinal))
         {
@@ -145,7 +148,7 @@ public static class TurboBoostSetupImageUpdater
         {
             updated = AmiCStateDefaultsEditor.Apply(updated, updatedImage, token);
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
-            BiosImageLoader.EnsureValidBiosImage(updatedImage);
+            ValidatePreparationStage(source, sourceImage, updated, updatedImage);
         }
         ValidateResult(source, updated, updatedImage);
         return updated;
@@ -196,6 +199,41 @@ public static class TurboBoostSetupImageUpdater
         TurboCheckDriverPlan driverPlan,
         string reason) =>
         new(image.Sha256, patchCount, removablePatchCount, driverPlan, image.CStateDefaults, reason);
+
+    internal static bool HasCompleteAnalysis(BiosImage image) =>
+        !image.TurboBoostUnlock.Incomplete && !image.UefiDrivers.Incomplete &&
+        image.NestedTurboDxe is not { Incomplete: true };
+
+    // Preparation changes existing content in the BIOS payload. A structurally
+    // incomplete scan must never be passed to the next mutation or saved.
+    internal static void ValidatePreparationStage(
+        ReadOnlySpan<byte> source, BiosImage sourceImage,
+        ReadOnlySpan<byte> updated, BiosImage updatedImage)
+    {
+        BiosImageLoader.EnsureValidBiosImage(updatedImage);
+        if (!HasCompleteAnalysis(updatedImage) ||
+            updated.Length != source.Length || updatedImage.Size != updated.Length ||
+            updatedImage.Kind != sourceImage.Kind ||
+            !sourceImage.Regions.SequenceEqual(updatedImage.Regions) ||
+            !sourceImage.Volumes.SequenceEqual(updatedImage.Volumes) ||
+            (sourceImage.NestedTurboDxe is not null && updatedImage.NestedTurboDxe is null))
+        {
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+        }
+
+        FlashRegion? bios = sourceImage.Regions.FirstOrDefault(region => region.Kind == FlashRegionKind.BIOS);
+        if (bios is not null)
+        {
+            int start = checked((int)bios.Offset);
+            int end = checked((int)(bios.Offset + bios.Length));
+            if (start < 0 || end < start || end > source.Length ||
+                !source[..start].SequenceEqual(updated[..start]) ||
+                !source[end..].SequenceEqual(updated[end..]))
+            {
+                throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+            }
+        }
+    }
 
     private static void ValidateResult(
         ReadOnlySpan<byte> source,

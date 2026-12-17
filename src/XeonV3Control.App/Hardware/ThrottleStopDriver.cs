@@ -175,7 +175,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     internal ulong ReadVoltageMsr(uint index)
     {
         if (index is not (0xCE or 0xE7 or 0xE8 or 0x150 or 0x194 or 0x19C or 0x1A2 or 0x1AD or 0x1AE or 0x1AF or 0x1B1
-            or 0x606 or 0x610 or 0x611 or 0x613 or 0x614))
+            or 0x606 or 0x610 or 0x611 or 0x613 or 0x614 or 0x620))
             throw new ArgumentOutOfRangeException(nameof(index));
         byte[] input = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(input, index);
@@ -214,12 +214,16 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
     internal void WriteVoltageMailbox(ulong command)
     {
-        // FVID queries and writes are limited to IA Core and CLR Cache.
+        // FVID queries and writes are limited to IA Core, CLR Cache and SA. 0x14 is the
+        // read-only counterpart of 0x15 (FIVR parameters) and is IA Core only;
+        // 0x15 is allowed only with bit 0 set (keeps FIVR faults/OVP/OCP enabled).
         uint domain = (uint)(command >> 40) & 7;
         uint op = (uint)(command >> 32) & 0xFF;
         if ((command & 0x7FFFF80000000000UL) != 0 || (command >> 63) != 1 ||
-            domain is not (0 or 2) || op is not (0x10 or 0x11) ||
-            (op == 0x10 && (uint)command != 0))
+            domain is not (0 or 2 or 3) || op is not (0x10 or 0x11 or 0x14 or 0x15) ||
+            ((op == 0x10 || op == 0x14) && (uint)command != 0) ||
+            (op is 0x14 or 0x15 && domain != 0) ||
+            (op == 0x15 && (uint)command != 1))
             throw new ArgumentOutOfRangeException(nameof(command));
         byte[] input = new byte[12];
         BinaryPrimitives.WriteUInt32LittleEndian(input, 0x150);

@@ -75,10 +75,6 @@ DRIVERS = {
     # Debugging aid; its FFS stays outside the application resources.
     "postlog": Driver("PostCodeLog", "PostCodeLogEntry", uuid.UUID("7b3c2f10-5a4d-4e2b-8c1f-6d9a0e4b7c35"),
                       None, "XeonV3 Post Code Log", "1.0", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),
-    "smpower": Driver("SmmPower", "SmmPowerEntry", uuid.UUID("b0d7a31e-6c42-4f58-9a11-3e8d2c5b7f64"),
-                      "SmmPower/XeonV3SmmPower.ffs", "XeonV3 SMM Power", "1.0",
-                      (uuid.UUID("18a3c6dc-5eea-48c8-a1e1-b99b1d223f3f"),), ("-Os",), outer_metadata=True,
-                      ffs_type=FFS_SMM),
 }
 
 
@@ -140,7 +136,11 @@ def metadata_sections(driver: Driver) -> tuple[tuple[int, bytes], ...]:
 def build_ffs(pe: bytes, driver: Driver) -> bytes:
     inner = bytearray()
     inner += section(SECTION_PE32, pe)
-    body = bytearray(section(SECTION_DXE_DEPEX, depex_payload(driver)))
+    # SMM files use the MM dependency section, DXE files the DXE one.
+    body = bytearray()
+    if driver.dependencies:
+        body += section(SECTION_DXE_DEPEX if driver.ffs_type == FFS_DRIVER else 0x1C,
+                        depex_payload(driver))
     metadata_stream = body if driver.outer_metadata else inner
     for kind, payload in metadata_sections(driver):
         align(metadata_stream, 4)
@@ -194,7 +194,7 @@ def iter_sections(stream: bytes):
 def validate_ffs(ffs: bytes | bytearray, pe: bytes, driver: Driver) -> None:
     if len(ffs) < 24 or int.from_bytes(ffs[20:23], "little") != len(ffs):
         raise ValueError("invalid FFS size")
-    if uuid.UUID(bytes_le=bytes(ffs[:16])) != driver.file_guid or ffs[18] != FFS_DRIVER:
+    if uuid.UUID(bytes_le=bytes(ffs[:16])) != driver.file_guid or ffs[18] != driver.ffs_type:
         raise ValueError("invalid FFS identity")
     if ffs[19] != FFS_ATTRIB_NONE or ffs[17] != FFS_FIXED_CHECKSUM:
         raise ValueError("FFS attributes/checksum do not match native X99 file convention")
@@ -208,7 +208,7 @@ def validate_ffs(ffs: bytes | bytearray, pe: bytes, driver: Driver) -> None:
     last_outer_end = 0
     for section_offset, section_size, kind, payload in iter_sections(bytes(ffs[24:])):
         last_outer_end = section_offset + section_size
-        if kind == SECTION_DXE_DEPEX:
+        if kind == (SECTION_DXE_DEPEX if driver.ffs_type == FFS_DRIVER else 0x1C):
             if seen_depex:
                 raise ValueError("duplicate DXE DEPEX")
             if payload != depex_payload(driver):
@@ -246,7 +246,7 @@ def validate_ffs(ffs: bytes | bytearray, pe: bytes, driver: Driver) -> None:
             if last_inner_end != len(expanded):
                 raise ValueError("encapsulated section stream contains trailing bytes")
             seen_guided = True
-    if not seen_depex or not seen_guided:
+    if (driver.dependencies and not seen_depex) or not seen_guided:
         raise ValueError("required DEPEX/guided section missing")
     expected = metadata_sections(driver)
     actual = (tuple(outer_metadata), tuple(inner_metadata))
@@ -364,7 +364,8 @@ def main() -> int:
     )
 
     pe = efi.read_bytes()
-    validate_native_ami_pe(pe)
+    if DRIVERS[args.driver].ffs_type == FFS_DRIVER:
+        validate_native_ami_pe(pe)
     if args.driver == "unlock":
         setup_obj = out / "TurboUnlockSetup.obj"
         setup_efi = out / "TurboUnlockSetup.efi"
