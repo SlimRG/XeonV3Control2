@@ -321,6 +321,11 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
         S3_REGISTER_TABLE *table = &plan->Tables[i];
         const S3_RATIO_RECORDS *records = &plan->Records[i];
         const SOCKET *socket = &topology->Sockets[records->Socket];
+        /* The BSP-only rows replay before the SMM mailbox restore. A lock there
+           would block our own mailbox writes, so OC Lock is restored at the end. */
+        for (size_t early = 0; table->Entries != NULL && early < table->BeforeReset; ++early)
+            if (table->Entries[early].Type == 0 && table->Entries[early].Index == MSR_FLEX_RATIO)
+                table->Entries[early].Value &= ~OC_LOCK;
         /* Every sibling table is replayed too, and any row left at the platform
            default would win after ours. Carry the boot limit in all of them. */
         if (socket->RaplLimit != 0 && (socket->RaplLimit & MSR_LOCK) == 0 && table->Entries != NULL) {

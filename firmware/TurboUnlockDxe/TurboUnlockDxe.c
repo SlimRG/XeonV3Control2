@@ -393,19 +393,16 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             if (topology->Sockets[i].SvidResetRequested) { SvidResetOnce(); break; }
         return 0;
     }
-    /* Bug FIVR repeats ser8989's final OC Lock, but only after every socket
-       applied: the lock is one-way until a power cycle and would block rollback.
-       A reachability pass first: a dispatch failure must not leave an earlier
-       socket locked. */
+    /* OC Lock on every socket only after all of them applied: the lock is
+       one-way until a power cycle and would block rollback. A reachability pass
+       first: a dispatch failure must not leave an earlier socket locked. */
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (!socket->UvBugFivr) continue;
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, ReachSocket);
         if (socket->Stage != Applied) return 0;
     }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (!socket->UvBugFivr) continue;
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, LockSocket);
         if (socket->Stage != Applied) return 0;
     }

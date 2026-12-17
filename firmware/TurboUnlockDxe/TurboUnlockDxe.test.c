@@ -1463,7 +1463,7 @@ int main(void)
         Boot(1);
         for (size_t index = 0; index < sockets; ++index) {
             TEST_CPU *cpu = &cpus[index];
-            assert(cpu->Writes == 2 && cpu->FlexRatio == 0);
+            assert(cpu->Writes == 2 && (cpu->FlexRatio & OC_LOCK) != 0);
             assert(cpu->Limits[0] == (UINT64_C(0x1212121212121200) | cpu->Ratio));
             assert(cpu->Limits[1] == UINT64_C(0x1313131313131313));
             assert(cpu->Limits[2] == UINT64_C(0xC0000000FFFF1414));
