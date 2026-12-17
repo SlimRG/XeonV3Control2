@@ -8,12 +8,13 @@
 // Model two logical processors per core. Package numbers from MP do not
 // coincide with x2APIC IDs and the NVRAM order is deliberately reversed.
 static struct {
-    uint32_t Mode, Signature, Microcode, Locked;
+    uint32_t Mode, Signature, Microcode;
+    uint64_t FlexRatio[MAX_SOCKETS]; // per package: OC_LOCK is package scoped
     size_t Count, Cores, Running, Processor, PatchedProcessor;
     EFI_STATUS VariableStatus;
     SETUP_SETTINGS Settings;
     int NoMp, NoVariables, DispatchFailure, RejectWrite, Busy;
-    int TurboDisabled, RatioReadOnly, InvalidRatio, CoreResetsSa;
+    int TurboDisabled, RatioReadOnly, InvalidRatio, CoreResetsSa, DefiniteFaultsDisabled;
     unsigned AbortWrite;
     unsigned TimeoutDispatch, Dispatches, MailboxCommands, Writes;
     uint32_t Id[MAX_SOCKETS], Values[MAX_SOCKETS][UV_DOMAIN_COUNT], SaValue[MAX_SOCKETS];
@@ -48,7 +49,7 @@ static uint64_t ReadMsr(uint32_t index)
     if (index == MSR_BIOS_SIGN_ID)
         return (uint64_t)(test.Processor == test.PatchedProcessor ? 1 : test.Microcode) << 32;
     if (index == MSR_PLATFORM_INFO) return (test.RatioReadOnly ? 0 : RATIO_LIMIT_WRITABLE) | (20U << 8);
-    if (index == MSR_FLEX_RATIO) return test.Locked ? OC_LOCK : 0;
+    if (index == MSR_FLEX_RATIO) return test.FlexRatio[test.Running];
     if (index == 0x606) return 3;
     if (index == 0x610) return testRapl;
     assert(index == MSR_OC_MAILBOX);
@@ -58,7 +59,7 @@ static uint64_t ReadMsr(uint32_t index)
 static void WriteMsr(uint32_t index, uint64_t value)
 {
     if (index == MSR_BIOS_SIGN_ID) { assert(value == 0); return; }
-    if (index == MSR_FLEX_RATIO) { test.Locked = (value & OC_LOCK) != 0; return; }
+    if (index == MSR_FLEX_RATIO) { test.FlexRatio[test.Running] = value; return; }
     if (index == 0x610) { testRapl = value; return; }
     assert(index == MSR_OC_MAILBOX && (value & MAILBOX_BUSY));
     uint8_t command = (uint8_t)(value >> 32), domain = (uint8_t)(value >> 40);
@@ -67,7 +68,8 @@ static void WriteMsr(uint32_t index, uint64_t value)
     ++test.MailboxCommands;
     if (command == 0x14) {
         assert(domain == 0 && !(uint32_t)value && test.FaultCommands);
-        test.Reply = test.FaultCommands == test.UnknownFault ? 0 : FIVR_FAULTS_ENABLE;
+        test.Reply = test.DefiniteFaultsDisabled ? 2 :
+            test.FaultCommands == test.UnknownFault ? 0 : FIVR_FAULTS_ENABLE;
         return;
     }
     if (command == 0x15) {
@@ -281,13 +283,25 @@ static void TestSystemAgent(void)
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
     assert(test.Writes == 4 && !test.SaValue[0] && !test.SaValue[1]);
 
+    // An inconclusive 0x14 readback (0) must not abort the restore: both packages
+    // still program SA and re-lock, matching the DXE driver's policy.
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
     test.Settings.Values.Reserved = 20;
     test.UnknownFault = 2;
     Resume();
-    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
-    assert(test.Writes == 2 && !test.SaValue[0] && !test.SaValue[1]);
+    ExpectStage(S3DiagDone, 0, 0);
+    assert(test.Writes == 2 && test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
+    assert((test.FlexRatio[0] & OC_LOCK) && (test.FlexRatio[1] & OC_LOCK));
+
+    // A definite "faults disabled" (2) still blocks the apply.
+    Init(2);
+    test.Settings.Values.Undervolt = UvAll;
+    test.Settings.Values.Reserved = 20;
+    test.DefiniteFaultsDisabled = 1;
+    Resume();
+    ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
+    assert(test.Writes == 0 && !test.SaValue[0] && !test.SaValue[1]);
 
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
@@ -379,8 +393,11 @@ int main(void)
     Init(2); test.Microcode = 1; test.RejectWrite = 1; Resume();
     assert(test.Writes == 2 && test.Values[0][0] == 0x135);
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
-    Init(2); test.Locked = 1; Resume();
-    assert(test.Locked && test.Writes == 4); // OC lock is restored after programming
+    Init(2);
+    for (size_t i = 0; i < 2; ++i) test.FlexRatio[i] = OC_LOCK;
+    Resume();
+    assert((test.FlexRatio[0] & OC_LOCK) && (test.FlexRatio[1] & OC_LOCK) &&
+           test.Writes == 4); // OC lock is restored on every package after programming
     ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.NoMp = 1; Resume();
     assert(test.Writes == 2); // local restore of the package running the PEIM

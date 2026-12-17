@@ -352,10 +352,12 @@ static void EFIAPI Apply(void *argument)
     uint32_t offset = cpu->SaRequested ? UvEncode(cpu->SaRequested) : cpu->SaPrevious & UV_MASK;
     if (verifySa && (sa & UV_MASK) != offset) {
         uint32_t response;
+        // Same policy as the DXE driver: an inconclusive 0x14 readback must not
+        // abort the restore, only a definite "faults disabled" does.
         if (cpu->SaRequested &&
             (UvExchange(0, 0x15, FIVR_FAULTS_ENABLE, &response, &completion) != UvCommandOk ||
              UvExchange(0, 0x14, 0, &response, &completion) != UvCommandOk ||
-             !UV_FAULTS_CONFIRMED(response))) return;
+             UV_FAULTS_DEFINITELY_DISABLED(response))) return;
         if (!ReadSa(&sa)) return;
         if (cpu->Diag) DiagTrace(cpu->Diag, 48, sa, 0);
         uint32_t target = (sa & ~UV_MASK) | offset;
@@ -371,6 +373,11 @@ static void EFIAPI Apply(void *argument)
         (void)UvExchange(3, 0x10, 0, &sa, &completion);
         DiagTrace(cpu->Diag, 56, sa, completion);
     }
+    // Re-lock this package so later platform code cannot reprogram FIVR.
+    // OC_LOCK is a package MSR: this covers only the package that runs the
+    // procedure. In the S3 path MP services are absent (RestoreLocal), so
+    // package 1 stays unlocked; its FIVR values come from the S3 table replay.
+    WriteMsr(MSR_FLEX_RATIO, ReadMsr(MSR_FLEX_RATIO) | OC_LOCK);
     cpu->Success = 1;
 }
 
