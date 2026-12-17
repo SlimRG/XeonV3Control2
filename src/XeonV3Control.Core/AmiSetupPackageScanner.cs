@@ -1,0 +1,158 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace XeonV3Control.Core;
+
+/// <summary>A HII one-of question located in an expanded firmware module.</summary>
+internal sealed record HiiSetupQuestion(
+    Guid FileGuid,
+    int FileOffset,
+    int PackageOffset,
+    int QuestionOffset,
+    ushort StoreId,
+    Guid StoreGuid,
+    ushort StoreSize,
+    string StoreName,
+    ushort Offset,
+    int Width,
+    string Prompt,
+    IReadOnlyList<(string Label, byte Value)> Options);
+
+/// <summary>
+/// Searches every HII formset in the image for one-of questions by prompt text.
+/// Read-only: it never writes firmware bytes.
+/// </summary>
+internal static class AmiSetupPackageScanner
+{
+    internal static IReadOnlyList<HiiSetupQuestion> FindPrompts(
+        ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token, params string[] prompts)
+    {
+        var matches = new List<HiiSetupQuestion>();
+        foreach (FirmwareVolume volume in bios.Volumes)
+        {
+            ScanVolume(image, volume, token, prompts, matches);
+            if (matches.Count != 0) return Deduplicate(matches);
+        }
+
+        // Some setup modules live in the LZMA-compressed firmware volume.
+        if (LzmaFirmwareVolume.TryOpen(image, bios, token, out LzmaFirmwareVolume? nested))
+        {
+            ReadOnlySpan<byte> expanded = nested.Expanded;
+            if (expanded.Length >= UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset + 16)
+            {
+                var volume = new FirmwareVolume(0, expanded.Length,
+                    new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
+                ScanVolume(expanded, volume, token, prompts, matches);
+            }
+        }
+        return Deduplicate(matches);
+    }
+
+    private static IReadOnlyList<HiiSetupQuestion> Deduplicate(List<HiiSetupQuestion> matches) =>
+        matches.GroupBy(item => (item.StoreGuid, item.Offset, item.Prompt, item.Width))
+            .Select(group => group.First()).ToArray();
+
+    private static void ScanVolume(ReadOnlySpan<byte> source, FirmwareVolume volume, CancellationToken token,
+        string[] prompts, List<HiiSetupQuestion> matches)
+    {
+        if (!volume.HeaderChecksumValid || volume.Offset < 0 || volume.Length <= 0 ||
+            volume.Offset > source.Length - volume.Length ||
+            !UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem))
+        {
+            return;
+        }
+        if (!UefiFfsVolumeScanner.TryReadFiles(source, volume, token, out _,
+                out IReadOnlyList<UefiFfsFileLocation> files))
+        {
+            return;
+        }
+        foreach (UefiFfsFileLocation file in files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (file.State != FfsFileState.DataValid || file.Offset < 0 || file.Size <= 0 ||
+                file.Offset > source.Length - file.Size)
+            {
+                continue;
+            }
+            if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
+                    source.Slice(file.Offset, file.Size), token, out byte[] expanded, out _, out _, out _))
+            {
+                continue;
+            }
+            int cursor = 0;
+            while (AmiHii.TryFindForms(expanded, ref cursor, token, out ReadOnlySpan<byte> forms,
+                       out int packageOffset, out List<string?> strings))
+            {
+                ReadFormset(forms, packageOffset, strings, file, prompts, matches);
+            }
+        }
+    }
+
+    private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
+        UefiFfsFileLocation file, string[] prompts, List<HiiSetupQuestion> matches)
+    {
+        var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
+        var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
+            List<(string Label, byte Value)> Options)>();
+        int depth = 0;
+        for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
+        {
+            if (!AmiHii.TryReadOpcode(forms, cursor, out ReadOnlySpan<byte> op, out bool opensScope)) return;
+            if (op[0] == 0x29)
+            {
+                if (opensScope || op.Length != 2 || --depth < 0) return;
+            }
+            else if (opensScope)
+            {
+                depth++;
+            }
+
+            if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
+            {
+                ushort id = AmiHii.ReadUInt16(op[18..]);
+                stores[id] = (new Guid(op.Slice(2, 16)), AmiHii.ReadUInt16(op[20..]),
+                    Encoding.ASCII.GetString(op[22..^1]));
+            }
+            else if (op[0] == 0x05 && op.Length >= 14) // EFI_IFR_ONE_OF
+            {
+                string? prompt = AmiHii.StringAt(strings, AmiHii.ReadUInt16(op[2..]));
+                if (prompt is not null && prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase))
+                {
+                    found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
+                        1 << (op[13] & 0x3), prompt, ReadOptions(forms, cursor + op.Length, strings)));
+                }
+            }
+            cursor += op.Length;
+        }
+
+        foreach (var item in found)
+        {
+            if (!stores.TryGetValue(item.Store, out var store)) continue;
+            matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
+                item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt, item.Options));
+        }
+    }
+
+    private static List<(string Label, byte Value)> ReadOptions(ReadOnlySpan<byte> forms, int cursor,
+        List<string?> strings)
+    {
+        var options = new List<(string, byte)>();
+        int nested = 0;
+        while (AmiHii.TryReadOpcode(forms, cursor, out ReadOnlySpan<byte> op, out bool opensScope))
+        {
+            if (op[0] == 0x29)
+            {
+                if (nested == 0) break;
+                nested--;
+            }
+            else if (op[0] == 0x09 && !opensScope && op.Length >= 7 && op[5] == 0) // EFI_IFR_ONE_OF_OPTION
+            {
+                string? label = AmiHii.StringAt(strings, AmiHii.ReadUInt16(op[2..]));
+                if (label is not null) options.Add((label, op[6]));
+            }
+            if (opensScope) nested++;
+            cursor += op.Length;
+        }
+        return options;
+    }
+}

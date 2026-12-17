@@ -1,0 +1,48 @@
+using XeonV3Control.Core;
+
+namespace XeonV3Control.Tests;
+
+[TestClass]
+public sealed class AmiSetupPackageScannerTests
+{
+    private static string ReferenceBios =>
+        RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+
+    [TestMethod]
+    public void LocatesPciAndCsmQuestions()
+    {
+        byte[] data = File.ReadAllBytes(ReferenceBios);
+        BiosImage image = BiosImageLoader.Analyze(data);
+        IReadOnlyList<HiiSetupQuestion> found = AmiSetupPackageScanner.FindPrompts(
+            data, image, CancellationToken.None, "Above 4G Decoding", "CSM Support");
+
+        Assert.AreEqual(2, found.Count);
+        HiiSetupQuestion above4G = found.Single(item => item.Prompt == "Above 4G Decoding");
+        HiiSetupQuestion csm = found.Single(item => item.Prompt == "CSM Support");
+        Assert.AreEqual("Setup", above4G.StoreName);
+        Assert.AreEqual(0x48, above4G.Offset);
+        Assert.AreEqual(1, above4G.Width);
+        Assert.AreEqual(0x75, csm.Offset);
+        Assert.AreEqual(1, csm.Width);
+        Assert.AreEqual(above4G.StoreGuid, csm.StoreGuid);
+        Assert.IsTrue(above4G.Options.Any(option => option is { Label: "Enabled", Value: 1 }));
+        Assert.IsTrue(csm.Options.Any(option => option is { Label: "Disabled", Value: 0 }));
+    }
+
+    [TestMethod]
+    public void AppliesAbove4GAndCsmToTheSetupVariable()
+    {
+        byte[] data = File.ReadAllBytes(ReferenceBios);
+        BiosImage image = BiosImageLoader.Analyze(data);
+        Assert.AreEqual(AmiSetupEditState.NeedsUpdate, AmiSetupEditor.Inspect(data, image, CancellationToken.None));
+
+        byte[] output = AmiSetupEditor.Apply(data, image, CancellationToken.None);
+        Assert.AreEqual(data.Length, output.Length);
+        BiosImage result = BiosImageLoader.Analyze(output);
+        Assert.AreEqual(AmiSetupEditState.Configured, AmiSetupEditor.Inspect(output, result, CancellationToken.None));
+
+        Assert.IsTrue(AmiSetupEditor.TryRead(output, result, CancellationToken.None, out var values));
+        Assert.IsTrue(values.Single(item => item.Question.Prompt == "Above 4G Decoding").Current == 1);
+        Assert.IsTrue(values.Single(item => item.Question.Prompt == "CSM Support").Current == 0);
+    }
+}

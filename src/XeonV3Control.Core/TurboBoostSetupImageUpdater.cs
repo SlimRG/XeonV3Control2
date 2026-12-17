@@ -150,6 +150,12 @@ public static class TurboBoostSetupImageUpdater
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
             ValidatePreparationStage(source, sourceImage, updated, updatedImage);
         }
+        if (AmiSetupEditor.Inspect(updated, updatedImage, token) == AmiSetupEditState.NeedsUpdate)
+        {
+            updated = AmiSetupEditor.Apply(updated, updatedImage, token);
+            updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
+            ValidatePreparationStage(source, sourceImage, updated, updatedImage);
+        }
         ValidateResult(source, updated, updatedImage);
         return updated;
     }
