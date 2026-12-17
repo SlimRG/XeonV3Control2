@@ -18,8 +18,8 @@
 #define MSR_LOCK (UINT64_C(1) << 63)
 
 /* Overclock RAPL package limits, in watts. */
-#define OVERRIDE_PL1_WATTS 200U
-#define OVERRIDE_PL2_WATTS 250U
+#define OVERRIDE_PL1_WATTS 250U
+#define OVERRIDE_PL2_WATTS 300U
 #define POWER_PL1_MASK UINT64_C(0x7FFF)
 #define POWER_PL2_MASK (UINT64_C(0x7FFF) << 32)
 #define POWER_PL1_ENABLE (UINT64_C(1) << 15)

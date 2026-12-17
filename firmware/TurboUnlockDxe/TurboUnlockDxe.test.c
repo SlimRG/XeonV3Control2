@@ -1082,8 +1082,8 @@ static void TestRaplS3Record(void)
     Boot(1);
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < 2; ++i) {
-        assert((cpus[i].Rapl & 0x7FFF) == 1600);              /* 200 W at 1/8 W */
-        assert(((cpus[i].Rapl >> 32) & 0x7FFF) == 2000);      /* 250 W */
+        assert((cpus[i].Rapl & 0x7FFF) == 2000);              /* 250 W at 1/8 W */
+        assert(((cpus[i].Rapl >> 32) & 0x7FFF) == 2400);      /* 300 W */
         assert((cpus[i].Rapl & POWER_PL1_ENABLE) && (cpus[i].Rapl & POWER_PL2_ENABLE));
     }
     size_t records = 0;
@@ -1455,7 +1455,7 @@ int main(void)
     assert(strcmp(output[2], "Check microcode: 00000000 / 00000000 / 00000000 / 00000000") == 0);
     assert(strcmp(output[3], "Check OC Lock: clear / clear / clear / clear") == 0);
     assert(strcmp(output[4], "Check MAX_RATIO: x34 / x35 / x36 / x37") == 0);
-    assert(strncmp(output[7], "Ring: CPU0 x28 / PL1 200 W / PL2 250 W", 38) == 0);
+    assert(strncmp(output[7], "Ring: CPU0 x28 / PL1 250 W / PL2 300 W", 38) == 0);
     ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35 / CPU2 x36 / CPU3 x37");
     Reset(1);
     total = 36;
