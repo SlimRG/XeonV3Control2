@@ -20,6 +20,11 @@ if (args is ["--current"])
     return ReadCurrentConfig();
 }
 
+if (args is ["--ratio-now"])
+{
+    return ReadRatioNow();
+}
+
 if (args is ["--fivr"])
 {
     return ReadFivr();
@@ -238,6 +243,49 @@ static int ReadCurrentConfig()
                         CurrentLimitAmps = (value & 0x1FFF) / 4.0,
                         TimeWindow = (value >> 16) & 0x3F,
                         Locked = (value & (1UL << 31)) != 0
+                    };
+                }));
+            }
+        }
+
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadRatioNow()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        var packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>(packages.Length);
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (var package in packages)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong status = driver.ReadVoltageMsr(0x198);
+                    ulong control = driver.ReadVoltageMsr(0x199);
+                    ulong thermal = driver.ReadVoltageMsr(0x1B1);
+                    ulong limit = driver.ReadVoltageMsr(0x1AD);
+                    return new
+                    {
+                        PackageId = package.Id,
+                        PerfStatusRaw = $"0x{status:X16}",
+                        CurrentRatio = (int)((status >> 8) & 0xFF),
+                        RequestedRatio = (int)((control >> 8) & 0xFF),
+                        ThermalStatus = (int)(thermal & 0x7),
+                        TemperatureBelowTjmax = (int)((thermal >> 16) & 0x7F),
+                        SingleCoreLimit = (int)(limit & 0xFF)
                     };
                 }));
             }
