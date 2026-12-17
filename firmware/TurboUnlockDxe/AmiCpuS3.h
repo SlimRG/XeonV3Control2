@@ -247,7 +247,8 @@ static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, co
         size_t capacity = table->AllocatedSize / sizeof(*entry);
         size_t slot = records->Socket;
         const SOCKET *socket = &topology->Sockets[slot];
-        size_t powerRows = 1 + plan->AppendRapl[slot] + (socket->UvSaRequested != 0);
+        /* Selector, the optional rows, and the final OC Lock row. */
+        size_t powerRows = 2 + plan->AppendRapl[slot] + (socket->UvSaRequested != 0);
         for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) powerRows += socket->UvRequested[d] != 0;
         int hasTriplet = records->Triplet != NoRecord;
         size_t selectors = records->SelectorCount;
@@ -407,6 +408,18 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_OC_MAILBOX, .Width = 64,
                 .Value = MAILBOX_BUSY | ((uint64_t)mUvDomains[d] << 40) | (UINT64_C(0x11) << 32) | target};
         }
+        /* OC Lock last, after every mailbox and ratio row of this package, so it
+           cannot block our own restore. 0x194 is package-scoped and only the
+           owner table carries our rows, so one row per package locks all CPUs of
+           that package on resume (the PEIM itself runs on the BSP only). */
+        uint64_t flex = OC_LOCK;
+        for (size_t scan = 0; scan < table->Length; ++scan) {
+            if (table->Entries[scan].Type == 0 && table->Entries[scan].Index == MSR_FLEX_RATIO) {
+                flex = table->Entries[scan].Value | OC_LOCK;
+                break;
+            }
+        }
+        entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_FLEX_RATIO, .Width = 64, .Value = flex};
     }
 
     /* Record every mailbox row the platform replays, for after-wake analysis. */

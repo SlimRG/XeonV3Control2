@@ -871,12 +871,14 @@ static void TestSharedS3Selectors(int splitRun)
 
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < F8dSockets; ++i) {
-        assert(nvs->Post[i].BeforeReset == 1 && nvs->Post[i].Length == (i == 0 ? 6 : 5));
+        assert(nvs->Post[i].BeforeReset == 1 && nvs->Post[i].Length == (i == 0 ? 7 : 6));
         assert(nvs->Entries[i][0].Index == 0xE2 && nvs->Entries[i][0].Value == i + 1);
         assert(nvs->Entries[i][1].Index == MSR_TURBO_RATIO_LIMIT + 2);
         assert(nvs->Entries[i][1].Value == (cpus[i].Limits[2] & ~USE_RATIO_OVERRIDE));
         assert(nvs->Entries[i][2].Index == MSR_TURBO_RATIO_LIMIT && nvs->Entries[i][2].Value == cpus[i].Limits[0]);
         assert(nvs->Entries[i][3].Index == MSR_TURBO_RATIO_LIMIT + 2 && nvs->Entries[i][3].Value == cpus[i].Limits[2]);
+        assert(nvs->Entries[i][i == 0 ? 6 : 5].Index == MSR_FLEX_RATIO &&
+            (nvs->Entries[i][i == 0 ? 6 : 5].Value & OC_LOCK) != 0);
     }
     assert(nvs->Entries[0][4].Index == MSR_FLEX_RATIO && nvs->Entries[0][4].Value == 7);
     assert(nvs->Entries[0][5].Index == MSR_UNCORE_RATIO_LIMIT && nvs->Entries[1][4].Index == MSR_UNCORE_RATIO_LIMIT);
@@ -952,7 +954,7 @@ static void TestDualSocketS3Replay(int nativeSelectorPresent, int nativeTripletP
         assert(allocatedPages == F8dSockets && freedPages == 0);
         for (size_t i = 0; i < total; ++i) {
             const S3_REGISTER_TABLE *table = &snapshot.Post[i];
-            assert(table->BeforeReset == 1 && (table->Length == 2 || table->Length == 7));
+            assert(table->BeforeReset == 1 && (table->Length == 2 || table->Length == 8));
             assert(table->Entries[0].Index == MSR_FLEX_RATIO && table->Entries[0].Value == 3);
             assert(table->Entries[1].Index == 0xE2 && table->Entries[1].Value == 2);
         }
@@ -1033,7 +1035,7 @@ static void TestFullS3Table(void)
     assert(mS3Status == S3Configured && allocatedPages == 1 && freedPages == 0 && diagArmed == 1);
     assert(scriptWrites == 0); // the boot-script marker was removed with the PL experiment
     const S3_REGISTER_TABLE *owner = &nvs->Post[2];
-    assert(owner->Length == 6 && owner->BeforeReset == 1 && owner->AllocatedSize == PageSize);
+    assert(owner->Length == 7 && owner->BeforeReset == 1 && owner->AllocatedSize == PageSize);
     assert(owner->Entries == (void *)nvs->Pages[0]);
     assert(memcmp(original, nvs->Entries[2], sizeof(original)) == 0);
     assert(memcmp(original, owner->Entries, 2 * sizeof(S3_MSR_ENTRY)) == 0);
@@ -1041,6 +1043,7 @@ static void TestFullS3Table(void)
     assert(owner->Entries[3].Index == MSR_TURBO_RATIO_LIMIT);
     assert(owner->Entries[4].Index == MSR_TURBO_RATIO_LIMIT + 2);
     assert(owner->Entries[4].Value == cpus[processors[1].Package].Limits[2]);
+    assert(owner->Entries[6].Index == MSR_FLEX_RATIO && (owner->Entries[6].Value & OC_LOCK) != 0);
 }
 
 static void TestEmptyS3Tables(int failAllocation, int failSetup)
@@ -1074,7 +1077,7 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
             continue;
         }
         size_t package = processors[total - 1 - i].Package;
-        assert(++owners[package] == 1 && table->Length == 5 && table->BeforeReset == 0);
+        assert(++owners[package] == 1 && table->Length == 6 && table->BeforeReset == 0);
         assert(table->AllocatedSize == EfiPageSize && table->Entries == (void *)nvs->Pages[package]);
         assert(table->Entries[0].Index == MSR_TURBO_RATIO_LIMIT + 2);
         assert((table->Entries[0].Value & USE_RATIO_OVERRIDE) == 0);
@@ -1082,8 +1085,9 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
             assert(table->Entries[row + 1].Index == MSR_TURBO_RATIO_LIMIT + row);
             assert(table->Entries[row + 1].Value == cpus[package].Limits[row]);
         }
+        assert(table->Entries[5].Index == MSR_FLEX_RATIO && (table->Entries[5].Value & OC_LOCK) != 0);
         const uint8_t *bytes = (const void *)table->Entries;
-        for (size_t offset = 5 * sizeof(S3_MSR_ENTRY); offset < EfiPageSize; ++offset) assert(bytes[offset] == 0);
+        for (size_t offset = 6 * sizeof(S3_MSR_ENTRY); offset < EfiPageSize; ++offset) assert(bytes[offset] == 0);
     }
     assert(owners[0] == 1 && owners[1] == 1);
 }
@@ -1177,19 +1181,20 @@ static void TestS3PowerSpace(void)
             assert(memcmp(nvs, &original, sizeof(original)) == 0);
             continue;
         }
-        assert(mS3Status == S3Configured && allocatedPages == 1);
+        assert(mS3Status == S3Configured && allocatedPages == 2);
         unsigned owners[2] = {0};
         for (size_t i = 0; i < total; ++i) {
             const S3_REGISTER_TABLE *table = &nvs->Post[i];
             if (table->Length == 2) continue;
             size_t package = processors[total - 1 - i].Package;
-            assert(++owners[package] == 1 && table->Length == 11);
+            assert(++owners[package] == 1 && table->Length == 12);
             assert(table->Length * sizeof(S3_MSR_ENTRY) <= table->AllocatedSize);
             assert(table->Entries[6].Index == MSR_UNCORE_RATIO_LIMIT);
             assert(table->Entries[7].Index == MSR_PACKAGE_POWER_LIMIT);
             assert(table->Entries[7].Value == cpus[package].Rapl);
             for (size_t j = 8; j < 11; ++j) assert(table->Entries[j].Index == MSR_OC_MAILBOX);
             assert(table->Entries[8].Value == UINT64_C(0x80000311FD800000));
+            assert(table->Entries[11].Index == MSR_FLEX_RATIO && (table->Entries[11].Value & OC_LOCK) != 0);
         }
         assert(owners[0] == 1 && owners[1] == 1);
     }
@@ -1583,9 +1588,10 @@ int main(void)
             assert(nvs->Post[i].Length == 2 && nvs->Entries[i][1].Index == 0xE2 && nvs->Entries[i][1].Value == 2);
             continue;
         }
-        assert(nvs->Post[i].Length == 7 && nvs->Post[i].BeforeReset == 1);
+        assert(nvs->Post[i].Length == 8 && nvs->Post[i].BeforeReset == 1);
         assert(nvs->Entries[i][5].Index == 0xE2 && nvs->Entries[i][5].Value == 2);
         assert(nvs->Entries[i][6].Index == MSR_UNCORE_RATIO_LIMIT);
+        assert(nvs->Entries[i][7].Index == MSR_FLEX_RATIO && (nvs->Entries[i][7].Value & OC_LOCK) != 0);
         assert(nvs->Entries[i][1].Index == MSR_TURBO_RATIO_LIMIT + 2 &&
             nvs->Entries[i][1].Value == (cpu->Limits[2] & ~USE_RATIO_OVERRIDE));
         for (size_t j = 0; j < 3; ++j) {
@@ -1665,7 +1671,7 @@ int main(void)
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < total; ++i) {
         const S3_MSR_ENTRY *entries = nvs->Post[i].Entries;
-        assert(nvs->Post[i].Length == (i < 2 ? 2 : 6));
+        assert(nvs->Post[i].Length == (i < 2 ? 2 : 7));
         assert(entries[1].Index == 0xE2 && entries[1].Value == 2);
         if (i < 2) continue;
         const TEST_CPU *cpu = &cpus[processors[total - 1 - i].Package];
@@ -1674,6 +1680,7 @@ int main(void)
         assert(entries[4].Index == MSR_TURBO_RATIO_LIMIT + 2 && entries[4].Value == cpu->Limits[2]);
         assert(nvs->Post[i].AllocatedSize == PageSize);
         assert(entries[5].Index == MSR_UNCORE_RATIO_LIMIT && entries[5].Value == cpu->Uncore);
+        assert(entries[6].Index == MSR_FLEX_RATIO && (entries[6].Value & OC_LOCK) != 0);
     }
 
     SetupNativeS3();
@@ -1682,13 +1689,14 @@ int main(void)
     DeleteS3Records(&nvs->Post[2], 1, 3);
     Boot(1);
     assert(mS3Status == S3Configured);
-    assert(nvs->Post[0].Length == 2 && nvs->Post[2].Length == 6);
+    assert(nvs->Post[0].Length == 2 && nvs->Post[2].Length == 7);
     assert(nvs->Entries[2][0].Index == MSR_FLEX_RATIO && nvs->Entries[2][0].Value == 3);
     assert(nvs->Entries[2][1].Index == 0xE2 && nvs->Entries[2][1].Value == 2);
     assert(nvs->Entries[2][2].Index == MSR_TURBO_RATIO_LIMIT + 2);
     assert(nvs->Entries[2][3].Index == MSR_TURBO_RATIO_LIMIT);
     assert(nvs->Entries[2][4].Index == MSR_TURBO_RATIO_LIMIT + 2);
     assert(nvs->Entries[2][4].Value == cpus[processors[total - 1 - 2].Package].Limits[2]);
+    assert(nvs->Entries[2][6].Index == MSR_FLEX_RATIO && (nvs->Entries[2][6].Value & OC_LOCK) != 0);
 
     static const S3_STATUS failures[] = {S3DataRange, S3TableRange, S3Apic, S3SocketSetup, S3SocketSetup,
         S3RowFormat, S3TableRange, S3TableRange, S3Allocation, S3Capacity};
