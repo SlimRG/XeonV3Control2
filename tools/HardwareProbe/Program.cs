@@ -15,6 +15,11 @@ if (args is ["--ratio-cores"])
     return ReadRatioCores();
 }
 
+if (args is ["--current"])
+{
+    return ReadCurrentConfig();
+}
+
 if (args is ["--fivr"])
 {
     return ReadFivr();
@@ -197,6 +202,44 @@ static int ReadRatioCores()
                         Msr1Af = $"0x{values.Msr1Af:X16}"
                     });
                 }
+            }
+        }
+
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadCurrentConfig()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        var packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>(packages.Length);
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (var package in packages)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong value = driver.ReadVoltageMsr(0x601);
+                    return new
+                    {
+                        PackageId = package.Id,
+                        Raw = $"0x{value:X16}",
+                        CurrentLimitAmps = (value & 0x1FFF) / 4.0,
+                        TimeWindow = (value >> 16) & 0x3F,
+                        Locked = (value & (1UL << 31)) != 0
+                    };
+                }));
             }
         }
 
