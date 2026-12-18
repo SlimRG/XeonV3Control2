@@ -71,14 +71,22 @@ public static class TurboS3ResumeImageUpdater
 
     // The PEI volume that owns the fixed XIP slot. Its start differs between boards
     // (F8D: 0xDA0000, many others: 0xE00000), while the tail offsets are anchored to
-    // the end of the flash and stay absolute.
+    // the end of the flash and stay absolute. On some boards the slot volume ends
+    // before the tail pad, so the volume is selected by the slot alone.
     private static int VolumeStart(BiosImage image)
     {
+        FirmwareVolume? slotVolume = null;
         foreach (FirmwareVolume volume in image.Volumes)
-            if (volume.HeaderChecksumValid && volume.Offset <= FileOffset &&
-                FileOffset < volume.Offset + volume.Length && volume.Offset + volume.Length >= PadEnd)
+        {
+            if (!volume.HeaderChecksumValid || volume.Offset > FileOffset ||
+                FileOffset >= volume.Offset + volume.Length)
+                continue;
+            if (volume.Offset + volume.Length >= PadEnd)
                 return (int)volume.Offset;
-        return Pei;
+            if (slotVolume is null || volume.Length < slotVolume.Length)
+                slotVolume = volume;
+        }
+        return slotVolume is null ? Pei : (int)slotVolume.Offset;
     }
 
     public static TurboS3ResumeState Inspect(BiosImage image) => image.TurboS3Resume;
@@ -236,8 +244,23 @@ public static class TurboS3ResumeImageUpdater
     {
         foreach (Layout layout in Layouts)
             if (layout.Volume == volumeStart && Matches(volume, installed, layout, checkPadHeader: true)) return layout;
-        return Discover(volume, volumeStart) is { } candidate &&
-            Matches(volume, installed, candidate, checkPadHeader: false) ? candidate : null;
+        // Only the discovered path is bounded by the slot volume: the fixed layouts keep
+        // digesting the span up to the end of the flash, as their digests were computed.
+        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
+        return Discover(bounded, volumeStart) is { } candidate &&
+            Matches(bounded, installed, candidate, checkPadHeader: false) ? candidate : null;
+    }
+
+    // The span handed in starts at the volume but may run to the end of the image, across
+    // the next volume. Discover walks FFS files, so it must see exactly this volume.
+    private static ReadOnlySpan<byte> BoundedVolume(ReadOnlySpan<byte> volume)
+    {
+        if (volume.Length < UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes)
+            return volume;
+        ulong declared = BinaryPrimitives.ReadUInt64LittleEndian(
+            volume[UefiFirmwareSpecification.FirmwareVolumeLengthOffset..]);
+        return declared >= UefiFirmwareSpecification.FirmwareVolumeMinimumLengthBytes &&
+            declared <= (ulong)volume.Length ? volume[..(int)declared] : volume;
     }
 
     // Fixed layouts must already carry the prepared pad header; a discovered one
