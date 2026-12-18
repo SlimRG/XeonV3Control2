@@ -33,7 +33,15 @@ public static class CpuPatchImageUpdater
         int? MpdtFooterStart,
         int TargetIndex,
         IReadOnlyList<IntelMicrocodeInfo> Microcodes,
-        FitTable Fit);
+        FitTable? Fit);
+
+    private enum FitReadStatus
+    {
+        Absent,
+        Unmapped,
+        Invalid,
+        Valid
+    }
 
     private sealed record FitTable(
         int Offset,
@@ -143,8 +151,8 @@ public static class CpuPatchImageUpdater
             checked((int)(patch.Offset - patch.FileOffset)),
             prepared.FileHeader.Size,
             prepared.Microcodes.Count,
-            prepared.Fit.Offset,
-            prepared.Fit.MicrocodeEntryIndices.Count,
+            prepared.Fit?.Offset ?? -1,
+            prepared.Fit?.MicrocodeEntryIndices.Count ?? 0,
             CpuPatchRemovalReason.Ready);
     }
 
@@ -185,8 +193,8 @@ public static class CpuPatchImageUpdater
 
         if (prepared.FileHeader.Size != plan.FileSize ||
             prepared.Microcodes.Count != plan.MicrocodeCount ||
-            prepared.Fit.Offset != plan.FitOffset ||
-            prepared.Fit.MicrocodeEntryIndices.Count != plan.FitMicrocodeEntryCount)
+            (prepared.Fit?.Offset ?? -1) != plan.FitOffset ||
+            (prepared.Fit?.MicrocodeEntryIndices.Count ?? 0) != plan.FitMicrocodeEntryCount)
         {
             throw new InvalidDataException(OperationError.CpuPatchSourceChanged);
         }
@@ -222,13 +230,17 @@ public static class CpuPatchImageUpdater
         {
             throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
         }
-        FitRewriteResult fitRewrite = UpdateFit(
-            output,
-            prepared.Fit,
-            prepared.Microcodes,
-            remaining,
-            prepared.TargetIndex,
-            token);
+        FitRewriteResult? fitRewrite = null;
+        if (prepared.Fit is not null)
+        {
+            fitRewrite = UpdateFit(
+                output,
+                prepared.Fit,
+                prepared.Microcodes,
+                remaining,
+                prepared.TargetIndex,
+                token);
+        }
         ValidateResult(source, output, prepared, remaining, fitRewrite, token);
         return output;
     }
@@ -398,10 +410,17 @@ public static class CpuPatchImageUpdater
             return null;
         }
 
-        if (!TryReadFit(source, microcodes, out FitTable? fit) || fit is null)
+        FitReadStatus fitStatus = ReadFit(source, microcodes, out FitTable? fit);
+        if (fitStatus == FitReadStatus.Invalid)
         {
             reason = CpuPatchRemovalReason.FitUnavailableOrMismatch;
             return null;
+        }
+        if (fitStatus == FitReadStatus.Unmapped)
+        {
+            // The FIT exists and is valid but references none of this container's microcodes,
+            // so there is nothing to rewrite when they are compacted.
+            fit = null;
         }
         reason = CpuPatchRemovalReason.Ready;
         return new(
@@ -489,7 +508,7 @@ public static class CpuPatchImageUpdater
         return true;
     }
 
-    private static bool TryReadFit(
+    private static FitReadStatus ReadFit(
         ReadOnlySpan<byte> source,
         IReadOnlyList<IntelMicrocodeInfo> microcodes,
         out FitTable? fit)
@@ -497,27 +516,32 @@ public static class CpuPatchImageUpdater
         fit = null;
         if (source.Length < IntelFirmwareInterfaceTableSpecification.PointerOffsetFromTop)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         int pointerOffset = source.Length - IntelFirmwareInterfaceTableSpecification.PointerOffsetFromTop;
         ulong address = BinaryPrimitives.ReadUInt64LittleEndian(source[pointerOffset..]);
+        if (address == 0)
+        {
+            return FitReadStatus.Absent;
+        }
+
         ulong imageBase = IntelFirmwareInterfaceTableSpecification.FourGib - (ulong)source.Length;
         if (address < imageBase || address >= IntelFirmwareInterfaceTableSpecification.FourGib ||
             (address & 0x0F) != 0)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         ulong fitOffset64 = address - imageBase;
         if (fitOffset64 > int.MaxValue)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
         int fitOffset = (int)fitOffset64;
         if (fitOffset > source.Length - IntelFirmwareInterfaceTableSpecification.EntryBytes)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         ReadOnlySpan<byte> header = source.Slice(fitOffset, IntelFirmwareInterfaceTableSpecification.EntryBytes);
@@ -529,14 +553,14 @@ public static class CpuPatchImageUpdater
             (header[IntelFirmwareInterfaceTableSpecification.TypeOffset] & IntelFirmwareInterfaceTableSpecification.TypeMask) !=
                 IntelFirmwareInterfaceTableSpecification.HeaderType)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         int entryCount = ReadU24(header, IntelFirmwareInterfaceTableSpecification.SizeOffset);
         if (entryCount <= 0 || entryCount > IntelFirmwareInterfaceTableSpecification.MaximumEntries ||
             fitOffset > source.Length - checked(entryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes))
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         bool headerChecksumValid =
@@ -547,7 +571,7 @@ public static class CpuPatchImageUpdater
             checked(entryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes));
         if (headerChecksumValid && Sum8(table) != 0)
         {
-            return false;
+            return FitReadStatus.Invalid;
         }
 
         var entryByOffset = new Dictionary<int, int>();
@@ -562,7 +586,7 @@ public static class CpuPatchImageUpdater
             {
                 if (entry.IndexOfAnyExcept(byte.MaxValue) >= 0)
                 {
-                    return false;
+                    return FitReadStatus.Invalid;
                 }
                 continue;
             }
@@ -577,7 +601,7 @@ public static class CpuPatchImageUpdater
                 (entry[IntelFirmwareInterfaceTableSpecification.TypeOffset] &
                  IntelFirmwareInterfaceTableSpecification.ChecksumValidMask) != 0)
             {
-                return false;
+                return FitReadStatus.Invalid;
             }
 
             ulong componentAddress = BinaryPrimitives.ReadUInt64LittleEndian(entry);
@@ -596,7 +620,7 @@ public static class CpuPatchImageUpdater
             {
                 if (!entryByOffset.TryAdd(componentOffset, index))
                 {
-                    return false;
+                    return FitReadStatus.Invalid;
                 }
             }
         }
@@ -606,13 +630,15 @@ public static class CpuPatchImageUpdater
         {
             if (!entryByOffset.TryGetValue(checked((int)microcode.Offset), out int index))
             {
-                return false;
+                return entryByOffset.Count == 0
+                    ? FitReadStatus.Unmapped
+                    : FitReadStatus.Invalid;
             }
             indices.Add(index);
         }
 
         fit = new(fitOffset, entryCount, imageBase, headerChecksumValid, indices);
-        return true;
+        return FitReadStatus.Valid;
     }
 
     private static FitRewriteResult UpdateFit(
@@ -728,7 +754,7 @@ public static class CpuPatchImageUpdater
         ReadOnlySpan<byte> output,
         PreparedRemoval prepared,
         IReadOnlyList<(IntelMicrocodeInfo Source, int NewOffset)> remaining,
-        FitRewriteResult expectedFit,
+        FitRewriteResult? expectedFit,
         CancellationToken token)
     {
         if (source.Length != output.Length)
@@ -768,28 +794,42 @@ public static class CpuPatchImageUpdater
             }
         }
 
-        if (!TryReadFit(
-                output,
-                remaining.Select(item => item.Source with { Offset = item.NewOffset }).ToArray(),
-                out FitTable? fit) ||
-            fit is null ||
-            fit.Offset != prepared.Fit.Offset ||
-            fit.MicrocodeEntryIndices.Count != remaining.Count ||
-            !fit.MicrocodeEntryIndices.SequenceEqual(expectedFit.MicrocodeEntryIndices))
+        if (prepared.Fit is not null)
         {
-            throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
+            if (ReadFit(
+                    output,
+                    remaining.Select(item => item.Source with { Offset = item.NewOffset }).ToArray(),
+                    out FitTable? fit) != FitReadStatus.Valid ||
+                fit is null ||
+                expectedFit is null ||
+                fit.Offset != prepared.Fit.Offset ||
+                fit.MicrocodeEntryIndices.Count != remaining.Count ||
+                !fit.MicrocodeEntryIndices.SequenceEqual(expectedFit.MicrocodeEntryIndices))
+            {
+                throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
+            }
+
+            ValidateCanonicalFitRewrite(source, output, prepared, remaining, expectedFit, token);
+
+            VerifyUnchangedOutsideRanges(
+                source,
+                output,
+                (prepared.FileOffset, prepared.FileHeader.Size),
+                (prepared.Fit.Offset,
+                    checked(prepared.Fit.EntryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes)));
         }
+        else
+        {
+            if (expectedFit is not null)
+            {
+                throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
+            }
 
-        ValidateCanonicalFitRewrite(source, output, prepared, remaining, expectedFit, token);
-
-        VerifyUnchangedOutsideRanges(
-            source,
-            output,
-            prepared.FileOffset,
-            prepared.FileHeader.Size,
-            prepared.Fit.Offset,
-            checked(prepared.Fit.EntryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes));
-
+            VerifyUnchangedOutsideRanges(
+                source,
+                output,
+                (prepared.FileOffset, prepared.FileHeader.Size));
+        }
     }
 
     private static void ValidateCanonicalFitRewrite(
@@ -800,15 +840,17 @@ public static class CpuPatchImageUpdater
         FitRewriteResult expectedFit,
         CancellationToken token)
     {
-        int tableBytes = checked(prepared.Fit.EntryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes);
-        ReadOnlySpan<byte> sourceTable = source.Slice(prepared.Fit.Offset, tableBytes);
-        ReadOnlySpan<byte> outputTable = output.Slice(prepared.Fit.Offset, tableBytes);
+        FitTable fit = prepared.Fit ??
+            throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
+        int tableBytes = checked(fit.EntryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes);
+        ReadOnlySpan<byte> sourceTable = source.Slice(fit.Offset, tableBytes);
+        ReadOnlySpan<byte> outputTable = output.Slice(fit.Offset, tableBytes);
         ReadOnlySpan<byte> sourceHeader = sourceTable[..IntelFirmwareInterfaceTableSpecification.EntryBytes];
         ReadOnlySpan<byte> outputHeader = outputTable[..IntelFirmwareInterfaceTableSpecification.EntryBytes];
 
         for (int offset = 0; offset < IntelFirmwareInterfaceTableSpecification.EntryBytes; offset++)
         {
-            if (prepared.Fit.HeaderChecksumValid &&
+            if (fit.HeaderChecksumValid &&
                 offset == IntelFirmwareInterfaceTableSpecification.ChecksumOffset)
             {
                 continue;
@@ -818,15 +860,15 @@ public static class CpuPatchImageUpdater
                 throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
             }
         }
-        if (prepared.Fit.HeaderChecksumValid && Sum8(outputTable) != 0)
+        if (fit.HeaderChecksumValid && Sum8(outputTable) != 0)
         {
             throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
         }
 
-        var ordinalBySourceEntry = new Dictionary<int, int>(prepared.Fit.MicrocodeEntryIndices.Count);
-        for (int ordinal = 0; ordinal < prepared.Fit.MicrocodeEntryIndices.Count; ordinal++)
+        var ordinalBySourceEntry = new Dictionary<int, int>(fit.MicrocodeEntryIndices.Count);
+        for (int ordinal = 0; ordinal < fit.MicrocodeEntryIndices.Count; ordinal++)
         {
-            if (!ordinalBySourceEntry.TryAdd(prepared.Fit.MicrocodeEntryIndices[ordinal], ordinal))
+            if (!ordinalBySourceEntry.TryAdd(fit.MicrocodeEntryIndices[ordinal], ordinal))
             {
                 throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
             }
@@ -843,7 +885,7 @@ public static class CpuPatchImageUpdater
 
         int packedIndex = 1;
         var actualMicrocodeIndices = new List<int>(remaining.Count);
-        for (int sourceIndex = 1; sourceIndex < prepared.Fit.EntryCount; sourceIndex++)
+        for (int sourceIndex = 1; sourceIndex < fit.EntryCount; sourceIndex++)
         {
             token.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> sourceEntry = sourceTable.Slice(
@@ -865,7 +907,7 @@ public static class CpuPatchImageUpdater
             {
                 continue;
             }
-            if (packedIndex >= prepared.Fit.EntryCount)
+            if (packedIndex >= fit.EntryCount)
             {
                 throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
             }
@@ -881,7 +923,7 @@ public static class CpuPatchImageUpdater
                     throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
                 }
 
-                ulong expectedAddress = checked(prepared.Fit.ImageBaseAddress + (ulong)newOffset);
+                ulong expectedAddress = checked(fit.ImageBaseAddress + (ulong)newOffset);
                 if (BinaryPrimitives.ReadUInt64LittleEndian(outputEntry) != expectedAddress ||
                     !sourceEntry[sizeof(ulong)..].SequenceEqual(outputEntry[sizeof(ulong)..]))
                 {
@@ -904,7 +946,7 @@ public static class CpuPatchImageUpdater
             throw new InvalidDataException(OperationError.CpuPatchOutputInvalid);
         }
 
-        for (int entryIndex = packedIndex; entryIndex < prepared.Fit.EntryCount; entryIndex++)
+        for (int entryIndex = packedIndex; entryIndex < fit.EntryCount; entryIndex++)
         {
             ReadOnlySpan<byte> entry = outputTable.Slice(
                 entryIndex * IntelFirmwareInterfaceTableSpecification.EntryBytes,
@@ -919,16 +961,12 @@ public static class CpuPatchImageUpdater
     private static void VerifyUnchangedOutsideRanges(
         ReadOnlySpan<byte> before,
         ReadOnlySpan<byte> after,
-        int firstStart,
-        int firstLength,
-        int secondStart,
-        int secondLength)
+        params (int Start, int Length)[] allowedRanges)
     {
-        var ranges = new[]
-        {
-            (Start: firstStart, End: checked(firstStart + firstLength)),
-            (Start: secondStart, End: checked(secondStart + secondLength))
-        }.OrderBy(item => item.Start).ToArray();
+        var ranges = allowedRanges
+            .Select(item => (Start: item.Start, End: checked(item.Start + item.Length)))
+            .OrderBy(item => item.Start)
+            .ToArray();
 
         int cursor = 0;
         foreach ((int start, int end) in ranges)

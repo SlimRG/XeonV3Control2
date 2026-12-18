@@ -813,13 +813,16 @@ public sealed partial class MainWindow
                 string planText = plan.CanApply
                     ? text["TurboBoostRemovalReady"]
                     : text["TurboBoostRemovalUnsupported"];
+                string fitText = plan.FitOffset >= 0
+                    ? $"0x{plan.FitOffset:X}"
+                    : text["TurboBoostRemovalFitAbsent"];
                 content.Children.Add(Label(string.Format(
                     text.Culture,
                     text["TurboBoostRemovalPlanFormat"],
                     planText,
                     plan.RelativePatchOffset,
                     plan.FileSize,
-                    plan.FitOffset,
+                    fitText,
                     plan.FitMicrocodeEntryCount)));
                 AddRow(
                     content,

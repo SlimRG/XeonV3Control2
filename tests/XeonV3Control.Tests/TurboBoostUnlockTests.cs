@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XeonV3Control.Core;
@@ -154,6 +155,122 @@ public sealed class TurboBoostUnlockTests
         damaged[checked((int)baseline.FitOffset) + IntelFirmwareInterfaceTableSpecification.TypeOffset] =
             IntelFirmwareInterfaceTableSpecification.MicrocodeType;
         string sha256 = Convert.ToHexString(SHA256.HashData(damaged));
+        CpuPatchRemovalPlan plan = CpuPatchImageUpdater.PlanRemoval(damaged, sha256, patch);
+
+        Assert.AreEqual(CpuPatchRemovalPlanStatus.UnsupportedLayout, plan.Status);
+        Assert.AreEqual(CpuPatchRemovalReason.FitUnavailableOrMismatch, plan.Reason);
+        Assert.IsFalse(plan.CanApply);
+    }
+
+    [TestMethod]
+    public async Task CpuPatchPlannerAllowsRemovalWhenFitTableIsAbsent()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
+        IntelMicrocodeInfo patch = AssertExactlyOne(image.TurboBoostUnlock.XeonE5V3CpuPatches);
+        byte[] source = await File.ReadAllBytesAsync(path);
+        int pointerOffset = source.Length - IntelFirmwareInterfaceTableSpecification.PointerOffsetFromTop;
+        source.AsSpan(pointerOffset, sizeof(ulong)).Clear();
+        string sha256 = Convert.ToHexString(SHA256.HashData(source));
+
+        CpuPatchRemovalPlan plan = CpuPatchImageUpdater.PlanRemoval(source, sha256, patch);
+
+        Assert.AreEqual(CpuPatchRemovalPlanStatus.Ready, plan.Status);
+        Assert.AreEqual(CpuPatchRemovalReason.Ready, plan.Reason);
+        Assert.IsTrue(plan.CanApply);
+        Assert.AreEqual(-1, plan.FitOffset);
+        Assert.AreEqual(0, plan.FitMicrocodeEntryCount);
+
+        byte[] output = CpuPatchImageUpdater.Remove(source, plan);
+
+        Assert.AreEqual(source.Length, output.Length);
+        CollectionAssert.AreEqual(new byte[sizeof(ulong)], output.AsSpan(pointerOffset, sizeof(ulong)).ToArray());
+        string destination = Path.Combine(
+            Path.GetTempPath(),
+            "XeonV3Control2-cpu-patch-nofit-" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            await File.WriteAllBytesAsync(destination, output);
+            BiosImage updated = await BiosImageLoader.LoadValidatedAsync(destination);
+            Assert.IsFalse(updated.TurboBoostUnlock.HasXeonE5V3CpuPatch);
+            Assert.IsFalse(updated.TurboBoostUnlock.Microcodes.Any(item =>
+                string.Equals(item.Sha256, patch.Sha256, StringComparison.OrdinalIgnoreCase)));
+        }
+        finally
+        {
+            File.Delete(destination);
+        }
+    }
+
+    [TestMethod]
+    public async Task CpuPatchPlannerAllowsRemovalWhenFitReferencesOnlyAnotherContainer()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
+        IntelMicrocodeInfo patch = AssertExactlyOne(image.TurboBoostUnlock.XeonE5V3CpuPatches);
+        CpuPatchRemovalPlan baseline = AssertExactlyOne(image.TurboBoostUnlock.CpuPatchRemovalPlans);
+        byte[] source = await File.ReadAllBytesAsync(path);
+        int fitOffset = checked((int)baseline.FitOffset);
+        int entryCount = source[fitOffset + IntelFirmwareInterfaceTableSpecification.SizeOffset] |
+            source[fitOffset + IntelFirmwareInterfaceTableSpecification.SizeOffset + 1] << 8 |
+            source[fitOffset + IntelFirmwareInterfaceTableSpecification.SizeOffset + 2] << 16;
+        ulong imageBase = IntelFirmwareInterfaceTableSpecification.FourGib - (ulong)source.Length;
+        ulong unrelatedAddress = imageBase + (ulong)fitOffset;
+
+        for (int index = 1; index < entryCount; index++)
+        {
+            int entryOffset = fitOffset + index * IntelFirmwareInterfaceTableSpecification.EntryBytes;
+            if ((source[entryOffset + IntelFirmwareInterfaceTableSpecification.TypeOffset] &
+                 IntelFirmwareInterfaceTableSpecification.TypeMask) !=
+                IntelFirmwareInterfaceTableSpecification.MicrocodeType)
+            {
+                continue;
+            }
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                source.AsSpan(entryOffset, sizeof(ulong)),
+                unrelatedAddress);
+        }
+
+        int tableBytes = entryCount * IntelFirmwareInterfaceTableSpecification.EntryBytes;
+        source[fitOffset + IntelFirmwareInterfaceTableSpecification.ChecksumOffset] = 0;
+        byte sum = 0;
+        foreach (byte value in source.AsSpan(fitOffset, tableBytes))
+        {
+            sum = unchecked((byte)(sum + value));
+        }
+        source[fitOffset + IntelFirmwareInterfaceTableSpecification.ChecksumOffset] =
+            unchecked((byte)(0 - sum));
+        string sha256 = Convert.ToHexString(SHA256.HashData(source));
+
+        CpuPatchRemovalPlan plan = CpuPatchImageUpdater.PlanRemoval(source, sha256, patch);
+
+        Assert.AreEqual(CpuPatchRemovalPlanStatus.Ready, plan.Status);
+        Assert.AreEqual(CpuPatchRemovalReason.Ready, plan.Reason);
+        Assert.IsTrue(plan.CanApply);
+        Assert.AreEqual(-1, plan.FitOffset);
+        Assert.AreEqual(0, plan.FitMicrocodeEntryCount);
+
+        byte[] output = CpuPatchImageUpdater.Remove(source, plan);
+
+        Assert.AreEqual(source.Length, output.Length);
+        CollectionAssert.AreEqual(
+            source.AsSpan(fitOffset, tableBytes).ToArray(),
+            output.AsSpan(fitOffset, tableBytes).ToArray());
+    }
+
+    [TestMethod]
+    public async Task CpuPatchPlannerRefusesNonZeroFitPointerOutsideImage()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
+        IntelMicrocodeInfo patch = AssertExactlyOne(image.TurboBoostUnlock.XeonE5V3CpuPatches);
+        byte[] damaged = await File.ReadAllBytesAsync(path);
+        int pointerOffset = damaged.Length - IntelFirmwareInterfaceTableSpecification.PointerOffsetFromTop;
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            damaged.AsSpan(pointerOffset, sizeof(ulong)),
+            IntelFirmwareInterfaceTableSpecification.FourGib - 0x40);
+        string sha256 = Convert.ToHexString(SHA256.HashData(damaged));
+
         CpuPatchRemovalPlan plan = CpuPatchImageUpdater.PlanRemoval(damaged, sha256, patch);
 
         Assert.AreEqual(CpuPatchRemovalPlanStatus.UnsupportedLayout, plan.Status);
