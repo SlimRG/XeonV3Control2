@@ -260,15 +260,30 @@ public static class TurboS3ResumeImageUpdater
             }
             else
             {
-                // The module must sit at the end of the pad, directly before the VTF: a pad
-                // header written after it may not overlap any following file. Removal restores
-                // the slot to erased bytes, so the stock bytes there must be erased.
-                module = end - length - HeaderSize;
-                if (module < pad + HeaderSize ||
-                    volume[(module - volumeStart)..].IndexOfAnyExcept(byte.MaxValue) < length + HeaderSize)
+                // Choose the last erased run that can hold the module and its trailing pad
+                // header. Everything between `pad` and the VTF is pad space or our own file,
+                // so the trailing pad header cannot overlap a real file, and removal restores
+                // exactly the erased bytes that were overwritten.
+                module = -1;
+                int runEnd = end - volumeStart;
+                while (runEnd > 0)
                 {
-                    return null;
+                    int index = runEnd - 1;
+                    while (index >= 0 && volume[index] == byte.MaxValue) index--;
+                    int runStart = index + 1;
+                    if (runEnd - runStart >= length + HeaderSize)
+                    {
+                        int candidate = (runEnd - length - HeaderSize) & ~7;
+                        if (candidate >= runStart && candidate >= pad - volumeStart + HeaderSize)
+                        {
+                            module = candidate + volumeStart;
+                            break;
+                        }
+                    }
+                    runEnd = runStart;
+                    while (runEnd > 0 && volume[runEnd - 1] != byte.MaxValue) runEnd--;
                 }
+                if (module < 0) return null;
             }
             if (module < pad + HeaderSize || module + length + HeaderSize > end) return null;
         }
