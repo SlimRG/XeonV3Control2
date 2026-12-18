@@ -36,22 +36,30 @@ public static class TurboS3ResumeImageUpdater
     private const int HeaderSize = AmiSecureBootSpecification.FfsFileHeaderBytes;
     private static readonly Guid FileGuid = new("5fef476a-718b-43c2-8204-7e5ac708c414");
     private static readonly Lazy<byte[]> Resource = new(LoadTemplate);
+    private static readonly Lazy<byte[]> RelocatedResource = new(LoadRelocatedTemplate);
     private static byte[] Template => Resource.Value;
+    private static byte[] RelocatedTemplate => RelocatedResource.Value;
     private static ReadOnlySpan<byte> Marker => "SLIMRG_S3_UV01\0\0"u8;
     private static int RightPad => FileOffset + Template.Length;
 
     // Unlike a DXE driver, this PEIM is linked to a fixed address and a single erase polarity.
-    private static byte[] LoadTemplate()
+    private static byte[] LoadTemplate() => LoadTemplate(relocated: false);
+    private static byte[] LoadRelocatedTemplate() => LoadTemplate(relocated: true);
+
+    private static byte[] LoadTemplate(bool relocated)
     {
-        const byte peim = 0x06, fixedWithChecksum = 0x44;
-        string name = EmbeddedResourceNames.File("Firmware.TurboUnlock", "XeonV3TurboS3Pei.ffs");
+        const byte peim = 0x06;
+        byte attributes = relocated ? (byte)0x40 : (byte)0x44;  // CHECKSUM, FIXED only when XIP
+        string name = EmbeddedResourceNames.File("Firmware.TurboUnlock",
+            relocated ? "XeonV3TurboS3PeiReloc.ffs" : "XeonV3TurboS3Pei.ffs");
         using Stream? stream = typeof(TurboS3ResumeImageUpdater).Assembly.GetManifestResourceStream(name);
-        if (stream is null || stream.Length > PadEnd - FileOffset - HeaderSize || (stream.Length & 7) != 0)
+        if (stream is null || (stream.Length & 7) != 0 ||
+            (!relocated && stream.Length > PadEnd - FileOffset - HeaderSize))
             return [];
         byte[] file = new byte[stream.Length];
         stream.ReadExactly(file);
         if (!UefiFfsFileParser.TryRead(file, 0, file.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
-            header.Guid != FileGuid || header.Type != peim || header.Attributes != fixedWithChecksum ||
+            header.Guid != FileGuid || header.Type != peim || header.Attributes != attributes ||
             header.State != FfsFileState.DataValid || header.Size != file.Length)
             return [];
         int marker = file.AsSpan().IndexOf(Marker);
@@ -61,13 +69,19 @@ public static class TurboS3ResumeImageUpdater
 
     // Full prepared PEI volume digests, including the FIT and the non-erased tail of
     // the vendor's pad. A matching board name or an apparently empty gap is insufficient.
-    internal sealed record Layout(int Pad, string Digest, int Volume, int End);
+    internal sealed record Layout(int Pad, string Digest, int Volume, int End, bool Relocated = false, int Module = -1);
     private static readonly Layout[] Layouts =
     [
         new(0xEB3990, "1A39C2AD1137FA1DA6392B1A40E9E5BA54CB1846DAC52583319541C826B12E0C", Pei, PadEnd), // F8D PLUS
         new(0xEB1140, "A0550F2A788D8656307DA6897BEA8D581285020851D6E82D074D931E4F54B874", Pei, PadEnd), // 8DP V1.1
         new(0xEDE0E0, "EFC6DF1EBEEC9F800DB1B3FE724990BF7EE5A6094893DA2B2D1DED4B0F7412B6", Pei, PadEnd), // X10 X99
     ];
+
+    // The fixed-slot PEIM is linked to run in place; the relocated one is placed at the
+    // end of the discovered pad and moved by the dispatcher.
+    private static byte[] TemplateFor(Layout layout) => layout.Relocated ? RelocatedTemplate : Template;
+    private static int ModuleOffset(Layout layout) =>
+        layout.Module >= 0 ? layout.Module : layout.Relocated ? layout.End - RelocatedTemplate.Length : FileOffset;
 
     // The PEI volume that owns the fixed XIP slot. Its start differs between boards
     // (F8D: 0xDA0000, many others: 0xE00000), while the tail offsets are anchored to
@@ -130,7 +144,7 @@ public static class TurboS3ResumeImageUpdater
         ReadOnlySpan<byte> guid = FileGuid.ToByteArray();
         int offset = data.IndexOf(guid);
         bool present = offset != -1;
-        if (present && (offset != FileOffset || data[(offset + 16)..].IndexOf(guid) >= 0) ||
+        if (present && data[(offset + 16)..].IndexOf(guid) >= 0 ||
             !present && data[volumeStart..].IndexOf(Marker) >= 0)
             return TurboS3ResumeBlock.ModuleConflict;
 
@@ -199,9 +213,12 @@ public static class TurboS3ResumeImageUpdater
     private static bool HasOffsets(UndervoltProfile profile)
         => profile.Count is 1 or 2 or 4 && profile.HasOffsets;
 
-    private static byte[] Customize(UndervoltProfile profile)
+    private static byte[] Customize(UndervoltProfile profile) => Customize(Template, profile);
+    private static byte[] CustomizeRelocated(UndervoltProfile profile) => Customize(RelocatedTemplate, profile);
+
+    private static byte[] Customize(byte[] template, UndervoltProfile profile)
     {
-        byte[] file = Template.ToArray();
+        byte[] file = template.ToArray();
         int marker = file.AsSpan().IndexOf(Marker);
         if (marker < 0)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
@@ -215,7 +232,7 @@ public static class TurboS3ResumeImageUpdater
 
     // Derives the layout of an unrecognized board: the pad chain ends at the
     // volume top file, and the digest is of the restored (stock) volume.
-    private static Layout? Discover(ReadOnlySpan<byte> volume, int volumeStart)
+    private static Layout? Discover(ReadOnlySpan<byte> volume, int volumeStart, bool relocated = false)
     {
         FirmwareVolume record = new(0, volume.Length, new Guid(volume.Slice(0x10, 16)), true);
         if (!UefiFfsVolumeScanner.TryReadFiles(volume, record, default, out _,
@@ -231,13 +248,59 @@ public static class TurboS3ResumeImageUpdater
         if (first + 1 >= top || types[first + 1] != 0xF0) return null;
         int pad = offsets[first + 1] + volumeStart;
         int end = offsets[top] + volumeStart;
-        if (FileOffset < pad || FileOffset >= end) return null;
+        int module = FileOffset;
+        if (relocated)
+        {
+            int length = RelocatedTemplate.Length;
+            if (length == 0) return null;
+            int ourIndex = guids.IndexOf(FileGuid);
+            if (ourIndex >= 0)
+            {
+                module = offsets[ourIndex] + volumeStart;
+            }
+            else
+            {
+                // Pick the last erased run that fits the module and its trailing pad header,
+                // so removal can restore exactly the bytes that were overwritten. Only pad
+                // bodies live between `pad` and the VTF, so any such run is unused space.
+                module = -1;
+                int runEnd = end - volumeStart;
+                while (runEnd > 0)
+                {
+                    int index = runEnd - 1;
+                    while (index >= 0 && volume[index] == byte.MaxValue) index--;
+                    int runStart = index + 1;
+                    if (runEnd - runStart >= length + HeaderSize)
+                    {
+                        int candidate = (runEnd - length - HeaderSize) & ~7;
+                        if (candidate >= runStart && candidate >= pad - volumeStart + HeaderSize)
+                        {
+                            module = candidate + volumeStart;
+                            break;
+                        }
+                    }
+                    runEnd = runStart;
+                    while (runEnd > 0 && volume[runEnd - 1] != byte.MaxValue) runEnd--;
+                }
+                if (module < 0) return null;
+            }
+            if (module < pad + HeaderSize || module + length + HeaderSize > end) return null;
+        }
+        else if (FileOffset < pad || FileOffset >= end)
+        {
+            return null;
+        }
         byte[] restored = volume.ToArray();
         PadHeader(end - pad).CopyTo(restored.AsSpan(pad - volumeStart));
         if (guids.IndexOf(FileGuid) >= 0)
-            restored.AsSpan(FileOffset - volumeStart, Template.Length + HeaderSize).Fill(0xFF);
+        {
+            if (relocated)
+                restored.AsSpan(module - volumeStart, RelocatedTemplate.Length + HeaderSize).Fill(0xFF);
+            else
+                restored.AsSpan(FileOffset - volumeStart, Template.Length + HeaderSize).Fill(0xFF);
+        }
         string digest = Convert.ToHexString(SHA256.HashData(restored));
-        return new Layout(pad, digest, volumeStart, end);
+        return new Layout(pad, digest, volumeStart, end, relocated, module);
     }
 
     private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed, int volumeStart)
@@ -247,8 +310,25 @@ public static class TurboS3ResumeImageUpdater
         // Only the discovered path is bounded by the slot volume: the fixed layouts keep
         // digesting the span up to the end of the flash, as their digests were computed.
         ReadOnlySpan<byte> bounded = BoundedVolume(volume);
-        return Discover(bounded, volumeStart) is { } candidate &&
-            Matches(bounded, installed, candidate, checkPadHeader: false) ? candidate : null;
+        Layout? relocated = Discover(bounded, volumeStart, relocated: true);
+        // An installed module sits at exactly one of the two placements; prefer the
+        // relocated one only when the fixed slot is not where the module lives.
+        if (installed && relocated is { } placed &&
+            ModuleOffset(placed) != FileOffset && ModulePresent(bounded, placed))
+            return Matches(bounded, installed, placed, checkPadHeader: false) ? placed : null;
+        if (Discover(bounded, volumeStart) is { } candidate &&
+            Matches(bounded, installed, candidate, checkPadHeader: false))
+            return candidate;
+        return relocated is { } other && ModuleOffset(other) != FileOffset &&
+            Matches(bounded, installed, other, checkPadHeader: false) ? other : null;
+    }
+
+    private static bool ModulePresent(ReadOnlySpan<byte> volume, Layout layout)
+    {
+        int module = ModuleOffset(layout);
+        return module >= layout.Volume &&
+            module <= layout.Volume + volume.Length - 16 &&
+            volume.Slice(module - layout.Volume, 16).SequenceEqual(FileGuid.ToByteArray());
     }
 
     // The span handed in starts at the volume but may run to the end of the image, across
@@ -267,10 +347,13 @@ public static class TurboS3ResumeImageUpdater
     // is normalized first, so its digest covers the state the installer creates.
     private static bool Matches(ReadOnlySpan<byte> volume, bool installed, Layout layout, bool checkPadHeader)
     {
+        int module = ModuleOffset(layout);
+        byte[] template = TemplateFor(layout);
         if (checkPadHeader && !volume.Slice(layout.Pad - layout.Volume, HeaderSize).SequenceEqual(
-            PadHeader((installed ? FileOffset : layout.End) - layout.Pad))) return false;
-        if (checkPadHeader && installed &&
-            !volume.Slice(RightPad - layout.Volume, HeaderSize).SequenceEqual(PadHeader(layout.End - RightPad))) return false;
+            PadHeader((installed ? module : layout.End) - layout.Pad))) return false;
+        if (checkPadHeader && installed && !layout.Relocated &&
+            !volume.Slice(module + template.Length - layout.Volume, HeaderSize).SequenceEqual(
+                PadHeader(layout.End - (module + template.Length)))) return false;
         byte[] candidate = volume.ToArray();
         if (installed || !checkPadHeader) RestorePad(candidate, layout);
         return Convert.ToHexString(SHA256.HashData(candidate)) == layout.Digest;
@@ -281,20 +364,31 @@ public static class TurboS3ResumeImageUpdater
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
         if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart);
         // A smaller historical PEIM can grow only into erased bytes of its right pad.
-        if (!UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
-            header.Size >= Template.Length || header.Size + HeaderSize > slot.Length ||
-            !MatchesPreviousPeim(slot[..header.Size], profile) ||
-            !slot[header.Size..].StartsWith(PadHeader(slot.Length - header.Size)) ||
-            slot.Slice(header.Size + HeaderSize, Template.Length - header.Size).IndexOfAnyExcept(byte.MaxValue) >= 0)
-            return null;
+        if (UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) &&
+            header.Size < Template.Length && header.Size + HeaderSize <= slot.Length &&
+            MatchesPreviousPeim(slot[..header.Size], profile) &&
+            slot[header.Size..].StartsWith(PadHeader(slot.Length - header.Size)) &&
+            slot.Slice(header.Size + HeaderSize, Template.Length - header.Size).IndexOfAnyExcept(byte.MaxValue) < 0)
+        {
+            // Preserve the restored volume digest when the right pad moves.
+            byte[] normalized = volume.ToArray();
+            Template.CopyTo(normalized.AsSpan(FileOffset - volumeStart));
+            PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
+            Layout? layout = IdentifyLayout(normalized, true, volumeStart);
+            return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
+                volume[(layout.Pad - volumeStart)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
+        }
 
-        // Preserve the restored volume digest when the right pad moves.
-        byte[] normalized = volume.ToArray();
-        Template.CopyTo(normalized.AsSpan(FileOffset - volumeStart));
-        PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
-        Layout? layout = IdentifyLayout(normalized, true, volumeStart);
-        return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
-            volume[(layout.Pad - volumeStart)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
+        // Pad-placed relocatable PEIM: the module ends at the volume top file.
+        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
+        if (Discover(bounded, volumeStart, relocated: true) is { } relocated)
+        {
+            int module = ModuleOffset(relocated);
+            if (module >= volumeStart && module <= volumeStart + volume.Length - RelocatedTemplate.Length &&
+                volume[(module - volumeStart)..].StartsWith(CustomizeRelocated(profile)))
+                return IdentifyLayout(volume, true, volumeStart);
+        }
+        return null;
     }
 
     internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile)
@@ -332,9 +426,20 @@ public static class TurboS3ResumeImageUpdater
         bool enable = HasOffsets(profile);
         if (enable)
         {
-            PadHeader(FileOffset - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
-            Customize(profile).CopyTo(candidate.AsSpan(FileOffset));
-            PadHeader(layout.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
+            if (layout.Relocated)
+            {
+                int module = ModuleOffset(layout);
+                PadHeader(module - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
+                CustomizeRelocated(profile).CopyTo(candidate.AsSpan(module));
+                PadHeader(layout.End - (module + RelocatedTemplate.Length)).CopyTo(
+                    candidate.AsSpan(module + RelocatedTemplate.Length));
+            }
+            else
+            {
+                PadHeader(FileOffset - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
+                Customize(profile).CopyTo(candidate.AsSpan(FileOffset));
+                PadHeader(layout.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
+            }
         }
         else RestorePad(volume, layout);
         if (IdentifyLayout(volume, enable, layout.Volume) != layout)
@@ -345,7 +450,10 @@ public static class TurboS3ResumeImageUpdater
     private static void RestorePad(Span<byte> volume, Layout layout)
     {
         PadHeader(layout.End - layout.Pad).CopyTo(volume[(layout.Pad - layout.Volume)..]);
-        volume.Slice(FileOffset - layout.Volume, Template.Length + HeaderSize).Fill(byte.MaxValue);
+        if (layout.Relocated)
+            volume.Slice(ModuleOffset(layout) - layout.Volume, RelocatedTemplate.Length + HeaderSize).Fill(byte.MaxValue);
+        else
+            volume.Slice(FileOffset - layout.Volume, Template.Length + HeaderSize).Fill(byte.MaxValue);
     }
 
     internal static byte[] PadHeader(int length)
