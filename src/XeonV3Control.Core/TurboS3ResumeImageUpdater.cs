@@ -5,6 +5,25 @@ namespace XeonV3Control.Core;
 
 public enum TurboS3ResumeState { Unsupported, Available, Installed, Conflict }
 
+/// <summary>Why the S3 resume module is (not) available for an image.</summary>
+public enum TurboS3ResumeBlock
+{
+    None,
+    NotIntelSpiImage,
+    SizeMismatch,
+    ModuleConflict,
+    MissingProfile,
+    MissingUnlockDriver,
+    SetupNotPrepared,
+    MissingS3Modules,
+    ForeignUnlock,
+    PeiVolumeInvalid,
+    TemplateMissing,
+    LayoutUnknown,
+    SleepNotSupported,
+    Installed
+}
+
 /// <summary>Opt-in S3 voltage offsets. Never relocate a PEIM or patch a vendor S3 handler.</summary>
 public static class TurboS3ResumeImageUpdater
 {
@@ -70,32 +89,52 @@ public static class TurboS3ResumeImageUpdater
 
     internal static TurboS3ResumeState Inspect(ReadOnlySpan<byte> data, BiosImage image)
     {
-        if (data.Length != ImageSize || image.Kind != ImageKind.IntelSpiImage)
-            return TurboS3ResumeState.Unsupported;
+        bool present = data.IndexOf(FileGuid.ToByteArray()) != -1;
+        TurboS3ResumeBlock block = Diagnose(data, image);
+        return block switch
+        {
+            TurboS3ResumeBlock.Installed => TurboS3ResumeState.Installed,
+            TurboS3ResumeBlock.None => TurboS3ResumeState.Available,
+            TurboS3ResumeBlock.ModuleConflict => TurboS3ResumeState.Conflict,
+            _ => present ? TurboS3ResumeState.Conflict : TurboS3ResumeState.Unsupported
+        };
+    }
+
+    /// <summary>First condition that prevents installing or recognizing the S3 resume module.</summary>
+    public static TurboS3ResumeBlock Diagnose(ReadOnlySpan<byte> data, BiosImage image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (image.Kind != ImageKind.IntelSpiImage) return TurboS3ResumeBlock.NotIntelSpiImage;
+        if (data.Length != ImageSize) return TurboS3ResumeBlock.SizeMismatch;
         ReadOnlySpan<byte> guid = FileGuid.ToByteArray();
         int offset = data.IndexOf(guid);
         bool present = offset != -1;
         if (present && (offset != FileOffset || data[(offset + 16)..].IndexOf(guid) >= 0) ||
             !present && data[Pei..].IndexOf(Marker) >= 0)
-            return TurboS3ResumeState.Conflict;
+            return TurboS3ResumeBlock.ModuleConflict;
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image) ?? default;
         // A recognized previous DXE can be upgraded or removed together with its
         // matching PEIM. New PEIM installations still require the current DXE.
         bool supportedDriver = TurboBoostUnlockImageUpdater.IsInstalled(image) ||
             (present && IsPreviousDriver(data, image, profile));
-        if (!HasOffsets(profile) || !supportedDriver ||
-            !TurboBoostSetupImageUpdater.IsPrepared(image) || !TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image) ||
-            HasForeignUnlock(data, image) ||
-            !image.Volumes.Any(v => v.Offset == Pei && v.Length == ImageSize - Pei && v.HeaderChecksumValid) ||
-            Template.Length == 0)
-            return present ? TurboS3ResumeState.Conflict : TurboS3ResumeState.Unsupported;
-
-        if (!present) return image.SleepSupport.State == PlatformSleepSupport.NotSupported ||
-            IdentifyLayout(data[Pei..], false) is null
-            ? TurboS3ResumeState.Unsupported : TurboS3ResumeState.Available;
+        if (!HasOffsets(profile)) return TurboS3ResumeBlock.MissingProfile;
+        if (!supportedDriver) return TurboS3ResumeBlock.MissingUnlockDriver;
+        if (!TurboBoostSetupImageUpdater.IsPrepared(image)) return TurboS3ResumeBlock.SetupNotPrepared;
+        if (!TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image)) return TurboS3ResumeBlock.MissingS3Modules;
+        if (HasForeignUnlock(data, image)) return TurboS3ResumeBlock.ForeignUnlock;
+        if (!image.Volumes.Any(v => v.Offset == Pei && v.Length == ImageSize - Pei && v.HeaderChecksumValid))
+            return TurboS3ResumeBlock.PeiVolumeInvalid;
+        if (Template.Length == 0) return TurboS3ResumeBlock.TemplateMissing;
+        if (!present)
+        {
+            if (image.SleepSupport.State == PlatformSleepSupport.NotSupported)
+                return TurboS3ResumeBlock.SleepNotSupported;
+            return IdentifyLayout(data[Pei..], false) is null
+                ? TurboS3ResumeBlock.LayoutUnknown : TurboS3ResumeBlock.None;
+        }
         return InstalledLayout(data[Pei..], profile) is not null
-            ? TurboS3ResumeState.Installed : TurboS3ResumeState.Conflict;
+            ? TurboS3ResumeBlock.Installed : TurboS3ResumeBlock.LayoutUnknown;
     }
 
     private static bool IsPreviousDriver(ReadOnlySpan<byte> data, BiosImage image, UndervoltProfile profile)

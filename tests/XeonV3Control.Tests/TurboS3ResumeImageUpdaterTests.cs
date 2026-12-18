@@ -7,6 +7,18 @@ namespace XeonV3Control.Tests;
 public sealed class TurboS3ResumeImageUpdaterTests
 {
     [TestMethod]
+    public async Task DiagnosesWhyTheS3ModuleIsUnavailable()
+    {
+        byte[] data = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        BiosImage image = BiosImageLoader.Analyze(data);
+        // Stock image: no Unlock profile, so the profile check comes first.
+        Assert.AreEqual(TurboS3ResumeBlock.MissingProfile, TurboS3ResumeImageUpdater.Diagnose(data, image));
+        Assert.AreEqual(TurboS3ResumeBlock.SizeMismatch,
+            TurboS3ResumeImageUpdater.Diagnose(data.AsSpan(0, 8 * 1024 * 1024).ToArray(), image));
+    }
+
+    [TestMethod]
     public async Task PreviousDxeAndS3PeimUpgradeTogetherOnlyWithinErasedPad()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
