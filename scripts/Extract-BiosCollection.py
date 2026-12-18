@@ -70,18 +70,85 @@ def hash_file(path: pathlib.Path):
     return digest.hexdigest().upper()
 
 
+DESCRIPTOR_SIGNATURE = b"\x5a\xa5\xf0\x0f"
+NON_BIOS_MAGIC = (b"PK\x03\x04", b"MZ", b"\x1f\x8b", b"\x7fELF", b"Rar!", b"7z\xbc\xaf")
+
+
+def has_valid_volume(data: bytes) -> bool:
+    """A _FVH must belong to a plausibly sized UEFI volume with a valid header checksum."""
+    index = data.find(b"_FVH")
+    while index >= 0:
+        start = index - 40
+        if start >= 0 and start + 0x38 <= len(data):
+            length = int.from_bytes(data[start + 0x20:start + 0x24], "little")
+            header_length = int.from_bytes(data[start + 0x30:start + 0x32], "little")
+            if (0 < length <= len(data) - start and 0 < header_length <= 0x100
+                    and header_length % 2 == 0 and start + header_length <= len(data)):
+                checksum = sum(int.from_bytes(data[start + i:start + i + 2], "little")
+                               for i in range(0, header_length, 2)) & 0xFFFF
+                if checksum == 0:
+                    return True
+        index = data.find(b"_FVH", index + 1)
+    return False
+
+
+def looks_like_bios(path: pathlib.Path) -> bool:
+    """Keep only payloads that carry a valid UEFI volume or an Intel flash descriptor."""
+    data = path.read_bytes()
+    if len(data) < 64:
+        return False
+    if data[0x10:0x14] == DESCRIPTOR_SIGNATURE:
+        return True
+    if any(data.startswith(magic) for magic in NON_BIOS_MAGIC):
+        return False
+    return has_valid_volume(data)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--collection", required=True)
+    parser.add_argument("--collection")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--clean", action="store_true", help="drop non-BIOS artifacts from an existing output")
     parser.add_argument("--seven-zip", default=r"C:\Program Files\7-Zip-Zstandard\7z.exe")
     parser.add_argument("--limit", type=int, default=0, help="stop after N records (0 = all)")
     parser.add_argument("--depth", type=int, default=3)
     parser.add_argument("--max-archive-mb", type=int, default=2048)
     args = parser.parse_args()
 
-    collection = pathlib.Path(args.collection)
     output = pathlib.Path(args.output)
+    if args.clean:
+        manifest_path = output / MANIFEST
+        if not manifest_path.exists():
+            print(f"no manifest in {output}", file=sys.stderr)
+            return 2
+        with manifest_path.open(encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            fields = reader.fieldnames or FIELDS
+            rows = list(reader)
+        kept, removed = [], []
+        images = output / "images"
+        for row in rows:
+            matches = list(images.glob(row["sha256"] + "*")) if row.get("sha256") else []
+            if matches and not looks_like_bios(matches[0]):
+                removed.append(matches[0].name)
+                for path in matches:
+                    path.chmod(0o666)  # archives can carry the read-only attribute
+                    path.unlink()
+            elif row.get("sha256") and not matches:
+                removed.append(row["sha256"] + " (missing)")
+            else:
+                kept.append(row)
+        with manifest_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(kept)
+        print(f"kept {len(kept)}, removed {len(removed)} artifacts")
+        for item in removed:
+            print("  removed", item)
+        return 0
+    if not args.collection:
+        parser.error("--collection is required unless --clean is used")
+    collection = pathlib.Path(args.collection)
     images = output / "images"
     staging_root = output / "staging"
     images.mkdir(parents=True, exist_ok=True)
@@ -154,6 +221,8 @@ def main() -> int:
                     continue
                 size = item.stat().st_size
                 if size < MIN_BYTES or size > MAX_BYTES or item.suffix.lower() in SKIP_EXTENSIONS:
+                    continue
+                if not looks_like_bios(item):
                     continue
                 sha = hash_file(item)
                 if sha in unique:
