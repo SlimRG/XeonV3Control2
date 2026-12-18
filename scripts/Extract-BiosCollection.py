@@ -109,6 +109,8 @@ def main() -> int:
     parser.add_argument("--collection")
     parser.add_argument("--output", required=True)
     parser.add_argument("--clean", action="store_true", help="drop non-BIOS artifacts from an existing output")
+    parser.add_argument("--unwrap-capsules", action="store_true",
+        help="write the SPI image inside each UEFI capsule as a separate dataset entry")
     parser.add_argument("--seven-zip", default=r"C:\Program Files\7-Zip-Zstandard\7z.exe")
     parser.add_argument("--limit", type=int, default=0, help="stop after N records (0 = all)")
     parser.add_argument("--depth", type=int, default=3)
@@ -116,6 +118,46 @@ def main() -> int:
     args = parser.parse_args()
 
     output = pathlib.Path(args.output)
+    if args.unwrap_capsules:
+        manifest_path = output / MANIFEST
+        if not manifest_path.exists():
+            print(f"no manifest in {output}", file=sys.stderr)
+            return 2
+        with manifest_path.open(encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            fields = reader.fieldnames or FIELDS
+            rows = list(reader)
+        known = {row["sha256"] for row in rows}
+        added = 0
+        for row in list(rows):
+            matches = list((output / "images").glob(row["sha256"] + "*")) if row.get("sha256") else []
+            if not matches:
+                continue
+            data = matches[0].read_bytes()
+            if len(data) < 0x1C or int.from_bytes(data[0x10:0x14], "little") < 0x1C:
+                continue
+            header = int.from_bytes(data[0x10:0x14], "little")
+            image_size = int.from_bytes(data[0x18:0x1C], "little")
+            if image_size != len(data) or header >= len(data):
+                continue
+            payload = data[header:]
+            if len(payload) < 0x40 or (payload[0x10:0x14] != DESCRIPTOR_SIGNATURE and not has_valid_volume(payload)):
+                continue
+            sha = hashlib.sha256(payload).hexdigest().upper()
+            if sha in known:
+                continue
+            known.add(sha)
+            target = output / "images" / f"{sha}{matches[0].suffix}"
+            target.write_bytes(payload)
+            rows.append({**row, "sha256": sha, "size": str(len(payload)),
+                "source_archive": row["source_archive"], "member": row["member"] + "!capsule"})
+            added += 1
+        with manifest_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"capsules unwrapped: {added}, manifest rows: {len(rows)}")
+        return 0
     if args.clean:
         manifest_path = output / MANIFEST
         if not manifest_path.exists():
