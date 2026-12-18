@@ -78,8 +78,13 @@ internal static class AmiSetupPackageScanner
             {
                 continue;
             }
+            // Signed content is never a settings source: TryOpen refuses it, and the
+            // raw section decode must not bypass that refusal. The guided offsets come
+            // from the decoder itself, because a manual section walk does not see them.
             if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
-                    source.Slice(file.Offset, file.Size), token, out byte[] expanded, out _, out _, out _))
+                    source.Slice(file.Offset, file.Size), token, out byte[] expanded,
+                    out int guidedOffset, out _, out int guidedDataOffset) ||
+                IsAuthenticated(source.Slice(file.Offset, file.Size), guidedOffset, guidedDataOffset))
             {
                 continue;
             }
@@ -90,6 +95,14 @@ internal static class AmiSetupPackageScanner
                 ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume);
             }
         }
+    }
+
+    private static bool IsAuthenticated(ReadOnlySpan<byte> ffs, int guidedOffset, int guidedDataOffset)
+    {
+        int attributes = guidedOffset + guidedDataOffset - 2;
+        if (attributes < 0 || attributes > ffs.Length - 2) return false;
+        return (System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(ffs[attributes..])
+            & UefiPiCode.GuidedAuthenticationStatusValid) != 0;
     }
 
     private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,

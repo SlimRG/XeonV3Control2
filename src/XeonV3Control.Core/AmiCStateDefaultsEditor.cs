@@ -188,12 +188,36 @@ internal static class AmiCStateDefaultsEditor
         {
             // The direct module can carry a section stream this build cannot decode:
             // fall back to the nested firmware volume, as on images where it is only there.
-            if (ambiguous || (nested is null && !LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) ||
-                !TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings))
+            if (ambiguous) return false;
+            if ((nested is not null || LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) &&
+                TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings))
+            {
+                platformVolume = nested!.Volume;
+                decoded = true;
+            }
+        }
+        if (!decoded)
+        {
+            // The fixed GUID can point at a module without HII. The content scanner knows
+            // which FFS really holds the first managed question; it never returns hints
+            // from signed content.
+            IReadOnlyList<HiiSetupQuestion> hints = AmiSetupPackageScanner.FindPrompts(
+                image, bios, token, Settings[0].Prompts);
+            if (hints.Count == 0 || hints[0].FileGuid == PlatformFile ||
+                !AmiLzmaFfsEditor.TryLocateUniqueFile(image, bios, hints[0].FileGuid, token, out var hinted, out _))
             {
                 return false;
             }
-            platformVolume = nested!.Volume;
+            platform = hinted.File;
+            platformVolume = hinted.Volume;
+            if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
+                    image.Slice(platform.Offset, platform.Size), token, out byte[] hintedExpanded, out _, out _, out _) ||
+                !TryReadHii(hintedExpanded, token, out variable, out settings))
+            {
+                return false;
+            }
+            nested = null;
+            formsOffset = 0;
         }
 
         var stores = new List<DefaultsStore>();
