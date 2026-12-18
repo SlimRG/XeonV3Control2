@@ -135,7 +135,7 @@ public static class TurboS3ResumeImageUpdater
     }
 
     /// <summary>First condition that prevents installing or recognizing the S3 resume module.</summary>
-    public static TurboS3ResumeBlock Diagnose(ReadOnlySpan<byte> data, BiosImage image)
+    public static TurboS3ResumeBlock Diagnose(ReadOnlySpan<byte> data, BiosImage image, bool preferRelocated = false)
     {
         ArgumentNullException.ThrowIfNull(image);
         if (image.Kind != ImageKind.IntelSpiImage) return TurboS3ResumeBlock.NotIntelSpiImage;
@@ -165,10 +165,10 @@ public static class TurboS3ResumeImageUpdater
         {
             if (image.SleepSupport.State == PlatformSleepSupport.NotSupported)
                 return TurboS3ResumeBlock.SleepNotSupported;
-            return IdentifyLayout(data[volumeStart..], false, volumeStart) is null
+            return IdentifyLayout(data[volumeStart..], false, volumeStart, preferRelocated) is null
                 ? TurboS3ResumeBlock.LayoutUnknown : TurboS3ResumeBlock.None;
         }
-        return InstalledLayout(data[volumeStart..], profile, volumeStart) is not null
+        return InstalledLayout(data[volumeStart..], profile, volumeStart, preferRelocated) is not null
             ? TurboS3ResumeBlock.Installed : TurboS3ResumeBlock.LayoutUnknown;
     }
 
@@ -182,7 +182,7 @@ public static class TurboS3ResumeImageUpdater
     }
 
     public static async Task<BiosImage> SetEnabledFileAsync(string sourcePath, string destinationPath,
-        string expectedSourceSha256, bool enabled, CancellationToken token = default)
+        string expectedSourceSha256, bool enabled, CancellationToken token = default, bool preferRelocated = false)
     {
         byte[] bytes = await FirmwareMutationFileIo.ReadImageAsync(sourcePath, token);
         FirmwareMutationFileIo.VerifySha256(bytes, expectedSourceSha256, TurboCheckDriverReason.SourceChanged);
@@ -192,7 +192,7 @@ public static class TurboS3ResumeImageUpdater
             throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value;
-        Apply(bytes, image, enabled ? null : profile, enabled ? profile : default);
+        Apply(bytes, image, enabled ? null : profile, enabled ? profile : default, preferRelocated);
         BiosImage result = BiosImageLoader.Analyze(bytes, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(result);
         TurboS3ResumeState expected = enabled ? TurboS3ResumeState.Installed :
@@ -260,29 +260,15 @@ public static class TurboS3ResumeImageUpdater
             }
             else
             {
-                // Pick the last erased run that fits the module and its trailing pad header,
-                // so removal can restore exactly the bytes that were overwritten. Only pad
-                // bodies live between `pad` and the VTF, so any such run is unused space.
-                module = -1;
-                int runEnd = end - volumeStart;
-                while (runEnd > 0)
+                // The module must sit at the end of the pad, directly before the VTF: a pad
+                // header written after it may not overlap any following file. Removal restores
+                // the slot to erased bytes, so the stock bytes there must be erased.
+                module = end - length - HeaderSize;
+                if (module < pad + HeaderSize ||
+                    volume[(module - volumeStart)..].IndexOfAnyExcept(byte.MaxValue) < length + HeaderSize)
                 {
-                    int index = runEnd - 1;
-                    while (index >= 0 && volume[index] == byte.MaxValue) index--;
-                    int runStart = index + 1;
-                    if (runEnd - runStart >= length + HeaderSize)
-                    {
-                        int candidate = (runEnd - length - HeaderSize) & ~7;
-                        if (candidate >= runStart && candidate >= pad - volumeStart + HeaderSize)
-                        {
-                            module = candidate + volumeStart;
-                            break;
-                        }
-                    }
-                    runEnd = runStart;
-                    while (runEnd > 0 && volume[runEnd - 1] != byte.MaxValue) runEnd--;
+                    return null;
                 }
-                if (module < 0) return null;
             }
             if (module < pad + HeaderSize || module + length + HeaderSize > end) return null;
         }
@@ -303,13 +289,22 @@ public static class TurboS3ResumeImageUpdater
         return new Layout(pad, digest, volumeStart, end, relocated, module);
     }
 
-    private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed, int volumeStart)
+    private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed, int volumeStart,
+        bool preferRelocated = false)
     {
+        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
+        if (preferRelocated)
+        {
+            // Test-only opt-in: exercise the relocatable PEIM on a board whose fixed slot is free.
+            // Strictly no fallback, otherwise the legacy path would shadow the new placement.
+            return Discover(bounded, volumeStart, relocated: true) is { } preferred &&
+                (!installed || ModulePresent(bounded, preferred)) &&
+                Matches(bounded, installed, preferred, checkPadHeader: false) ? preferred : null;
+        }
         foreach (Layout layout in Layouts)
             if (layout.Volume == volumeStart && Matches(volume, installed, layout, checkPadHeader: true)) return layout;
         // Only the discovered path is bounded by the slot volume: the fixed layouts keep
         // digesting the span up to the end of the flash, as their digests were computed.
-        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
         Layout? relocated = Discover(bounded, volumeStart, relocated: true);
         // An installed module sits at exactly one of the two placements; prefer the
         // relocated one only when the fixed slot is not where the module lives.
@@ -359,10 +354,11 @@ public static class TurboS3ResumeImageUpdater
         return Convert.ToHexString(SHA256.HashData(candidate)) == layout.Digest;
     }
 
-    private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile, int volumeStart)
+    private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile, int volumeStart,
+        bool preferRelocated = false)
     {
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
-        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart);
+        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         // A smaller historical PEIM can grow only into erased bytes of its right pad.
         if (UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) &&
             header.Size < Template.Length && header.Size + HeaderSize <= slot.Length &&
@@ -374,7 +370,7 @@ public static class TurboS3ResumeImageUpdater
             byte[] normalized = volume.ToArray();
             Template.CopyTo(normalized.AsSpan(FileOffset - volumeStart));
             PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
-            Layout? layout = IdentifyLayout(normalized, true, volumeStart);
+            Layout? layout = IdentifyLayout(normalized, true, volumeStart, preferRelocated);
             return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
                 volume[(layout.Pad - volumeStart)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
         }
@@ -386,7 +382,7 @@ public static class TurboS3ResumeImageUpdater
             int module = ModuleOffset(relocated);
             if (module >= volumeStart && module <= volumeStart + volume.Length - RelocatedTemplate.Length &&
                 volume[(module - volumeStart)..].StartsWith(CustomizeRelocated(profile)))
-                return IdentifyLayout(volume, true, volumeStart);
+                return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         }
         return null;
     }
@@ -408,12 +404,13 @@ public static class TurboS3ResumeImageUpdater
             "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29";
     }
 
-    private static void Apply(Span<byte> bytes, BiosImage image, UndervoltProfile? installed, UndervoltProfile profile)
+    private static void Apply(Span<byte> bytes, BiosImage image, UndervoltProfile? installed, UndervoltProfile profile,
+        bool preferRelocated = false)
     {
         int volumeStart = VolumeStart(image);
         Layout layout = (installed is { } previous
-                ? InstalledLayout(bytes[volumeStart..], previous, volumeStart)
-                : IdentifyLayout(bytes[volumeStart..], false, volumeStart))
+                ? InstalledLayout(bytes[volumeStart..], previous, volumeStart, preferRelocated)
+                : IdentifyLayout(bytes[volumeStart..], false, volumeStart, preferRelocated))
             ?? throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
         Apply(bytes, layout, profile);
     }
