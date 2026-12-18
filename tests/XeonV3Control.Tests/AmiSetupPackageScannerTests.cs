@@ -20,6 +20,7 @@ public sealed class AmiSetupPackageScannerTests
         HiiSetupQuestion above4G = found.Single(item => item.Prompt == "Above 4G Decoding");
         HiiSetupQuestion csm = found.Single(item => item.Prompt == "CSM Support");
         Assert.AreEqual("Setup", above4G.StoreName);
+        Assert.IsFalse(above4G.Nested);
         Assert.AreEqual(0x48, above4G.Offset);
         Assert.AreEqual(1, above4G.Width);
         Assert.AreEqual(0x75, csm.Offset);

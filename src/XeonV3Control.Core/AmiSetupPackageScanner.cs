@@ -19,7 +19,8 @@ internal sealed record HiiSetupQuestion(
     ushort Offset,
     int Width,
     string Prompt,
-    IReadOnlyList<HiiSetupOption> Options);
+    IReadOnlyList<HiiSetupOption> Options,
+    bool Nested);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -33,7 +34,7 @@ internal static class AmiSetupPackageScanner
         var matches = new List<HiiSetupQuestion>();
         foreach (FirmwareVolume volume in bios.Volumes)
         {
-            ScanVolume(image, volume, token, prompts, matches);
+            ScanVolume(image, volume, token, prompts, matches, nestedVolume: false);
             if (matches.Count != 0) return Deduplicate(matches);
         }
 
@@ -45,7 +46,7 @@ internal static class AmiSetupPackageScanner
             {
                 var volume = new FirmwareVolume(0, expanded.Length,
                     new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
-                ScanVolume(expanded, volume, token, prompts, matches);
+                ScanVolume(expanded, volume, token, prompts, matches, nestedVolume: true);
             }
         }
         return Deduplicate(matches);
@@ -56,7 +57,7 @@ internal static class AmiSetupPackageScanner
             .Select(group => group.First()).ToArray();
 
     private static void ScanVolume(ReadOnlySpan<byte> source, FirmwareVolume volume, CancellationToken token,
-        string[] prompts, List<HiiSetupQuestion> matches)
+        string[] prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
     {
         if (!volume.HeaderChecksumValid || volume.Offset < 0 || volume.Length <= 0 ||
             volume.Offset > source.Length - volume.Length ||
@@ -86,13 +87,13 @@ internal static class AmiSetupPackageScanner
             while (AmiHii.TryFindForms(expanded, ref cursor, token, out ReadOnlySpan<byte> forms,
                        out int packageOffset, out List<string?> strings))
             {
-                ReadFormset(forms, packageOffset, strings, file, prompts, matches);
+                ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume);
             }
         }
     }
 
     private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
-        UefiFfsFileLocation file, string[] prompts, List<HiiSetupQuestion> matches)
+        UefiFfsFileLocation file, string[] prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
@@ -133,7 +134,8 @@ internal static class AmiSetupPackageScanner
         {
             if (!stores.TryGetValue(item.Store, out var store)) continue;
             matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
-                item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt, item.Options));
+                item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
+                item.Options, nestedVolume));
         }
     }
 
