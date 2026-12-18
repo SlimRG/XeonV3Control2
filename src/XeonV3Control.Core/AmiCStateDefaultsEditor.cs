@@ -23,11 +23,11 @@ internal static class AmiCStateDefaultsEditor
         (["Package C State limit", "Package C State Support"], ["C2 state"], true),
         (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"], true),
         (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"], true),
-        (["Pkg Clmp Lim1"], ["Bewtee P1/P0"], true),
-        (["Pkg Clmp Lim2"], ["Bewtee P1/P0"], true),
-        (["Turbo Pwr Limit Lock"], ["Disable"], true),
-        (["Long Pwr Limit Ovrd"], ["Enable", "Enabled"], true),
-        (["Short Dur Pwr Limit En"], ["Enable", "Enabled"], true),
+        (["Pkg Clmp Lim1", "Package Clamping Limit1"], ["Bewtee P1/P0"], true),
+        (["Pkg Clmp Lim2", "Package Clamping Limit2"], ["Bewtee P1/P0"], true),
+        (["Turbo Pwr Limit Lock", "Turbo Power Limit Lock"], ["Disable"], true),
+        (["Long Pwr Limit Ovrd", "Long Power Limit Override"], ["Enable", "Enabled"], true),
+        (["Short Dur Pwr Limit En", "Short Duration Power Limit Enable"], ["Enable", "Enabled"], true),
         // Optional: images without the prompt are still supported.
         (["Current Config"], ["Disable"], false)
     ];
@@ -63,7 +63,7 @@ internal static class AmiCStateDefaultsEditor
 
     private sealed record Layout(
         FirmwareVolume PlatformVolume, UefiFfsFileLocation Platform, List<DefaultsStore> Stores,
-        Setting[] Settings, bool Configured, LzmaFirmwareVolume? Nested, int FormsOffset);
+        Setting[] Settings, bool Configured, LzmaFirmwareVolume? Nested, int FormsOffset, int InPlaceForms = -1);
 
     internal static TurboBoostCStateDefaults Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
         LzmaFirmwareVolume? openedVolume = null) =>
@@ -116,6 +116,16 @@ internal static class AmiCStateDefaultsEditor
     private static void RewritePlatform(ReadOnlySpan<byte> image, byte[] output, Layout layout, CancellationToken token)
     {
         var platform = layout.Platform;
+        if (layout.InPlaceForms >= 0)
+        {
+            SetFormDefaults(output.AsSpan(layout.InPlaceForms), layout.Settings);
+            if (!UefiFfsChecksum.TryRecalculate(
+                    output.AsSpan(platform.Offset, platform.Size), platform.HeaderSize))
+            {
+                throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+            }
+            return;
+        }
         byte[] replacement;
         try
         {
@@ -176,13 +186,23 @@ internal static class AmiCStateDefaultsEditor
         bool direct = AmiLzmaFfsEditor.TryLocateUniqueFile(
             image, bios, PlatformFile, token, out var located, out bool ambiguous);
         bool decoded = false;
+        int inPlaceForms = -1;
         if (direct)
         {
             platform = located.File;
             platformVolume = located.Volume;
+            ReadOnlySpan<byte> fileData = image.Slice(platform.Offset, platform.Size);
             decoded = AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
-                    image.Slice(platform.Offset, platform.Size), token, out byte[] expanded, out _, out _, out _) &&
+                    fileData, token, out byte[] expanded, out _, out _, out _) &&
                 TryReadHii(expanded, token, out variable, out settings);
+            if (!decoded && TryReadHii(
+                    fileData[platform.HeaderSize..], token, out variable, out settings))
+            {
+                // The HII package is embedded in the module's own sections (for example the
+                // PE32), so the settings are patched in place instead of re-encoding a stream.
+                decoded = true;
+                inPlaceForms = platform.Offset + platform.HeaderSize;
+            }
         }
         if (!decoded)
         {
@@ -272,7 +292,7 @@ internal static class AmiCStateDefaultsEditor
         {
             return false;
         }
-        layout = new(platformVolume, platform, stores, settings, configured, nested, formsOffset);
+        layout = new(platformVolume, platform, stores, settings, configured, nested, formsOffset, inPlaceForms);
         return true;
     }
 
@@ -470,8 +490,7 @@ internal static class AmiCStateDefaultsEditor
         variable = default;
         settings = [];
         int cursor = 0;
-        while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))
-        {
+        while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))        {
             if (!TryReadForms(forms, offset, strings, out Variable candidate, out Setting[] found))
             {
                 continue;
