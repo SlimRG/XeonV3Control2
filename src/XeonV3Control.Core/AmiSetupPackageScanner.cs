@@ -3,6 +3,9 @@ using System.Text;
 
 namespace XeonV3Control.Core;
 
+/// <summary>One choice of a HII one-of question with its IFR default flag position.</summary>
+internal sealed record HiiSetupOption(string Label, byte Value, int FlagsOffset, bool IsDefault);
+
 /// <summary>A HII one-of question located in an expanded firmware module.</summary>
 internal sealed record HiiSetupQuestion(
     Guid FileGuid,
@@ -16,7 +19,7 @@ internal sealed record HiiSetupQuestion(
     ushort Offset,
     int Width,
     string Prompt,
-    IReadOnlyList<(string Label, byte Value)> Options);
+    IReadOnlyList<HiiSetupOption> Options);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -93,7 +96,7 @@ internal static class AmiSetupPackageScanner
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
-            List<(string Label, byte Value)> Options)>();
+            List<HiiSetupOption> Options)>();
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
         {
@@ -119,7 +122,8 @@ internal static class AmiSetupPackageScanner
                 if (prompt is not null && prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase))
                 {
                     found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
-                        1 << (op[13] & 0x3), prompt, ReadOptions(forms, cursor + op.Length, strings)));
+                        1 << (op[13] & 0x3), prompt,
+                        ReadOptions(forms, cursor + op.Length, packageOffset, strings)));
                 }
             }
             cursor += op.Length;
@@ -133,10 +137,10 @@ internal static class AmiSetupPackageScanner
         }
     }
 
-    private static List<(string Label, byte Value)> ReadOptions(ReadOnlySpan<byte> forms, int cursor,
+    private static List<HiiSetupOption> ReadOptions(ReadOnlySpan<byte> forms, int cursor, int packageOffset,
         List<string?> strings)
     {
-        var options = new List<(string, byte)>();
+        var options = new List<HiiSetupOption>();
         int nested = 0;
         while (AmiHii.TryReadOpcode(forms, cursor, out ReadOnlySpan<byte> op, out bool opensScope))
         {
@@ -148,7 +152,8 @@ internal static class AmiSetupPackageScanner
             else if (op[0] == 0x09 && !opensScope && op.Length >= 7 && op[5] == 0) // EFI_IFR_ONE_OF_OPTION
             {
                 string? label = AmiHii.StringAt(strings, AmiHii.ReadUInt16(op[2..]));
-                if (label is not null) options.Add((label, op[6]));
+                if (label is not null)
+                    options.Add(new HiiSetupOption(label, op[6], packageOffset + cursor + 4, (op[4] & 0x10) != 0));
             }
             if (opensScope) nested++;
             cursor += op.Length;
