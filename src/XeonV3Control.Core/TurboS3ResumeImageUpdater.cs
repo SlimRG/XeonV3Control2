@@ -61,12 +61,12 @@ public static class TurboS3ResumeImageUpdater
 
     // Full prepared PEI volume digests, including the FIT and the non-erased tail of
     // the vendor's pad. A matching board name or an apparently empty gap is insufficient.
-    internal sealed record Layout(int Pad, string Digest, int Volume);
+    internal sealed record Layout(int Pad, string Digest, int Volume, int End);
     private static readonly Layout[] Layouts =
     [
-        new(0xEB3990, "1A39C2AD1137FA1DA6392B1A40E9E5BA54CB1846DAC52583319541C826B12E0C", Pei), // F8D PLUS
-        new(0xEB1140, "A0550F2A788D8656307DA6897BEA8D581285020851D6E82D074D931E4F54B874", Pei), // 8DP V1.1
-        new(0xEDE0E0, "EFC6DF1EBEEC9F800DB1B3FE724990BF7EE5A6094893DA2B2D1DED4B0F7412B6", Pei), // X10 X99
+        new(0xEB3990, "1A39C2AD1137FA1DA6392B1A40E9E5BA54CB1846DAC52583319541C826B12E0C", Pei, PadEnd), // F8D PLUS
+        new(0xEB1140, "A0550F2A788D8656307DA6897BEA8D581285020851D6E82D074D931E4F54B874", Pei, PadEnd), // 8DP V1.1
+        new(0xEDE0E0, "EFC6DF1EBEEC9F800DB1B3FE724990BF7EE5A6094893DA2B2D1DED4B0F7412B6", Pei, PadEnd), // X10 X99
     ];
 
     // The PEI volume that owns the fixed XIP slot. Its start differs between boards
@@ -176,7 +176,7 @@ public static class TurboS3ResumeImageUpdater
         TurboS3ResumeState expected = enabled ? TurboS3ResumeState.Installed :
             TurboBoostUnlockImageUpdater.IsInstalled(image) ? TurboS3ResumeState.Available : TurboS3ResumeState.Unsupported;
         if (result.TurboS3Resume != expected)
-            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+            throw new InvalidDataException(OperationError.S3StateUnstable);
         await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(result.FilePath, bytes, token);
         return result;
     }
@@ -222,13 +222,14 @@ public static class TurboS3ResumeImageUpdater
         while (first > 0 && (types[first] == 0xF0 || guids[first] == FileGuid)) --first;
         if (first + 1 >= top || types[first + 1] != 0xF0) return null;
         int pad = offsets[first + 1] + volumeStart;
-        if (FileOffset < pad || FileOffset >= offsets[top] + volumeStart) return null;
+        int end = offsets[top] + volumeStart;
+        if (FileOffset < pad || FileOffset >= end) return null;
         byte[] restored = volume.ToArray();
-        PadHeader(PadEnd - pad).CopyTo(restored.AsSpan(pad - volumeStart));
+        PadHeader(end - pad).CopyTo(restored.AsSpan(pad - volumeStart));
         if (guids.IndexOf(FileGuid) >= 0)
             restored.AsSpan(FileOffset - volumeStart, Template.Length + HeaderSize).Fill(0xFF);
         string digest = Convert.ToHexString(SHA256.HashData(restored));
-        return new Layout(pad, digest, volumeStart);
+        return new Layout(pad, digest, volumeStart, end);
     }
 
     private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed, int volumeStart)
@@ -244,9 +245,9 @@ public static class TurboS3ResumeImageUpdater
     private static bool Matches(ReadOnlySpan<byte> volume, bool installed, Layout layout, bool checkPadHeader)
     {
         if (checkPadHeader && !volume.Slice(layout.Pad - layout.Volume, HeaderSize).SequenceEqual(
-            PadHeader((installed ? FileOffset : PadEnd) - layout.Pad))) return false;
+            PadHeader((installed ? FileOffset : layout.End) - layout.Pad))) return false;
         if (checkPadHeader && installed &&
-            !volume.Slice(RightPad - layout.Volume, HeaderSize).SequenceEqual(PadHeader(PadEnd - RightPad))) return false;
+            !volume.Slice(RightPad - layout.Volume, HeaderSize).SequenceEqual(PadHeader(layout.End - RightPad))) return false;
         byte[] candidate = volume.ToArray();
         if (installed || !checkPadHeader) RestorePad(candidate, layout);
         return Convert.ToHexString(SHA256.HashData(candidate)) == layout.Digest;
@@ -310,17 +311,17 @@ public static class TurboS3ResumeImageUpdater
         {
             PadHeader(FileOffset - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
             Customize(profile).CopyTo(candidate.AsSpan(FileOffset));
-            PadHeader(PadEnd - RightPad).CopyTo(candidate.AsSpan(RightPad));
+            PadHeader(layout.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
         }
         else RestorePad(volume, layout);
         if (IdentifyLayout(volume, enable, layout.Volume) != layout)
-            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+            throw new InvalidDataException(OperationError.S3LayoutUnstable);
         candidate.CopyTo(bytes);
     }
 
     private static void RestorePad(Span<byte> volume, Layout layout)
     {
-        PadHeader(PadEnd - layout.Pad).CopyTo(volume[(layout.Pad - layout.Volume)..]);
+        PadHeader(layout.End - layout.Pad).CopyTo(volume[(layout.Pad - layout.Volume)..]);
         volume.Slice(FileOffset - layout.Volume, Template.Length + HeaderSize).Fill(byte.MaxValue);
     }
 

@@ -79,6 +79,8 @@ public static class OperationError
     public const string TurboBoostForeignRemovalUnsupported = nameof(TurboBoostForeignRemovalUnsupported);
     public const string TurboBoostForeignSourceChanged = nameof(TurboBoostForeignSourceChanged);
     public const string TurboBoostForeignOutputInvalid = nameof(TurboBoostForeignOutputInvalid);
+    public const string S3LayoutUnstable = nameof(S3LayoutUnstable);
+    public const string S3StateUnstable = nameof(S3StateUnstable);
     public const string LocalizationResource = nameof(LocalizationResource);
     public const string SettingsStorage = nameof(SettingsStorage);
     public const string TemporaryStorage = nameof(TemporaryStorage);

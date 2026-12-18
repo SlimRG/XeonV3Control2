@@ -100,13 +100,13 @@ public sealed class TurboS3ResumeImageUpdaterTests
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
         byte[] original = (byte[])source.Clone();
         // The stock image cannot re-identify as this layout, so validation fails after the writes.
-        var layout = new TurboS3ResumeImageUpdater.Layout(0xEB1140, new string('0', 64), 0xDA0000);
+        var layout = new TurboS3ResumeImageUpdater.Layout(0xEB1140, new string('0', 64), 0xDA0000, 0xFFDEB8);
         UndervoltProfile profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30)]);
 
         InvalidDataException error = Assert.ThrowsExactly<InvalidDataException>(() =>
             TurboS3ResumeImageUpdater.Apply(source, layout, profile));
 
-        Assert.AreEqual(TurboCheckDriverReason.OutputInvalid, error.Message);
+        Assert.AreEqual(OperationError.S3LayoutUnstable, error.Message);
         CollectionAssert.AreEqual(original, source);
     }
 

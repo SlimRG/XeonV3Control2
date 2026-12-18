@@ -351,6 +351,8 @@
   "TurboMv": "{0:0.##} mV",
   "TurboS3Title": "Restore undervolt after S3 · experimental",
   "TurboS3PlatformUnsupported": "This image does not support S3 sleep. S3 restore is not offered.",
+  "S3LayoutUnstable": "The S3 resume layout could not be identified after the change. Nothing was saved.",
+  "S3StateUnstable": "The S3 resume module state does not match after the change. Nothing was saved.",
   "TurboS3Requirements": "Requires a verified PEI volume, the latest Unlock and nonzero image offsets for 1, 2 or 4 sockets.",
   "TurboS3Conflict": "The S3 module could not be verified against the DXE profile. Changes are blocked.",
   "TurboS3Effect": "The PEI module attempts to restore IA / CLR / SA on S3 wake. Clearing offsets or removing Unlock from the image also affects this module.",
