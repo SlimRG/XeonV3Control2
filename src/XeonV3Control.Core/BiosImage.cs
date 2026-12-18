@@ -62,6 +62,13 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
 
     /// <summary>Startup-beeper personalization state derived from the opened image.</summary>
     public PersonalizationReport Personalization { get; init; } = PersonalizationReport.Empty;
+
+    /// <summary>
+    /// True when the descriptor's regions overlap, for example a GIGABYTE image whose BIOS
+    /// region spans the whole chip around the ME, GbE and descriptor regions. Such an image
+    /// is analyzable, but its BIOS region must never be flashed over the other regions.
+    /// </summary>
+    public bool HasRegionOverlap => Issues.Contains(FirmwareValidationError.OverlappingRegions);
 }
 
 /// <summary>Structural inspection, never a declaration that an image is safe to flash.</summary>
@@ -135,12 +142,15 @@ public static class BiosImageLoader
 
         foreach (string issue in ValidationIssuePriority)
         {
+            // Overlapping regions do not invalidate the image for analysis; the
+            // SPI writer refuses such a BIOS region separately.
+            if (issue == FirmwareValidationError.OverlappingRegions) continue;
             if (image.Issues.Contains(issue))
             {
                 throw new InvalidDataException(issue);
             }
         }
-        if (image.Issues.Count != 0)
+        if (image.Issues.Any(issue => issue != FirmwareValidationError.OverlappingRegions))
         {
             throw new InvalidDataException(FirmwareValidationError.NotBiosImage);
         }
@@ -229,7 +239,10 @@ public static class BiosImageLoader
                     long end = ((long)((value >> 16) & IntelFlashDescriptorSpecification.RegionAddressFieldMask) <<
                         IntelFlashDescriptorSpecification.RegionAddressShift) |
                         IntelFlashDescriptorSpecification.RegionTailMask;
-                    if (start > end)
+                    long baseField = value & IntelFlashDescriptorSpecification.RegionAddressFieldMask;
+                    // An unused region is marked with base 0x7FFF (limit usually 0).
+                    // Skip it explicitly so it cannot look like an overlapping region.
+                    if (start > end || baseField == IntelFlashDescriptorSpecification.RegionAddressFieldMask)
                     {
                         continue;
                     }

@@ -295,6 +295,49 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    public async Task OverlappingDescriptorRegionsRemainAnalyzableButNotWritable()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] full = await File.ReadAllBytesAsync(path);
+        BiosImage original = BiosImageLoader.Analyze(full);
+        FlashRegion originalBios = original.Regions.Single(region => region.Kind == FlashRegionKind.BIOS);
+
+        uint flmap0 = BinaryPrimitives.ReadUInt32LittleEndian(full.AsSpan(0x14));
+        int frba = (int)((flmap0 >> 16) & 0xFF) * 16;
+        int count = (int)(((flmap0 >> 24) & 0x7) + 1);
+        int entry = -1;
+        for (int n = 0; n < count; ++n)
+        {
+            uint value = BinaryPrimitives.ReadUInt32LittleEndian(full.AsSpan(frba + n * 4));
+            long start = (value & 0x7FFF) << 12;
+            long end = (((value >> 16) & 0x7FFF) << 12) | 0xFFF;
+            if (start == originalBios.Offset && end == originalBios.Offset + originalBios.Length - 1) entry = n;
+        }
+        Assert.IsTrue(entry >= 0);
+        // GIGABYTE X99 images declare the BIOS region as the whole flash.
+        BinaryPrimitives.WriteUInt32LittleEndian(full.AsSpan(frba + entry * 4), 0x0FFF0000);
+
+        BiosImage overlapping = BiosImageLoader.Analyze(full);
+        BiosImageLoader.EnsureValidBiosImage(overlapping);
+        Assert.IsTrue(overlapping.HasRegionOverlap);
+        Assert.ThrowsExactly<InvalidDataException>(() => X99SpiFlasher.EnsureBiosWriteIsIsolated(overlapping.Regions));
+    }
+
+    [TestMethod]
+    public void BiosWriteGuardRejectsAnyOverlapWithAnotherRegion()
+    {
+        FlashRegion bios = new(FlashRegionKind.BIOS, 0x200000, 0xE00000, true);
+        FlashRegion engine = new(FlashRegionKind.ME, 0x3000, 0x1FD000, true);
+        FlashRegion descriptor = new(FlashRegionKind.Descriptor, 0, 0x1000, true);
+        X99SpiFlasher.EnsureBiosWriteIsIsolated([bios, engine, descriptor]);
+
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            X99SpiFlasher.EnsureBiosWriteIsIsolated([new(FlashRegionKind.BIOS, 0, 0x1000000, true), engine]));
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            X99SpiFlasher.EnsureBiosWriteIsIsolated([new(FlashRegionKind.BIOS, 0, 0x1000000, true), descriptor]));
+    }
+
+    [TestMethod]
     public async Task FlashCompatibilityIgnoresBoardAndBiosFamilyMetadataWhenBootStructureMatches()
     {
         string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");

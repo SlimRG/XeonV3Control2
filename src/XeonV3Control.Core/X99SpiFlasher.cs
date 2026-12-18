@@ -428,8 +428,28 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         $"BLE={((value & X99Platform.BiosLockEnable) != 0 ? 1 : 0)}, " +
         $"SMM_BWP={((value & X99Platform.SmmBiosWriteProtection) != 0 ? 1 : 0)})";
 
+    /// <summary>
+    /// The BIOS writer may only run when the BIOS region is disjoint from every other
+    /// active region. An image whose BIOS region contains the descriptor, ME, GbE or PDR
+    /// is analyzable, but flashing it would erase those regions too.
+    /// </summary>
+    internal static void EnsureBiosWriteIsIsolated(IReadOnlyList<FlashRegion> regions)
+    {
+        FlashRegion? bios = regions.SingleOrDefault(item => item.Kind == FlashRegionKind.BIOS);
+        if (bios is null) return;
+        foreach (FlashRegion other in regions)
+        {
+            if (other.Kind == FlashRegionKind.BIOS || other.Length <= 0) continue;
+            if (other.Offset < bios.Offset + bios.Length && bios.Offset < other.Offset + other.Length)
+            {
+                throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+            }
+        }
+    }
+
     private static byte[] SelectTargetBios(ReadOnlySpan<byte> source, BiosImage image, int expectedLength)
     {
+        EnsureBiosWriteIsIsolated(image.Regions);
         FlashRegion? region = image.Regions.SingleOrDefault(item => item.Kind == FlashRegionKind.BIOS);
         if (region is not null)
         {
