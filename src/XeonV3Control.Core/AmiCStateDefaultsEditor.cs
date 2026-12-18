@@ -27,7 +27,7 @@ internal static class AmiCStateDefaultsEditor
         (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"], true),
         (["Pkg Clmp Lim1", "Package Clamping Limit1"], ["Bewtee P1/P0"], true),
         (["Pkg Clmp Lim2", "Package Clamping Limit2"], ["Bewtee P1/P0"], true),
-        (["Turbo Pwr Limit Lock", "Turbo Power Limit Lock"], ["Disable"], true),
+        (["Turbo Pwr Limit Lock", "Turbo Power Limit Lock"], ["Disable", "Disabled"], true),
         (["Long Pwr Limit Ovrd", "Long Power Limit Override"], ["Enable", "Enabled"], true),
         (["Short Dur Pwr Limit En", "Short Duration Power Limit Enable"], ["Enable", "Enabled"], true),
         // Optional: images without the prompt are still supported.
