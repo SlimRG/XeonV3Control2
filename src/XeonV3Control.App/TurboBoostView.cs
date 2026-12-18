@@ -192,7 +192,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Left,
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
         };
-        card.Children.Add(TurboBoostCStateRequirements(image.CStateDefaults));
+        card.Children.Add(TurboBoostCStateRequirements(image.CStateDefaults, image.PackageCStateSkipped));
         bool? supportsS3 = TurboBoostUnlockImageUpdater.InstalledDriverSupportsS3(image);
         if (supportsS3.HasValue)
             AddRow(card, text["TurboBoostUnlockInstalledVariant"], DescribeUnlockVariant(supportsS3.Value));
@@ -352,7 +352,7 @@ public sealed partial class MainWindow
     private string DescribeUnlockVariant(bool checksS3) =>
         text[checksS3 ? "TurboBoostUnlockS3Variant" : "TurboBoostUnlockBootVariant"];
 
-    private StackPanel TurboBoostCStateRequirements(TurboBoostCStateDefaults status)
+    private StackPanel TurboBoostCStateRequirements(TurboBoostCStateDefaults status, bool packageCStateSkipped)
     {
         var instructions = new StackPanel
         {
@@ -366,7 +366,13 @@ public sealed partial class MainWindow
         };
         instructions.Children.Add(Notice(text["TurboBoostCStateTitle"], text[statusKey],
             status == TurboBoostCStateDefaults.Unsupported ? InfoBarSeverity.Warning : InfoBarSeverity.Informational));
-        AddRow(instructions, "Package C State limit", "C2 state");
+        if (packageCStateSkipped)
+        {
+            instructions.Children.Add(Notice(text["TurboBoostCStateTitle"],
+                text["TurboBoostCStatePackageSkipped"], InfoBarSeverity.Warning));
+        }
+        AddRow(instructions, "Package C State limit",
+            packageCStateSkipped ? text["TurboBoostCStatePackageSkipped"] : "C2 state");
         AddRow(instructions, "CPU C3 report", "Enable");
         AddRow(instructions, "CPU C6 report", "Disable");
         return instructions;

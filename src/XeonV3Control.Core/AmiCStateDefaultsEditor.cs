@@ -20,7 +20,9 @@ internal static class AmiCStateDefaultsEditor
 
     private static readonly (string[] Prompts, string[] Selections, bool Required)[] Settings =
     [
-        (["Package C State limit", "Package C State Support"], ["C2 state"], true),
+        // Optional: boards may expose only C0/C1, C3, C6 instead of C2. Skipping keeps
+        // the platform's power policy untouched until a fallback choice is agreed.
+        (["Package C State limit", "Package C State Support"], ["C2 state"], false),
         (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"], true),
         (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"], true),
         (["Pkg Clmp Lim1", "Package Clamping Limit1"], ["Bewtee P1/P0"], true),
@@ -66,14 +68,17 @@ internal static class AmiCStateDefaultsEditor
         Setting[] Settings, bool Configured, LzmaFirmwareVolume? Nested, int FormsOffset, int InPlaceForms = -1);
 
     internal static TurboBoostCStateDefaults Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
-        LzmaFirmwareVolume? openedVolume = null) =>
-        !TryLocate(image, bios, token, out Layout? layout, openedVolume)
+        out bool packageCStateSkipped, LzmaFirmwareVolume? openedVolume = null)
+    {
+        packageCStateSkipped = false;
+        return !TryLocate(image, bios, token, out Layout? layout, out packageCStateSkipped, openedVolume)
             ? TurboBoostCStateDefaults.Unsupported
             : layout.Configured ? TurboBoostCStateDefaults.Configured : TurboBoostCStateDefaults.NeedsUpdate;
+    }
 
     internal static byte[] Apply(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token)
     {
-        if (!TryLocate(image, bios, token, out Layout? layout))
+        if (!TryLocate(image, bios, token, out Layout? layout, out _))
         {
             throw new InvalidDataException(OperationError.TurboBoostCStateUnsupported);
         }
@@ -173,9 +178,11 @@ internal static class AmiCStateDefaultsEditor
 
     private static bool TryLocate(
         ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Layout? layout, LzmaFirmwareVolume? nested = null)
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Layout? layout,
+        out bool packageCStateSkipped, LzmaFirmwareVolume? nested = null)
     {
         layout = null;
+        packageCStateSkipped = false;
         int formsOffset = 0;
         Variable variable;
         Setting[] settings;
@@ -194,13 +201,14 @@ internal static class AmiCStateDefaultsEditor
             ReadOnlySpan<byte> fileData = image.Slice(platform.Offset, platform.Size);
             decoded = AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
                     fileData, token, out byte[] expanded, out _, out _, out _) &&
-                TryReadHii(expanded, token, out variable, out settings);
+                TryReadHii(expanded, token, out variable, out settings, out packageCStateSkipped);
             if (!decoded && TryReadHii(
-                    fileData[platform.HeaderSize..], token, out variable, out settings))
+                    fileData[platform.HeaderSize..], token, out variable, out settings, out bool rawSkipped))
             {
                 // The HII package is embedded in the module's own sections (for example the
                 // PE32), so the settings are patched in place instead of re-encoding a stream.
                 decoded = true;
+                packageCStateSkipped = rawSkipped;
                 inPlaceForms = platform.Offset + platform.HeaderSize;
             }
         }
@@ -210,7 +218,8 @@ internal static class AmiCStateDefaultsEditor
             // fall back to the nested firmware volume, as on images where it is only there.
             if (ambiguous) return false;
             if ((nested is not null || LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) &&
-                TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings))
+                TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings,
+                    out packageCStateSkipped))
             {
                 platformVolume = nested!.Volume;
                 decoded = true;
@@ -232,7 +241,7 @@ internal static class AmiCStateDefaultsEditor
             platformVolume = hinted.Volume;
             if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
                     image.Slice(platform.Offset, platform.Size), token, out byte[] hintedExpanded, out _, out _, out _) ||
-                !TryReadHii(hintedExpanded, token, out variable, out settings))
+                !TryReadHii(hintedExpanded, token, out variable, out settings, out packageCStateSkipped))
             {
                 return false;
             }
@@ -298,12 +307,13 @@ internal static class AmiCStateDefaultsEditor
 
     private static bool TryReadNestedPlatform(
         LzmaFirmwareVolume nested, CancellationToken token, out UefiFfsFileLocation platform,
-        out int formsOffset, out Variable variable, out Setting[] settings)
+        out int formsOffset, out Variable variable, out Setting[] settings, out bool packageCStateSkipped)
     {
         platform = default;
         formsOffset = 0;
         variable = default;
         settings = [];
+        packageCStateSkipped = false;
         if (!UefiFfsVolumeScanner.TryReadFiles(nested.Expanded, nested.Volume, token, out _, out var files))
         {
             return false;
@@ -334,7 +344,7 @@ internal static class AmiCStateDefaultsEditor
         if (data.Length < compressionHeaderSize ||
             data[UefiPiCode.CompressionUncompressedLengthBytes] != UefiPiCode.CompressionNone ||
             BinaryPrimitives.ReadUInt32LittleEndian(data) != data.Length - compressionHeaderSize ||
-            !TryReadHii(data[compressionHeaderSize..], token, out variable, out settings))
+            !TryReadHii(data[compressionHeaderSize..], token, out variable, out settings, out packageCStateSkipped))
         {
             return false;
         }
@@ -485,13 +495,17 @@ internal static class AmiCStateDefaultsEditor
     }
 
     private static bool TryReadHii(
-        ReadOnlySpan<byte> expanded, CancellationToken token, out Variable variable, out Setting[] settings)
+        ReadOnlySpan<byte> expanded, CancellationToken token, out Variable variable, out Setting[] settings,
+        out bool packageCStateSkipped)
     {
         variable = default;
         settings = [];
+        packageCStateSkipped = false;
         int cursor = 0;
-        while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))        {
-            if (!TryReadForms(forms, offset, strings, out Variable candidate, out Setting[] found))
+        while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))
+        {
+            if (!TryReadForms(forms, offset, strings,
+                    out Variable candidate, out Setting[] found, out bool skipped))
             {
                 continue;
             }
@@ -501,15 +515,18 @@ internal static class AmiCStateDefaultsEditor
             }
             variable = candidate;
             settings = found;
+            packageCStateSkipped = skipped;
         }
         return settings.Length != 0;
     }
 
     private static bool TryReadForms(
-        ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings, out Variable variable, out Setting[] settings)
+        ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings, out Variable variable,
+        out Setting[] settings, out bool packageCStateSkipped)
     {
         variable = default;
         settings = [];
+        packageCStateSkipped = false;
         var matched = new Setting?[Settings.Length];
         var numericMatched = new Setting?[NumericSettings.Length];
         var variables = new Dictionary<ushort, Variable>();
@@ -558,6 +575,11 @@ internal static class AmiCStateDefaultsEditor
                             out byte current, out byte desired, out int currentFlags, out int desiredFlags,
                             out HashSet<byte> options))
                     {
+                        if (!Settings[index].Required)
+                        {
+                            packageCStateSkipped = true;
+                            continue;
+                        }
                         return false;
                     }
                     ushort store = ReadUInt16(op[8..]);

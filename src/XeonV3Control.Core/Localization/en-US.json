@@ -618,6 +618,7 @@
   "TurboBoostCStateConfigured": "The image defaults match the values below. After flashing, check these three settings in BIOS Setup. If any previous values are still in use, set and save the values shown below.",
   "TurboBoostCStateUnsupported": "The BIOS image does not contain a verifiable layout for the three C-state defaults. TurboBoost preparation is unavailable for this image.",
   "TurboBoostCStateOutputInvalid": "Could not write and verify the C-state defaults in the prepared BIOS image.",
+  "TurboBoostCStatePackageSkipped": "Skipped: this image does not expose the C2 option",
   "TurboCheckCpuPatchBlockedHint": "TurboBoost setup is unavailable because CPU Patch 6F 06F2 cannot be removed safely from this image.",
   "TurboBoostSetupCompletedMessage": "The image is prepared. You can now install or update TurboBoost Unlock.",
   "TurboBoostBaselineSaved": "Baseline saved for the open image.",

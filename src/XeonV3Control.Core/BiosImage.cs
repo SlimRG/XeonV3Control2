@@ -48,6 +48,9 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
 
     public TurboBoostCStateDefaults CStateDefaults { get; init; }
 
+    /// <summary>The board does not expose the C2 package C-state option, so that setting was skipped.</summary>
+    public bool PackageCStateSkipped { get; init; }
+
     /// <summary>Read-only X99/LGA2011-3 exact-transition UEFI driver update plans.</summary>
     public IReadOnlyList<X99UefiDriverUpdatePlan> X99UefiDriverUpdates { get; init; } = [];
 
@@ -357,10 +360,13 @@ public static class BiosImageLoader
         };
 
         LzmaFirmwareVolume.TryOpen(data, image, cancellationToken, out var nestedVolume);
+        TurboBoostCStateDefaults cstate = AmiCStateDefaultsEditor.Inspect(
+            data, image, cancellationToken, out bool packageCStateSkipped, nestedVolume);
         image = image with
         {
             NestedTurboDxe = nestedVolume is null ? null : NestedTurboDxe.Inspect(nestedVolume, cancellationToken),
-            CStateDefaults = AmiCStateDefaultsEditor.Inspect(data, image, cancellationToken, nestedVolume)
+            CStateDefaults = cstate,
+            PackageCStateSkipped = packageCStateSkipped
         };
         image = image with
         {

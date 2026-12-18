@@ -618,6 +618,7 @@
   "TurboBoostCStateConfigured": "Значення за замовчуванням в образі відповідають наведеним нижче. Після прошивання перевірте ці три параметри в BIOS Setup. Якщо збереглися попередні значення, установіть і збережіть наведені нижче.",
   "TurboBoostCStateUnsupported": "Програма не змогла підтвердити розташування трьох параметрів C-states у цьому образі BIOS. Підготовка TurboBoost для нього недоступна.",
   "TurboBoostCStateOutputInvalid": "Не вдалося записати й перевірити значення C-states за замовчуванням у підготовленому образі BIOS.",
+  "TurboBoostCStatePackageSkipped": "Пропущено: у цьому образі немає опції C2",
   "TurboCheckCpuPatchBlockedHint": "Підготовка TurboBoost недоступна: CPU Patch 6F 06F2 не можна безпечно видалити з цього образу.",
   "TurboBoostSetupCompletedMessage": "Образ підготовлено. Тепер можна встановити або оновити TurboBoost Unlock.",
   "TurboBoostBaselineSaved": "Початковий результат збережено для відкритого образу.",
