@@ -169,28 +169,31 @@ internal static class AmiCStateDefaultsEditor
         int formsOffset = 0;
         Variable variable;
         Setting[] settings;
-        UefiFfsFileLocation platform;
-        FirmwareVolume platformVolume;
-        if (AmiLzmaFfsEditor.TryLocateUniqueFile(image, bios, PlatformFile, token, out var located, out bool ambiguous))
+        UefiFfsFileLocation platform = default;
+        FirmwareVolume platformVolume = default!;
+        variable = default;
+        settings = [];
+        bool direct = AmiLzmaFfsEditor.TryLocateUniqueFile(
+            image, bios, PlatformFile, token, out var located, out bool ambiguous);
+        bool decoded = false;
+        if (direct)
         {
-            nested = null;
             platform = located.File;
             platformVolume = located.Volume;
-            if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
-                    image.Slice(platform.Offset, platform.Size), token, out byte[] expanded, out _, out _, out _) ||
-                !TryReadHii(expanded, token, out variable, out settings))
+            decoded = AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
+                    image.Slice(platform.Offset, platform.Size), token, out byte[] expanded, out _, out _, out _) &&
+                TryReadHii(expanded, token, out variable, out settings);
+        }
+        if (!decoded)
+        {
+            // The direct module can carry a section stream this build cannot decode:
+            // fall back to the nested firmware volume, as on images where it is only there.
+            if (ambiguous || (nested is null && !LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) ||
+                !TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings))
             {
                 return false;
             }
-        }
-        else if (ambiguous || (nested is null && !LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) ||
-            !TryReadNestedPlatform(nested, token, out platform, out formsOffset, out variable, out settings))
-        {
-            return false;
-        }
-        else
-        {
-            platformVolume = nested.Volume;
+            platformVolume = nested!.Volume;
         }
 
         var stores = new List<DefaultsStore>();
