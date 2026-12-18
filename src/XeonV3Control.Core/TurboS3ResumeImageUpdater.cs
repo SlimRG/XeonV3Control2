@@ -61,13 +61,25 @@ public static class TurboS3ResumeImageUpdater
 
     // Full prepared PEI volume digests, including the FIT and the non-erased tail of
     // the vendor's pad. A matching board name or an apparently empty gap is insufficient.
-    internal sealed record Layout(int Pad, string Digest);
+    internal sealed record Layout(int Pad, string Digest, int Volume);
     private static readonly Layout[] Layouts =
     [
-        new(0xEB3990, "1A39C2AD1137FA1DA6392B1A40E9E5BA54CB1846DAC52583319541C826B12E0C"), // F8D PLUS
-        new(0xEB1140, "A0550F2A788D8656307DA6897BEA8D581285020851D6E82D074D931E4F54B874"), // 8DP V1.1
-        new(0xEDE0E0, "EFC6DF1EBEEC9F800DB1B3FE724990BF7EE5A6094893DA2B2D1DED4B0F7412B6"), // X10 X99
+        new(0xEB3990, "1A39C2AD1137FA1DA6392B1A40E9E5BA54CB1846DAC52583319541C826B12E0C", Pei), // F8D PLUS
+        new(0xEB1140, "A0550F2A788D8656307DA6897BEA8D581285020851D6E82D074D931E4F54B874", Pei), // 8DP V1.1
+        new(0xEDE0E0, "EFC6DF1EBEEC9F800DB1B3FE724990BF7EE5A6094893DA2B2D1DED4B0F7412B6", Pei), // X10 X99
     ];
+
+    // The PEI volume that owns the fixed XIP slot. Its start differs between boards
+    // (F8D: 0xDA0000, many others: 0xE00000), while the tail offsets are anchored to
+    // the end of the flash and stay absolute.
+    private static int VolumeStart(BiosImage image)
+    {
+        foreach (FirmwareVolume volume in image.Volumes)
+            if (volume.HeaderChecksumValid && volume.Offset <= FileOffset &&
+                FileOffset < volume.Offset + volume.Length && volume.Offset + volume.Length >= PadEnd)
+                return (int)volume.Offset;
+        return Pei;
+    }
 
     public static TurboS3ResumeState Inspect(BiosImage image) => image.TurboS3Resume;
 
@@ -106,11 +118,12 @@ public static class TurboS3ResumeImageUpdater
         ArgumentNullException.ThrowIfNull(image);
         if (image.Kind != ImageKind.IntelSpiImage) return TurboS3ResumeBlock.NotIntelSpiImage;
         if (data.Length != ImageSize) return TurboS3ResumeBlock.SizeMismatch;
+        int volumeStart = VolumeStart(image);
         ReadOnlySpan<byte> guid = FileGuid.ToByteArray();
         int offset = data.IndexOf(guid);
         bool present = offset != -1;
         if (present && (offset != FileOffset || data[(offset + 16)..].IndexOf(guid) >= 0) ||
-            !present && data[Pei..].IndexOf(Marker) >= 0)
+            !present && data[volumeStart..].IndexOf(Marker) >= 0)
             return TurboS3ResumeBlock.ModuleConflict;
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image) ?? default;
@@ -123,17 +136,17 @@ public static class TurboS3ResumeImageUpdater
         if (!TurboBoostSetupImageUpdater.IsPrepared(image)) return TurboS3ResumeBlock.SetupNotPrepared;
         if (!TurboBoostUnlockImageUpdater.HasS3ResumeProfile(image)) return TurboS3ResumeBlock.MissingS3Modules;
         if (HasForeignUnlock(data, image)) return TurboS3ResumeBlock.ForeignUnlock;
-        if (!image.Volumes.Any(v => v.Offset == Pei && v.Length == ImageSize - Pei && v.HeaderChecksumValid))
+        if (!image.Volumes.Any(v => v.HeaderChecksumValid && v.Offset == volumeStart))
             return TurboS3ResumeBlock.PeiVolumeInvalid;
         if (Template.Length == 0) return TurboS3ResumeBlock.TemplateMissing;
         if (!present)
         {
             if (image.SleepSupport.State == PlatformSleepSupport.NotSupported)
                 return TurboS3ResumeBlock.SleepNotSupported;
-            return IdentifyLayout(data[Pei..], false) is null
+            return IdentifyLayout(data[volumeStart..], false, volumeStart) is null
                 ? TurboS3ResumeBlock.LayoutUnknown : TurboS3ResumeBlock.None;
         }
-        return InstalledLayout(data[Pei..], profile) is not null
+        return InstalledLayout(data[volumeStart..], profile, volumeStart) is not null
             ? TurboS3ResumeBlock.Installed : TurboS3ResumeBlock.LayoutUnknown;
     }
 
@@ -157,7 +170,7 @@ public static class TurboS3ResumeImageUpdater
             throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value;
-        Apply(bytes, enabled ? null : profile, enabled ? profile : default);
+        Apply(bytes, image, enabled ? null : profile, enabled ? profile : default);
         BiosImage result = BiosImageLoader.Analyze(bytes, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(result);
         TurboS3ResumeState expected = enabled ? TurboS3ResumeState.Installed :
@@ -172,7 +185,7 @@ public static class TurboS3ResumeImageUpdater
     internal static void Synchronize(BiosImage image, byte[] output, UndervoltProfile profile)
     {
         if (image.TurboS3Resume == TurboS3ResumeState.Installed)
-            Apply(output, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile);
+            Apply(output, image, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile);
     }
 
     private static bool HasOffsets(UndervoltProfile profile)
@@ -194,7 +207,7 @@ public static class TurboS3ResumeImageUpdater
 
     // Derives the layout of an unrecognized board: the pad chain ends at the
     // volume top file, and the digest is of the restored (stock) volume.
-    private static Layout? Discover(ReadOnlySpan<byte> volume)
+    private static Layout? Discover(ReadOnlySpan<byte> volume, int volumeStart)
     {
         FirmwareVolume record = new(0, volume.Length, new Guid(volume.Slice(0x10, 16)), true);
         if (!UefiFfsVolumeScanner.TryReadFiles(volume, record, default, out _,
@@ -208,40 +221,41 @@ public static class TurboS3ResumeImageUpdater
         int first = top - 1;
         while (first > 0 && (types[first] == 0xF0 || guids[first] == FileGuid)) --first;
         if (first + 1 >= top || types[first + 1] != 0xF0) return null;
-        int pad = offsets[first + 1];
-        if (FileOffset < pad + Pei || FileOffset >= offsets[top] + Pei) return null;
+        int pad = offsets[first + 1] + volumeStart;
+        if (FileOffset < pad || FileOffset >= offsets[top] + volumeStart) return null;
         byte[] restored = volume.ToArray();
-        PadHeader(PadEnd - (pad + Pei)).CopyTo(restored.AsSpan(pad));
-        if (guids.IndexOf(FileGuid) >= 0) restored.AsSpan(FileOffset - Pei, Template.Length + HeaderSize).Fill(0xFF);
+        PadHeader(PadEnd - pad).CopyTo(restored.AsSpan(pad - volumeStart));
+        if (guids.IndexOf(FileGuid) >= 0)
+            restored.AsSpan(FileOffset - volumeStart, Template.Length + HeaderSize).Fill(0xFF);
         string digest = Convert.ToHexString(SHA256.HashData(restored));
-        return new Layout(pad + Pei, digest);
+        return new Layout(pad, digest, volumeStart);
     }
 
-    private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed)
+    private static Layout? IdentifyLayout(ReadOnlySpan<byte> volume, bool installed, int volumeStart)
     {
         foreach (Layout layout in Layouts)
-            if (Matches(volume, installed, layout, checkPadHeader: true)) return layout;
-        return Discover(volume) is { } candidate && Matches(volume, installed, candidate, checkPadHeader: false)
-            ? candidate : null;
+            if (layout.Volume == volumeStart && Matches(volume, installed, layout, checkPadHeader: true)) return layout;
+        return Discover(volume, volumeStart) is { } candidate &&
+            Matches(volume, installed, candidate, checkPadHeader: false) ? candidate : null;
     }
 
     // Fixed layouts must already carry the prepared pad header; a discovered one
     // is normalized first, so its digest covers the state the installer creates.
     private static bool Matches(ReadOnlySpan<byte> volume, bool installed, Layout layout, bool checkPadHeader)
     {
-        if (checkPadHeader && !volume.Slice(layout.Pad - Pei, HeaderSize).SequenceEqual(
+        if (checkPadHeader && !volume.Slice(layout.Pad - layout.Volume, HeaderSize).SequenceEqual(
             PadHeader((installed ? FileOffset : PadEnd) - layout.Pad))) return false;
         if (checkPadHeader && installed &&
-            !volume.Slice(RightPad - Pei, HeaderSize).SequenceEqual(PadHeader(PadEnd - RightPad))) return false;
+            !volume.Slice(RightPad - layout.Volume, HeaderSize).SequenceEqual(PadHeader(PadEnd - RightPad))) return false;
         byte[] candidate = volume.ToArray();
         if (installed || !checkPadHeader) RestorePad(candidate, layout);
         return Convert.ToHexString(SHA256.HashData(candidate)) == layout.Digest;
     }
 
-    private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile)
+    private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile, int volumeStart)
     {
-        ReadOnlySpan<byte> slot = volume.Slice(FileOffset - Pei, PadEnd - FileOffset);
-        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true);
+        ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
+        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart);
         // A smaller historical PEIM can grow only into erased bytes of its right pad.
         if (!UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
             header.Size >= Template.Length || header.Size + HeaderSize > slot.Length ||
@@ -252,11 +266,11 @@ public static class TurboS3ResumeImageUpdater
 
         // Preserve the restored volume digest when the right pad moves.
         byte[] normalized = volume.ToArray();
-        Template.CopyTo(normalized.AsSpan(FileOffset - Pei));
-        PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - Pei));
-        Layout? layout = IdentifyLayout(normalized, true);
+        Template.CopyTo(normalized.AsSpan(FileOffset - volumeStart));
+        PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
+        Layout? layout = IdentifyLayout(normalized, true, volumeStart);
         return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
-            volume[(layout.Pad - Pei)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
+            volume[(layout.Pad - volumeStart)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
     }
 
     internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile)
@@ -276,9 +290,12 @@ public static class TurboS3ResumeImageUpdater
             "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29";
     }
 
-    private static void Apply(Span<byte> bytes, UndervoltProfile? installed, UndervoltProfile profile)
+    private static void Apply(Span<byte> bytes, BiosImage image, UndervoltProfile? installed, UndervoltProfile profile)
     {
-        Layout layout = (installed is { } previous ? InstalledLayout(bytes[Pei..], previous) : IdentifyLayout(bytes[Pei..], false))
+        int volumeStart = VolumeStart(image);
+        Layout layout = (installed is { } previous
+                ? InstalledLayout(bytes[volumeStart..], previous, volumeStart)
+                : IdentifyLayout(bytes[volumeStart..], false, volumeStart))
             ?? throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
         Apply(bytes, layout, profile);
     }
@@ -287,7 +304,7 @@ public static class TurboS3ResumeImageUpdater
     internal static void Apply(Span<byte> bytes, Layout layout, UndervoltProfile profile)
     {
         byte[] candidate = bytes.ToArray();
-        Span<byte> volume = candidate.AsSpan(Pei);
+        Span<byte> volume = candidate.AsSpan(layout.Volume);
         bool enable = HasOffsets(profile);
         if (enable)
         {
@@ -296,15 +313,15 @@ public static class TurboS3ResumeImageUpdater
             PadHeader(PadEnd - RightPad).CopyTo(candidate.AsSpan(RightPad));
         }
         else RestorePad(volume, layout);
-        if (IdentifyLayout(volume, enable) != layout)
+        if (IdentifyLayout(volume, enable, layout.Volume) != layout)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         candidate.CopyTo(bytes);
     }
 
     private static void RestorePad(Span<byte> volume, Layout layout)
     {
-        PadHeader(PadEnd - layout.Pad).CopyTo(volume[(layout.Pad - Pei)..]);
-        volume.Slice(FileOffset - Pei, Template.Length + HeaderSize).Fill(byte.MaxValue);
+        PadHeader(PadEnd - layout.Pad).CopyTo(volume[(layout.Pad - layout.Volume)..]);
+        volume.Slice(FileOffset - layout.Volume, Template.Length + HeaderSize).Fill(byte.MaxValue);
     }
 
     internal static byte[] PadHeader(int length)
