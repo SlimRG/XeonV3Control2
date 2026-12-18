@@ -312,6 +312,31 @@ public static class TurboBoostUnlockImageUpdater
         EmbeddedTurboDriver.AllDrivers(image)
             .Any(driver => driver.FileGuid == FileGuid && !IsOwned(image, FileGuid, driver.Sha256));
 
+    // Each foreign FFS is deleted only through the reauthorizing executor, which supports an
+    // in-place PI state transition of a top-level file. Anything else remains and still blocks.
+    private static (byte[] Source, BiosImage Image) RemoveForeignUnlockModules(
+        byte[] source, BiosImage image, CancellationToken token)
+    {
+        for (int round = 0; round < 16; round++)
+        {
+            TurboBoostUnlockModule? next = image.TurboBoostUnlock.ForeignUnlockModules
+                .FirstOrDefault(item => item.RemovalPlan.CanExecute);
+            if (next is null)
+            {
+                break;
+            }
+            byte[] removed = TurboBoostForeignUnlockImageUpdater.RemoveInjectedFfs(source, next.RemovalPlan, token);
+            if (removed.AsSpan().SequenceEqual(source))
+            {
+                break;
+            }
+            source = removed;
+            image = BiosImageLoader.Analyze(source, cancellationToken: token);
+            BiosImageLoader.EnsureValidBiosImage(image);
+        }
+        return (source, image);
+    }
+
     private static bool IsOwned(BiosImage image, Guid guid, string hash) => guid == FileGuid &&
         (MatchesTemplate(guid, hash) || TryGetProfile(image, hash, out _));
 
@@ -329,7 +354,7 @@ public static class TurboBoostUnlockImageUpdater
 
     public static Task<BiosImage> InstallFileAsync(
         string sourcePath, string destinationPath, string expectedSourceSha256, CancellationToken token = default) =>
-        EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256, null, token);
+        EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256, null, false, token);
 
     public static Task<BiosImage> InstallFileAsync(
         string sourcePath, string destinationPath, string expectedSourceSha256, UndervoltProfile profile,
@@ -346,12 +371,25 @@ public static class TurboBoostUnlockImageUpdater
         if (powerCut && vccin is < UndervoltVccin.Minimum or > UndervoltVccin.Maximum)
             throw new ArgumentOutOfRangeException(nameof(vccin));
         return EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256,
-            new InstalledProfile(true, true, profile, powerCut, vccin, appearance), token);
+            new InstalledProfile(true, true, profile, powerCut, vccin, appearance), false, token);
+    }
+
+    /// <summary>
+    /// Installs or updates the driver after deleting verified foreign unlock FFS modules.
+    /// Each deletion is reauthorized from the exact bytes by the foreign-removal executor.
+    /// </summary>
+    public static Task<BiosImage> InstallReplacingForeignFileAsync(
+        string sourcePath, string destinationPath, string expectedSourceSha256,
+        UndervoltProfile profile, CancellationToken token = default)
+    {
+        if (!profile.IsValid) throw new ArgumentOutOfRangeException(nameof(profile));
+        return EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256,
+            new InstalledProfile(true, true, profile, false, 0, null), true, token);
     }
 
     private static async Task<BiosImage> EnsureCurrentFileAsync(
         string sourcePath, string destinationPath, string expectedSourceSha256,
-        InstalledProfile? requestedSettings, CancellationToken token)
+        InstalledProfile? requestedSettings, bool removeForeignUnlock, CancellationToken token)
     {
         byte[] source = await FirmwareMutationFileIo.ReadImageAsync(sourcePath, token);
         FirmwareMutationFileIo.VerifySha256(source, expectedSourceSha256, TurboCheckDriverReason.SourceChanged);
@@ -360,6 +398,10 @@ public static class TurboBoostUnlockImageUpdater
         if (!TurboBoostSetupImageUpdater.IsPrepared(image))
         {
             throw new InvalidDataException(PreparationRequired);
+        }
+        if (removeForeignUnlock)
+        {
+            (source, image) = RemoveForeignUnlockModules(source, image, token);
         }
         if (HasModuleConflict(image))
         {

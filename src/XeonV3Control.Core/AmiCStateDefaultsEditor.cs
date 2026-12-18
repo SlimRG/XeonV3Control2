@@ -359,6 +359,11 @@ internal static class AmiCStateDefaultsEditor
         {
             foreach (FormDefault form in item.Defaults)
             {
+                // A verified explicit default needs no flag rewrite.
+                if (form.CurrentFlagsOffset == 0 || form.DesiredFlagsOffset == 0)
+                {
+                    continue;
+                }
                 expanded[form.CurrentFlagsOffset] &= unchecked((byte)~StandardDefault);
                 expanded[form.DesiredFlagsOffset] |= StandardDefault;
             }
@@ -504,8 +509,9 @@ internal static class AmiCStateDefaultsEditor
         int cursor = 0;
         while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))
         {
-            if (!TryReadForms(forms, offset, strings,
-                    out Variable candidate, out Setting[] found, out bool skipped))
+            bool accepted = TryReadForms(forms, offset, strings,
+                out Variable candidate, out Setting[] found, out bool skipped);
+            if (!accepted)
             {
                 continue;
             }
@@ -665,6 +671,8 @@ internal static class AmiCStateDefaultsEditor
         current = desired = 0;
         currentFlags = desiredFlags = 0;
         int nested = 0;
+        int explicitDefault = -1;
+        bool desiredFound = false;
         values = [];
         while (TryReadOpcode(forms, cursor, out var op, out bool opensScope))
         {
@@ -672,13 +680,30 @@ internal static class AmiCStateDefaultsEditor
             {
                 if (nested == 0)
                 {
+                    if (explicitDefault >= 0)
+                    {
+                        // An explicit standard default overrides the option flags. It can
+                        // only be accepted when it already equals the requested option.
+                        if (!desiredFound || explicitDefault != desired)
+                        {
+                            return false;
+                        }
+                        current = desired;
+                        currentFlags = desiredFlags = 0;
+                        return true;
+                    }
                     return currentFlags != 0 && desiredFlags != 0;
                 }
                 nested--;
             }
-            if (op[0] == 0x5b) // Explicit class defaults take precedence over option flags.
+            if (op[0] == 0x5b) // EFI_IFR_DEFAULT
             {
-                return false;
+                // Only a standard U8 default is verifiable here.
+                if (op.Length < 6 || op[2] != 0 || op[3] != 0 || op[4] != 0 || explicitDefault >= 0)
+                {
+                    return false;
+                }
+                explicitDefault = op[5];
             }
             if (op[0] == 0x09) // EFI_IFR_ONE_OF_OPTION
             {
@@ -704,6 +729,7 @@ internal static class AmiCStateDefaultsEditor
                     }
                     desired = op[6];
                     desiredFlags = packageOffset + cursor + 4;
+                    desiredFound = true;
                 }
             }
             if (opensScope)
