@@ -1073,6 +1073,20 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
     assert(owners[0] == 1 && owners[1] == 1);
 }
 
+static void TestPowerLimitEncoding(void)
+{
+    uint64_t encoded = EncodePowerLimit(UINT64_C(0x1234567890ABCDEF), 200, 250, 56, 8);
+    assert((encoded & POWER_PL1_MASK) == 200 * 8);
+    assert(((encoded >> 32) & 0x7FFF) == 250 * 8);
+    assert(((encoded >> POWER_TAU_SHIFT) & 0x7F) == 56);
+    assert((encoded & POWER_PL1_ENABLE) && (encoded & POWER_PL2_ENABLE));
+    /* A zero Tau keeps the register's time window. */
+    uint64_t kept = EncodePowerLimit(UINT64_C(0x0000000000C86400), 250, 300, 0, 8);
+    assert(((kept >> POWER_TAU_SHIFT) & 0x7F) ==
+        ((UINT64_C(0x0000000000C86400) >> POWER_TAU_SHIFT) & 0x7F));
+    assert((kept & POWER_PL1_MASK) == 250 * 8 && ((kept >> 32) & 0x7FFF) == 300 * 8);
+}
+
 static void TestRaplS3Record(void)
 {
     SetupF8dS3();
@@ -1602,6 +1616,7 @@ int main(void)
     TestSharedS3Selectors(1);
     TestBootVoltageAndS3Ratios();
     TestFullS3Table();
+    TestPowerLimitEncoding();
     TestRaplS3Record();
     TestS3PowerSpace();
     TestExistingRapl();
