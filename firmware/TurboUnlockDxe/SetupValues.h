@@ -7,6 +7,9 @@
 #define SETUP_CORE_LIMIT 120
 #define SETUP_CACHE_LIMIT 150
 #define SETUP_SA_LIMIT 60
+#define SETUP_POWER_LIMIT 4095
+#define SETUP_TAU_LIMIT 127
+#define SETUP_V1_SIZE 36
 
 enum { UvImage, UvOff, UvAll, UvPerSocket };
 enum { DisplayFull, DisplayCompact };
@@ -23,14 +26,24 @@ typedef struct {
     SETUP_VALUES Values;
     uint8_t Reserved[3];
     uint32_t PackageIds[SETUP_SOCKET_LIMIT];
+    /* RAPL package limits in watts, little-endian; zero leaves the register unchanged. */
+    uint8_t LongLimit[2];
+    uint8_t ShortLimit[2];
+    uint8_t Tau;
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
-    sizeof(SETUP_SETTINGS) == 36, "Setup variable layout");
+    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 44,
+    "Setup variable layout");
 
 static const EFI_GUID mSetupGuid = SETUP_GUID;
 static const CHAR16 mSetupName[] = {'T','u','r','b','o','S','e','t','t','i','n','g','s',0};
-static const SETUP_SETTINGS mSetupDefaults = {.Version = 1, .Values = {.Enabled = 1, .Pause = 10}};
+static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}};
+
+static uint16_t SetupWord(const uint8_t word[2])
+{
+    return (uint16_t)(word[0] | (uint16_t)word[1] << 8);
+}
 
 static int ValidPause(uint8_t pause)
 {
@@ -47,12 +60,24 @@ static int SetupValuesValid(const SETUP_VALUES *values)
     return 1;
 }
 
+static int SetupPowerValid(const SETUP_SETTINGS *settings)
+{
+    uint16_t longLimit = SetupWord(settings->LongLimit);
+    uint16_t shortLimit = SetupWord(settings->ShortLimit);
+    if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT)
+        return 0;
+    if ((longLimit == 0) != (shortLimit == 0)) return 0;
+    return longLimit == 0 || longLimit <= shortLimit;
+}
+
 static int SetupSettingsValid(const SETUP_SETTINGS *settings, size_t size, uint32_t attributes)
 {
-    if (size != sizeof(*settings) || attributes != SETUP_ATTRIBUTES ||
-        settings->Version != mSetupDefaults.Version || settings->Count > SETUP_SOCKET_LIMIT ||
+    if ((size != sizeof(*settings) && size != SETUP_V1_SIZE) || attributes != SETUP_ATTRIBUTES ||
+        settings->Version != (size == sizeof(*settings) ? 2 : 1) ||
+        settings->Count > SETUP_SOCKET_LIMIT ||
         (settings->Values.Undervolt == UvPerSocket) != (settings->Count != 0) ||
         !SetupValuesValid(&settings->Values) ||
+        (size == sizeof(*settings) && !SetupPowerValid(settings)) ||
         (settings->Reserved[0] | settings->Reserved[1] | settings->Reserved[2])) return 0;
     for (size_t i = 0; i < settings->Count; ++i)
         for (size_t j = 0; j < i; ++j)
