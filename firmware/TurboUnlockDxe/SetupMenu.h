@@ -127,6 +127,23 @@ static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request,
     if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
     SETUP_SETTINGS values = mSetupDefaults;
     SetupReadMenu(&values.Values);
+    /* Show the live package limits until the user enters explicit values. */
+    uint64_t live = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
+    uint32_t unit = ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF;
+    uint32_t powerScale = unit < 32 ? 1U << unit : 0;
+    if (powerScale != 0) {
+        if (SetupWord(values.LongLimit) == 0) {
+            uint16_t watts = (uint16_t)((live & POWER_PL1_MASK) / powerScale);
+            values.LongLimit[0] = (uint8_t)watts;
+            values.LongLimit[1] = (uint8_t)(watts >> 8);
+        }
+        if (SetupWord(values.ShortLimit) == 0) {
+            uint16_t watts = (uint16_t)(((live >> 32) & 0x7FFF) / powerScale);
+            values.ShortLimit[0] = (uint8_t)watts;
+            values.ShortLimit[1] = (uint8_t)(watts >> 8);
+        }
+    }
+    if (values.Tau == 0) values.Tau = (uint8_t)((live >> POWER_TAU_SHIFT) & 0x7F);
     if (suffix != NULL && *suffix != 0)
         return mRouting->BlockToConfig(mRouting, request, (const uint8_t *)&values, sizeof(values), results, progress);
 

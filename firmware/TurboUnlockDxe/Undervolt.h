@@ -36,6 +36,13 @@ static int UvProbe(SOCKET *socket)
             for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) socket->UvRequested[d] = -(int32_t)offsets[d];
         return 1;
     }
+    /* The image profile owns the VCCIN setpoint; Setup can only toggle Bug FIVR. */
+    if (mSetupBoot.BugFivr == 1) {
+        if (setpoint >= UvVccinMinimum && setpoint <= UvVccinMaximum) flags = 1;
+    } else if (mSetupBoot.BugFivr == 2) {
+        flags = 0;
+        setpoint = 0;
+    }
     if ((flags & ~1U) != 0) return 0;
     if (flags) {
         if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;

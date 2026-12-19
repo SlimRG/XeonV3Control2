@@ -30,6 +30,8 @@ typedef struct {
     uint8_t LongLimit[2];
     uint8_t ShortLimit[2];
     uint8_t Tau;
+    uint8_t BugFivr; /* 0 follows the image profile, 1 forces on, 2 forces off */
+    uint8_t PowerMask; /* bit0 enforces PL1, bit1 enforces PL2; 0 keeps both enabled */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
@@ -64,7 +66,8 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
 {
     uint16_t longLimit = SetupWord(settings->LongLimit);
     uint16_t shortLimit = SetupWord(settings->ShortLimit);
-    if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT)
+    if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
+        settings->BugFivr > 2 || settings->PowerMask > 3)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;

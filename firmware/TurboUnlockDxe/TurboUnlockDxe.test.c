@@ -1075,16 +1075,21 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
 
 static void TestPowerLimitEncoding(void)
 {
-    uint64_t encoded = EncodePowerLimit(UINT64_C(0x1234567890ABCDEF), 200, 250, 56, 8);
+    uint64_t encoded = EncodePowerLimit(UINT64_C(0x1234567890ABCDEF), 200, 250, 56, 8, 3);
     assert((encoded & POWER_PL1_MASK) == 200 * 8);
     assert(((encoded >> 32) & 0x7FFF) == 250 * 8);
     assert(((encoded >> POWER_TAU_SHIFT) & 0x7F) == 56);
     assert((encoded & POWER_PL1_ENABLE) && (encoded & POWER_PL2_ENABLE));
     /* A zero Tau keeps the register's time window. */
-    uint64_t kept = EncodePowerLimit(UINT64_C(0x0000000000C86400), 250, 300, 0, 8);
+    uint64_t kept = EncodePowerLimit(UINT64_C(0x0000000000C86400), 250, 300, 0, 8, 3);
     assert(((kept >> POWER_TAU_SHIFT) & 0x7F) ==
         ((UINT64_C(0x0000000000C86400) >> POWER_TAU_SHIFT) & 0x7F));
     assert((kept & POWER_PL1_MASK) == 250 * 8 && ((kept >> 32) & 0x7FFF) == 300 * 8);
+    /* The control mask clears the enable bit it does not own. */
+    uint64_t pl1Only = EncodePowerLimit(UINT64_MAX, 200, 250, 0, 8, 1);
+    assert((pl1Only & POWER_PL1_ENABLE) && !(pl1Only & POWER_PL2_ENABLE));
+    uint64_t pl2Only = EncodePowerLimit(0, 200, 250, 0, 8, 2);
+    assert(!(pl2Only & POWER_PL1_ENABLE) && (pl2Only & POWER_PL2_ENABLE));
 }
 
 static void TestRaplS3Record(void)
@@ -1453,6 +1458,19 @@ int main(void)
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    /* Bug FIVR can be toggled from Setup; the VCCIN setpoint still comes from the profile. */
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 2; /* force off although the profile requests it */
+    useVariables = variablePresent = 1;
+    mUvConfig.Reserved[0] = 1;
+    mUvConfig.Reserved[1] = 0x74D;
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 0);
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    savedSettings = mSetupDefaults;
+    useVariables = variablePresent = 0;
+    mSetupBoot = mSetupDefaults;
     for (size_t sockets = 1; sockets <= 4; ++sockets) {
         Reset(sockets);
         Boot(1);

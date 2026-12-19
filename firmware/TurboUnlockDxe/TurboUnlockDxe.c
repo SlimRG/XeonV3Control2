@@ -146,9 +146,12 @@ static int SetLimits(const uint64_t from[3], const uint64_t to[3], size_t cores)
 
 /* Raise the RAPL package limits for the overclock, preserving time windows,
    clamp and enable bits. A firmware-locked MSR is left untouched. */
-static uint64_t EncodePowerLimit(uint64_t limit, uint32_t pl1, uint32_t pl2, uint32_t tau, uint32_t scale)
+static uint64_t EncodePowerLimit(uint64_t limit, uint32_t pl1, uint32_t pl2, uint32_t tau, uint32_t scale,
+    uint8_t mask)
 {
-    uint64_t target = limit | POWER_PL1_ENABLE | POWER_PL2_ENABLE;
+    uint64_t target = limit;
+    if (mask & 1) target |= POWER_PL1_ENABLE; else target &= ~POWER_PL1_ENABLE;
+    if (mask & 2) target |= POWER_PL2_ENABLE; else target &= ~POWER_PL2_ENABLE;
     target = (target & ~POWER_PL1_MASK) | ((uint64_t)pl1 * scale & POWER_PL1_MASK);
     target = (target & ~POWER_PL2_MASK) | (((uint64_t)pl2 * scale) << 32 & POWER_PL2_MASK);
     if (tau != 0) target = (target & ~POWER_TAU_MASK) | ((uint64_t)tau << POWER_TAU_SHIFT);
@@ -170,7 +173,9 @@ static STAGE SetPowerLimits(SOCKET *socket)
     uint32_t tau = mSetupBoot.Tau;
     if (pl1 == 0) pl1 = OVERRIDE_PL1_WATTS;
     if (pl2 == 0) pl2 = OVERRIDE_PL2_WATTS;
-    uint64_t target = EncodePowerLimit(limit, pl1, pl2, tau, scale);
+    uint8_t mask = mSetupBoot.PowerMask;
+    if (mask == 0) mask = 3; /* legacy default: enforce both limits */
+    uint64_t target = EncodePowerLimit(limit, pl1, pl2, tau, scale, mask);
     socket->PowerTarget = target;
     if (target != limit) {
         WriteMsr(MSR_PACKAGE_POWER_LIMIT, target);

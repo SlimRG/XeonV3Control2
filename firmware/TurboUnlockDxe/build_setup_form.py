@@ -127,6 +127,12 @@ def generate(output):
     forms += numeric(40, "Time Window (s)",
         f"PL1 averaging window in seconds (0 leaves the register unchanged, maximum {constants['SETUP_TAU_LIMIT']}).",
         int(constants["SETUP_TAU_LIMIT"]))
+    forms += one_of(41, "Bug FIVR",
+        "Automatic follows the image profile. Enabled applies the profile's VCCIN setpoint even when the profile does not request it; Disabled turns it off.",
+        ((0, "Automatic"), (1, "Enabled"), (2, "Disabled")), 0)
+    forms += one_of(42, "PL1/PL2 control",
+        "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
+        ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
     forms += heading(" ") + heading("BOOT APPEARANCE")
     forms += one_of(4, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
                     ((0, "Full"), (1, "Compact")), 0)
