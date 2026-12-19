@@ -25,8 +25,9 @@ internal static class AmiCStateDefaultsEditor
         (["Package C State limit", "Package C State Support"], ["C2 state"], false),
         (["CPU C3 report", "CPU C3 State Support"], ["Enable", "Enabled"], true),
         (["CPU C6 report", "CPU C6 State Support"], ["Disable", "Disabled"], true),
-        (["Pkg Clmp Lim1", "Package Clamping Limit1"], ["Bewtee P1/P0"], true),
-        (["Pkg Clmp Lim2", "Package Clamping Limit2"], ["Bewtee P1/P0"], true),
+        // Optional: some platforms do not expose package clamping at all.
+        (["Pkg Clmp Lim1", "Package Clamping Limit1"], ["Bewtee P1/P0"], false),
+        (["Pkg Clmp Lim2", "Package Clamping Limit2"], ["Bewtee P1/P0"], false),
         (["Turbo Pwr Limit Lock", "Turbo Power Limit Lock"], ["Disable", "Disabled"], true),
         (["Long Pwr Limit Ovrd", "Long Power Limit Override"], ["Enable", "Enabled"], true),
         (["Short Dur Pwr Limit En", "Short Duration Power Limit Enable"], ["Enable", "Enabled"], true),
