@@ -439,6 +439,10 @@ public static class TurboBoostUnlockInspector
 
 internal sealed class TurboBoostExecutableObserver : IUefiExecutableObserver
 {
+    // AMI Setup exposes overclocking menus that reference Turbo/OC MSRs, but it is a vendor
+    // module and must never be treated as a foreign unlock module.
+    private static readonly Guid AmiSetupFile = new("899407d7-99fe-43d8-9a21-79ec328cac21");
+
     private readonly TurboBoostUnlockIdentityCatalog catalog;
     private readonly List<TurboBoostUnlockFinding> findings = [];
 
@@ -473,6 +477,11 @@ internal sealed class TurboBoostExecutableObserver : IUefiExecutableObserver
                 hash,
                 [],
                 []));
+            return;
+        }
+
+        if (observation.FileGuid == AmiSetupFile)
+        {
             return;
         }
 

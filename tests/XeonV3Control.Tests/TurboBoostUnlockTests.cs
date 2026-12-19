@@ -295,6 +295,16 @@ public sealed class TurboBoostUnlockTests
     }
 
     [TestMethod]
+    public async Task AmiSetupVendorModuleIsNeverReportedAsATurboUnlockModule()
+    {
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(
+            RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        var amiSetup = new Guid("899407d7-99fe-43d8-9a21-79ec328cac21");
+
+        Assert.IsFalse(image.TurboBoostUnlock.Modules.Any(module => module.FileGuid == amiSetup));
+    }
+
+    [TestMethod]
     public void TurboBoostTargetRequiresBoth306F2SignatureAndPlatformMask6F()
     {
         var baseline = new IntelMicrocodeInfo(
