@@ -125,8 +125,8 @@ static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request,
     CHAR16 *end = SetupConfigHeader(whole);
     const CHAR16 *suffix = request == NULL ? NULL : SetupMatchHeader(request, whole, end);
     if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
-    SETUP_VALUES values;
-    SetupReadMenu(&values);
+    SETUP_SETTINGS values = mSetupDefaults;
+    SetupReadMenu(&values.Values);
     if (suffix != NULL && *suffix != 0)
         return mRouting->BlockToConfig(mRouting, request, (const uint8_t *)&values, sizeof(values), results, progress);
 
@@ -149,8 +149,8 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     if (*suffix == 0) return EFI_INVALID_PARAMETER;
     SETUP_SETTINGS settings = mSetupDefaults;
     SetupReadMenu(&settings.Values);
-    size_t size = sizeof(settings.Values);
-    EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings.Values, &size, progress);
+    size_t size = sizeof(settings);
+    EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings, &size, progress);
     if (EFI_ERROR(status)) return status;
     if (*progress == NULL || **progress != 0 || !SetupValuesValid(&settings.Values) ||
         (settings.Values.Undervolt == UvPerSocket && mSetupCount == 0)) {

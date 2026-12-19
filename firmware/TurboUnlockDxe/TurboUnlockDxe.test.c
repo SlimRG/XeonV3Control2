@@ -622,7 +622,7 @@ static void ChangeSettingsDuringBoot(void *context)
     savedSettings.Values.Enabled = 1;
 }
 
-static SETUP_VALUES browserValues;
+static SETUP_SETTINGS browserValues;
 
 static EFI_STATUS EFIAPI TestConfigToBlock(HII_ROUTING *routing, const CHAR16 *config, uint8_t *block,
     size_t *size, const CHAR16 **progress)
@@ -744,29 +744,29 @@ static void TestSetup(void)
     CHAR16 config[192];
     *Append(SetupConfigHeader(config), "&OFFSET=0&WIDTH=1&VALUE=00") = 0;
     const CHAR16 *progress;
-    browserValues = mSetupDefaults.Values;
-    browserValues.Pause = 3;
+    browserValues = mSetupDefaults;
+    browserValues.Values.Pause = 3;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER && variableWrites == 0);
-    browserValues.Pause = 5;
+    browserValues.Values.Pause = 5;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS && variableWrites == 1);
     assert(variablePresent && savedSettings.Values.Pause == 5 && mSetupBoot.Values.Pause == 10);
-    browserValues.Pause = 0;
+    browserValues.Values.Pause = 0;
     rejectVariableWrite = 1;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_DEVICE_ERROR && savedSettings.Values.Pause == 5);
     rejectVariableWrite = 0;
     // A value above the SA limit is rejected, and the saved profile stays.
-    browserValues.Reserved = 61; // above the SA limit
+    browserValues.Values.Reserved = 61; // above the SA limit
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER);
     assert(variableWrites == 2 && variablePresent && savedSettings.Values.Pause == 5);
-    browserValues.Reserved = 0;
-    browserValues.Display = DisplayCompact;
-    browserValues.Undervolt = UvPerSocket;
+    browserValues.Values.Reserved = 0;
+    browserValues.Values.Display = DisplayCompact;
+    browserValues.Values.Undervolt = UvPerSocket;
     mSetupCount = 0;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER);
     mSetupCount = 2;
     mSetupIds[0] = 3;
     mSetupIds[1] = 1;
-    browserValues.Socket[1][1] = 35;
+    browserValues.Values.Socket[1][1] = 35;
     assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS);
     assert(savedSettings.Count == 2 && savedSettings.PackageIds[1] == 1);
     mSetupIds[0] = 1;

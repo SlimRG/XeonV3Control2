@@ -81,7 +81,7 @@ def generate(output):
 
     def sa_row():
         limit = int(constants["SETUP_SA_LIMIT"])
-        return opcode(0x07, question(4, "  System Agent reduction (mV)",
+        return opcode(0x07, question(6, "  System Agent reduction (mV)",
             f"Enter a reduction in mV for the System Agent. {limit} means -{limit} mV, the maximum. Zero leaves it unchanged.") +
             pack("BBBB", 0x10, 0, limit, 1))
 
@@ -108,15 +108,15 @@ def generate(output):
             "Result for this boot. A configured ratio is not a measured CPU frequency. Choose Full for details."))
     forms += status("S3 resume", s3, "Preparation for sleep. This does not verify a wake cycle.")
     forms += heading(" ") + heading("CONFIGURATION")
-    forms += one_of(0, "TurboBoost Unlock", "Press F10 to save changes. Restart to apply them.", ((0, "Disabled"), (1, "Enabled")), 1)
-    forms += show_if(0, 1)
-    forms += one_of(1, "Undervolt", "Use the BIOS image profile, disable offsets, or set Core and Cache for all CPUs or each CPU separately. Only the image profile can enable Bug FIVR.",
+    forms += one_of(2, "TurboBoost Unlock", "Press F10 to save changes. Restart to apply them.", ((0, "Disabled"), (1, "Enabled")), 1)
+    forms += show_if(2, 1)
+    forms += one_of(3, "Undervolt", "Use the BIOS image profile, disable offsets, or set Core and Cache for all CPUs or each CPU separately. Only the image profile can enable Bug FIVR.",
                     ((0, "BIOS image profile"), (1, "Disabled"), (2, "All CPUs"), (3, "Per CPU")), 0, per_socket=3)
-    forms += show_if(1, 2) + reductions(5, "  All CPUs") + sa_row() + end
-    forms += show_if(1, 3)
+    forms += show_if(3, 2) + reductions(7, "  All CPUs") + sa_row() + end
+    forms += show_if(3, 3)
     slot_conditions = []
     for i in range(sockets):
-        forms += conditional_row(slot_conditions, reductions(7 + 2 * i, f"  CPU{i}"))
+        forms += conditional_row(slot_conditions, reductions(9 + 2 * i, f"  CPU{i}"))
     forms += end + end
     forms += heading("POWER LIMITS")
     power_limit = int(constants["SETUP_POWER_LIMIT"])
@@ -128,9 +128,9 @@ def generate(output):
         f"PL1 averaging window in seconds (0 leaves the register unchanged, maximum {constants['SETUP_TAU_LIMIT']}).",
         int(constants["SETUP_TAU_LIMIT"]))
     forms += heading(" ") + heading("BOOT APPEARANCE")
-    forms += one_of(2, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
+    forms += one_of(4, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
                     ((0, "Full"), (1, "Compact")), 0)
-    forms += show_if(2, 0) + one_of(3, "Display duration", "How long to show the full report. Zero adds no delay.",
+    forms += show_if(4, 0) + one_of(5, "Display duration", "How long to show the full report. Zero adds no delay.",
                     tuple((value, f"{value} s") for value in (0, 2, 5, 10)), 10) + end
     forms += end + end
 
