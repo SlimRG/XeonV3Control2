@@ -88,7 +88,7 @@ def generate(output):
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
-    variable_size = 41
+    variable_size = 44  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
     forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
     forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
     forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
@@ -155,7 +155,7 @@ def generate(output):
               "static const size_t mSetupCpuConditions[] = {" + ", ".join(map(str, cpu_conditions)) + "};",
               "static const uint16_t mSetupCpuTokens[] = {" + ", ".join(map(str, cpu_tokens)) + "};",
               f"enum {{ SetupSourceToken = {source}, SetupS3Token = {s3} }};",
-              f'_Static_assert({variable_size} == offsetof(SETUP_SETTINGS, Tau) + 1 && offsetof(SETUP_VALUES, Socket) == 7 &&',
+              f'_Static_assert({variable_size} == sizeof(SETUP_SETTINGS) && offsetof(SETUP_VALUES, Socket) == 7 &&',
               '    offsetof(SETUP_VALUES, All) == 5 && offsetof(SETUP_VALUES, Reserved) == 4 &&',
               '    offsetof(SETUP_VALUES, Pause) == 3 && offsetof(SETUP_VALUES, Display) == 2 &&',
               '    offsetof(SETUP_VALUES, Undervolt) == 1 && offsetof(SETUP_VALUES, Enabled) == 0, "HII storage layout");']
