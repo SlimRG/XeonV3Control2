@@ -38,9 +38,9 @@ internal static class AmiCStateDefaultsEditor
     // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.
     private static readonly (string Prompt, ushort Desired)[] NumericSettings =
     [
-        ("Long Dur Pwr Limit", 255),
+        ("Long Dur Pwr Limit", 250),
         ("Long Dur Time Window", 56),
-        ("Short Dur Pwr Limit", 32767),
+        ("Short Dur Pwr Limit", 300),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
 

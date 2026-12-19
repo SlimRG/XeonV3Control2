@@ -608,7 +608,7 @@ public sealed class TurboCheckDriverTests
             }
             Assert.IsTrue(ranges.Any(range => i >= range.Start && i < range.Start + range.Length),
                 $"change outside IntelSetup at 0x{i:X}");
-            CollectionAssert.Contains(new byte[] { 0, 56, 64, 255, 0x7F }, prepared[i],
+            CollectionAssert.Contains(new byte[] { 0, 56, 64, 250, 0x2C, 1 }, prepared[i],
                 $"unexpected value at 0x{i:X}");
         }
         Assert.AreEqual(TurboBoostCStateDefaults.Configured, BiosImageLoader.Analyze(prepared).CStateDefaults);
@@ -738,7 +738,7 @@ public sealed class TurboCheckDriverTests
             int index = other[at];
             int width = at + 1 < other.Length && other[at + 1] == index + 1 ? 2 : 1;
             int value = updated[index] | (width == 2 ? updated[index + 1] << 8 : 0);
-            Assert.IsTrue(value is 255 or 32767 or 56 or 1 or 0, $"unexpected managed byte 0x{value:X}");
+            Assert.IsTrue(value is 250 or 300 or 56 or 1 or 0, $"unexpected managed byte 0x{value:X}");
             at += width;
         }
 
