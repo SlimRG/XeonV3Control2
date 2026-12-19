@@ -332,8 +332,8 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             for (size_t rapl = 0; rapl < table->Length; ++rapl) {
                 S3_MSR_ENTRY *item = &table->Entries[rapl];
                 if (item->Type != 0 || item->Index != MSR_PACKAGE_POWER_LIMIT || rapl < table->BeforeReset) continue;
-                item->Value = (item->Value & ~(POWER_PL1_MASK | POWER_PL2_MASK)) |
-                    (socket->RaplLimit & (POWER_PL1_MASK | POWER_PL2_MASK));
+                item->Value = (item->Value & ~(POWER_PL1_MASK | POWER_PL2_MASK | POWER_TAU_MASK)) |
+                    (socket->RaplLimit & (POWER_PL1_MASK | POWER_PL2_MASK | POWER_TAU_MASK));
             }
         }
         if (plan->Owners[records->Socket] != i) {

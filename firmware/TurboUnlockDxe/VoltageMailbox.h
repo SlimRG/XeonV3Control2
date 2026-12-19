@@ -24,6 +24,8 @@
 #define POWER_PL2_MASK (UINT64_C(0x7FFF) << 32)
 #define POWER_PL1_ENABLE (UINT64_C(1) << 15)
 #define POWER_PL2_ENABLE (UINT64_C(1) << 47)
+#define POWER_TAU_MASK (UINT64_C(0x7F) << 17)
+#define POWER_TAU_SHIFT 17
 #define MAILBOX_BUSY (UINT64_C(1) << 63)
 
 /* OC mailbox command 0x15 payload bits. Bit 0 keeps FIVR faults (OVP/OCP) enabled;

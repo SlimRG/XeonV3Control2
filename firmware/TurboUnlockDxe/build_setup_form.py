@@ -69,8 +69,13 @@ def generate(output):
         rows.append(len(forms) + 2)
         return opcode(0x0A, scope=True) + opcode(0x46) + body + end
 
-    def reductions(offset, label):
-        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
+    def numeric(offset, name, help_text, maximum):
+        return opcode(0x07, question(offset, name, help_text) + pack("BBBB", 0x10, 0, maximum, 1))
+
+    def numeric2(offset, name, help_text, maximum):
+        return opcode(0x07, question(offset, name, help_text) + pack("BHHH", 0x11, 0, maximum, 1))
+
+    def reductions(offset, label):        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
             "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.") +
             pack("BBBB", 0x10, 0, limit, 1)) for i, (domain, limit) in enumerate(zip(("Core", "Cache"), limits)))
 
@@ -83,7 +88,7 @@ def generate(output):
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
-    variable_size = 7 + 2 * sockets
+    variable_size = 41
     forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
     forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
     forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
@@ -113,6 +118,15 @@ def generate(output):
     for i in range(sockets):
         forms += conditional_row(slot_conditions, reductions(7 + 2 * i, f"  CPU{i}"))
     forms += end + end
+    forms += heading("POWER LIMITS")
+    power_limit = int(constants["SETUP_POWER_LIMIT"])
+    forms += numeric2(36, "Long Duration Power Limit (W)",
+        f"Package power limit 1 in watts (0 leaves the register unchanged, maximum {power_limit}).", power_limit)
+    forms += numeric2(38, "Short Duration Power Limit (W)",
+        f"Package power limit 2 in watts (0 leaves the register unchanged, maximum {power_limit}).", power_limit)
+    forms += numeric(40, "Time Window (s)",
+        f"PL1 averaging window in seconds (0 leaves the register unchanged, maximum {constants['SETUP_TAU_LIMIT']}).",
+        int(constants["SETUP_TAU_LIMIT"]))
     forms += heading(" ") + heading("BOOT APPEARANCE")
     forms += one_of(2, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
                     ((0, "Full"), (1, "Compact")), 0)
@@ -141,7 +155,7 @@ def generate(output):
               "static const size_t mSetupCpuConditions[] = {" + ", ".join(map(str, cpu_conditions)) + "};",
               "static const uint16_t mSetupCpuTokens[] = {" + ", ".join(map(str, cpu_tokens)) + "};",
               f"enum {{ SetupSourceToken = {source}, SetupS3Token = {s3} }};",
-              f'_Static_assert(sizeof(SETUP_VALUES) == {variable_size} && offsetof(SETUP_VALUES, Socket) == 7 &&',
+              f'_Static_assert({variable_size} == offsetof(SETUP_SETTINGS, Tau) + 1 && offsetof(SETUP_VALUES, Socket) == 7 &&',
               '    offsetof(SETUP_VALUES, All) == 5 && offsetof(SETUP_VALUES, Reserved) == 4 &&',
               '    offsetof(SETUP_VALUES, Pause) == 3 && offsetof(SETUP_VALUES, Display) == 2 &&',
               '    offsetof(SETUP_VALUES, Undervolt) == 1 && offsetof(SETUP_VALUES, Enabled) == 0, "HII storage layout");']

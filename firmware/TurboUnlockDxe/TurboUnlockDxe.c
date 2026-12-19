@@ -155,9 +155,16 @@ static STAGE SetPowerLimits(SOCKET *socket)
     socket->RaplLimit = limit;
     if (limit & MSR_LOCK) return Applied; /* firmware locked RAPL: keep it */
     uint32_t scale = 1U << (ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF); /* 1 W in power units */
+    /* Setup values win; zero keeps the built-in defaults. */
+    uint32_t pl1 = SetupWord(mSetupBoot.LongLimit);
+    uint32_t pl2 = SetupWord(mSetupBoot.ShortLimit);
+    uint32_t tau = mSetupBoot.Tau;
+    if (pl1 == 0) pl1 = OVERRIDE_PL1_WATTS;
+    if (pl2 == 0) pl2 = OVERRIDE_PL2_WATTS;
     uint64_t target = limit | POWER_PL1_ENABLE | POWER_PL2_ENABLE;
-    target = (target & ~POWER_PL1_MASK) | ((uint32_t)OVERRIDE_PL1_WATTS * scale & POWER_PL1_MASK);
-    target = (target & ~POWER_PL2_MASK) | ((uint64_t)((uint32_t)OVERRIDE_PL2_WATTS * scale) << 32);
+    target = (target & ~POWER_PL1_MASK) | ((uint64_t)pl1 * scale & POWER_PL1_MASK);
+    target = (target & ~POWER_PL2_MASK) | (((uint64_t)pl2 * scale) << 32 & POWER_PL2_MASK);
+    if (tau != 0) target = (target & ~POWER_TAU_MASK) | ((uint64_t)tau << POWER_TAU_SHIFT);
     socket->PowerTarget = target;
     if (target != limit) {
         WriteMsr(MSR_PACKAGE_POWER_LIMIT, target);
