@@ -180,7 +180,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     internal ulong ReadVoltageMsr(uint index)
     {
         if (index is not (0xCE or 0xE7 or 0xE8 or 0x150 or 0x194 or 0x198 or 0x199 or 0x19C or 0x1A2 or 0x1AD or 0x1AE or 0x1AF or 0x1B1
-            or 0x1FC or 0x601 or 0x606 or 0x610 or 0x611 or 0x613 or 0x614 or 0x620))
+            or 0x1FC or 0x601 or 0x606 or 0x610 or 0x611 or 0x613 or 0x614 or 0x620 or 0xA01 or 0x1B0))
             throw new ArgumentOutOfRangeException(nameof(index));
         byte[] input = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(input, index);

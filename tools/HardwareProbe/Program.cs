@@ -45,6 +45,11 @@ if (args is ["--power-ctl"])
     return ReadPowerCtl();
 }
 
+if (args is ["--epb"])
+{
+    return ReadEpb();
+}
+
 if (args is ["--compare-power", var beforePath, var afterPath])
 {
     return ComparePower(beforePath, afterPath);
@@ -296,6 +301,44 @@ static int ReadRatioNow()
             }
         }
 
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadEpb()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong control = driver.ReadVoltageMsr(0xA01);
+                    ulong bias = driver.ReadVoltageMsr(0x1B0);
+                    return new
+                    {
+                        PackageId = package.Id,
+                        A01Raw = $"0x{control:X16}",
+                        Workload = (int)(control & 7),
+                        Epb = (int)((control >> 3) & 0xF),
+                        AltEpbRaw = $"0x{bias:X16}",
+                        EpbMsr = (int)(bias & 0xF)
+                    };
+                }));
+            }
+        }
         Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
         return ProbePolicy.SuccessExitCode;
     }
