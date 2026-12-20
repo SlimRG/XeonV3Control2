@@ -410,6 +410,15 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_POWER_CTL, .Width = 64,
                 .Value = socket->C1eTarget};
         }
+        /* Energy Performance Bias and workload hint: same capacity rule. */
+        if (socket->PmA01Changed && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_EPB_CONTROL, .Width = 64,
+                .Value = socket->PmA01Target};
+        }
+        if (socket->PmEpbChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_EPB, .Width = 64,
+                .Value = (uint64_t)(mSetupBoot.Epb - 1)};
+        }
         /* SA offset: replay the mailbox write the PCU rejects from a later context. */
         if (socket->UvSaRequested != 0) {
             uint32_t target = (socket->UvSaPrevious & ~UV_MASK) | UvEncode(socket->UvSaRequested);

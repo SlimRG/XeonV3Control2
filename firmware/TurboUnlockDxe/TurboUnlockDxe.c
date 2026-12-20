@@ -60,6 +60,11 @@ typedef struct {
     uint64_t C1ePrevious;
     uint64_t C1eTarget;
     uint8_t C1eChanged;
+    uint64_t PmA01Previous;
+    uint64_t PmA01Target;
+    uint64_t PmEpbPrevious;
+    uint8_t PmA01Changed;
+    uint8_t PmEpbChanged;
 } SOCKET;
 
 typedef struct {
@@ -224,6 +229,51 @@ static STAGE SetC1e(SOCKET *socket)
     return ReadMsr(MSR_POWER_CTL) == target ? Applied : ReadbackFailed;
 }
 
+/* Clears the performance-limit bits requested by the mod policy and programs
+   Energy Performance Bias and the workload hint. */
+static STAGE SetPmPolicy(SOCKET *socket)
+{
+    uint8_t policy = mSetupBoot.PowerCtlPolicy;
+    uint8_t epb = mSetupBoot.Epb;
+    uint8_t workload = mSetupBoot.Workload;
+    socket->PmA01Changed = 0;
+    socket->PmEpbChanged = 0;
+    if (policy) {
+        uint64_t current = ReadMsr(MSR_POWER_CTL);
+        uint64_t target = current & ~(PERF_P_LIMIT | ENERGY_EFFICIENT_TURBO |
+            POWER_PERFORMANCE_SWITCH | PKG_CSTATE_LATENCY_NEG);
+        if (target != current) {
+            if (!socket->C1eChanged) {
+                socket->C1ePrevious = current;
+                socket->C1eChanged = 1;
+            }
+            socket->C1eTarget = target;
+            WriteMsr(MSR_POWER_CTL, target);
+            if (ReadMsr(MSR_POWER_CTL) != target) return ReadbackFailed;
+        }
+    }
+    if (epb || workload) {
+        uint64_t current = ReadMsr(MSR_EPB_CONTROL);
+        uint64_t target = current;
+        if (epb) target = (target & ~(UINT64_C(0xF) << 3)) | ((uint64_t)(epb - 1) << 3);
+        if (workload) target = (target & ~UINT64_C(7)) | (uint64_t)(workload - 1);
+        if (target != current) {
+            socket->PmA01Previous = current;
+            socket->PmA01Target = target;
+            socket->PmA01Changed = 1;
+            WriteMsr(MSR_EPB_CONTROL, target);
+            if (ReadMsr(MSR_EPB_CONTROL) != target) return ReadbackFailed;
+        }
+        if (epb) {
+            socket->PmEpbPrevious = ReadMsr(MSR_EPB);
+            socket->PmEpbChanged = 1;
+            WriteMsr(MSR_EPB, (uint64_t)(epb - 1));
+            if ((ReadMsr(MSR_EPB) & UINT64_C(0xF)) != (uint64_t)(epb - 1)) return ReadbackFailed;
+        }
+    }
+    return Applied;
+}
+
 static void EFIAPI ApplySocket(void *context)
 {
     SOCKET *socket = context;
@@ -262,6 +312,8 @@ static void EFIAPI ApplySocket(void *context)
     if (socket->Stage != Applied) return;
     socket->Stage = SetC1e(socket);
     if (socket->Stage != Applied) return;
+    socket->Stage = SetPmPolicy(socket);
+    if (socket->Stage != Applied) return;
     uint64_t current[3];
     ReadLimits(current, socket->CoreCount);
     socket->Changed |= current[0] != target[0] || current[1] != target[1] || current[2] != target[2];
@@ -288,6 +340,14 @@ static void EFIAPI RestoreSocket(void *context)
     if (socket->C1eChanged) {
         WriteMsr(MSR_POWER_CTL, socket->C1ePrevious);
         powerRestored = powerRestored && ReadMsr(MSR_POWER_CTL) == socket->C1ePrevious;
+    }
+    if (socket->PmA01Changed) {
+        WriteMsr(MSR_EPB_CONTROL, socket->PmA01Previous);
+        powerRestored = powerRestored && ReadMsr(MSR_EPB_CONTROL) == socket->PmA01Previous;
+    }
+    if (socket->PmEpbChanged) {
+        WriteMsr(MSR_EPB, socket->PmEpbPrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_EPB) == socket->PmEpbPrevious;
     }
     ReadLimits(current, socket->CoreCount);
     if (SetLimits(current, socket->Previous, socket->CoreCount) && uvRestored)

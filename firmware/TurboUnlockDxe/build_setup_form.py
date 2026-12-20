@@ -88,7 +88,7 @@ def generate(output):
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
-    variable_size = 48  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
+    variable_size = 52  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
     forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
     forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
     forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
@@ -138,6 +138,14 @@ def generate(output):
     forms += one_of(43, "CPU C1E",
         "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
         ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 0)
+    forms += one_of(48, "MSR 0x1FC policy",
+        "Clear: clears PERF_P_LIMIT, Energy Efficient Turbo, Power/Performance Switch and Package C-state latency negotiation (the third-party mod preset). Unchanged leaves the register as is.",
+        ((0, "Unchanged"), (1, "Clear")), 0)
+    forms += numeric(49, "EPB (1..16 = bias 0..15, 0 = unchanged)",
+        "Energy Performance Bias: 1 means performance, 16 means maximum power saving. Zero leaves it unchanged.",
+        16)
+    forms += numeric(50, "Workload Configuration (1..8 = 0..7, 0 = unchanged)",
+        "Workload hint for the uncore heuristics. Zero leaves it unchanged.", 8)
     forms += numeric2(46, "IccMax (1/4 A)",
         f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
         int(constants["SETUP_ICC_LIMIT"]))

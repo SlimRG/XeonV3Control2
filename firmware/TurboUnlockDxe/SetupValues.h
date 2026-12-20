@@ -36,10 +36,13 @@ typedef struct {
     uint8_t Vccin[2]; /* SVID setpoint in 1/1024 V, little-endian; 0 = not configured */
     uint8_t IccMax[2]; /* package current limit in 1/4 A, little-endian; 0 = unchanged */
     uint8_t C1e; /* 0 = unchanged, 1 = enable, 2 = disable */
+    uint8_t PowerCtlPolicy; /* 0 = unchanged, 1 = clear PERF_P_LIMIT/EET/P-P switch/PkgCState latency */
+    uint8_t Epb; /* 0 = unchanged, 1..16 sets EPB 0..15 */
+    uint8_t Workload; /* 0 = unchanged, 1..8 sets 0xA01[2:0] to 0..7 */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
-    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 48,
+    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 52,
     "Setup variable layout");
 
 static const EFI_GUID mSetupGuid = SETUP_GUID;
@@ -72,7 +75,7 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
     uint16_t shortLimit = SetupWord(settings->ShortLimit);
     if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
         settings->BugFivr > 1 || settings->PowerMask > 3 || SetupWord(settings->IccMax) > SETUP_ICC_LIMIT ||
-        settings->C1e > 2)
+        settings->C1e > 2 || settings->PowerCtlPolicy > 1 || settings->Epb > 16 || settings->Workload > 8)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;

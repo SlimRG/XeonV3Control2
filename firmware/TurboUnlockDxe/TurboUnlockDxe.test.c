@@ -17,7 +17,7 @@
 
 typedef struct {
     uint32_t Signature, Microcode;
-    uint64_t FlexRatio, PlatformInfo, Mailbox, Mailbox3, Limits[3], Uncore, Rapl, RaplUnits, Icc, PowerCtl;
+    uint64_t FlexRatio, PlatformInfo, Mailbox, Mailbox3, Limits[3], Uncore, Rapl, RaplUnits, Icc, PowerCtl, A01, Epb;
     uint8_t Ratio;
     unsigned Writes;
     uint32_t Uv[UV_DOMAIN_COUNT];
@@ -178,6 +178,8 @@ static uint64_t ReadMsr(uint32_t index)
     if (index == MSR_PACKAGE_POWER_LIMIT) return cpu->Rapl;
     if (index == MSR_PKG_CURRENT_LIMIT) return cpu->Icc;
     if (index == MSR_POWER_CTL) return cpu->PowerCtl;
+    if (index == MSR_EPB_CONTROL) return cpu->A01;
+    if (index == MSR_EPB) return cpu->Epb;
     if (index == MSR_RAPL_POWER_UNIT) return cpu->RaplUnits;
     assert(index >= MSR_TURBO_RATIO_LIMIT && index <= MSR_TURBO_RATIO_LIMIT + 2);
     return cpu->Limits[index - MSR_TURBO_RATIO_LIMIT];
@@ -190,6 +192,8 @@ static void WriteMsr(uint32_t index, uint64_t value)
     if (index == MSR_PACKAGE_POWER_LIMIT) { cpu->Rapl = value; return; }
     if (index == MSR_PKG_CURRENT_LIMIT) { cpu->Icc = value; return; }
     if (index == MSR_POWER_CTL) { cpu->PowerCtl = value; return; }
+    if (index == MSR_EPB_CONTROL) { cpu->A01 = value; return; }
+    if (index == MSR_EPB) { cpu->Epb = value; return; }
     if (index == MSR_UNCORE_RATIO_LIMIT) { cpu->Uncore = value; return; }
     if (index == MSR_FLEX_RATIO) { cpu->FlexRatio = value; return; }
     if (index == MSR_OC_MAILBOX) {
@@ -1534,6 +1538,23 @@ int main(void)
     cpus[0].PowerCtl = cpus[1].PowerCtl = UINT64_C(0x00000000000000A0);
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].PowerCtl & C1E_ENABLE) != 0);
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.PowerCtlPolicy = 1; /* clear the performance-limit bits */
+    savedSettings.Epb = 1; /* bias 0 = performance */
+    savedSettings.Workload = 2; /* hint 1 */
+    useVariables = variablePresent = 1;
+    cpus[0].PowerCtl = cpus[1].PowerCtl = UINT64_C(0x2904005B);
+    cpus[0].A01 = cpus[1].A01 = 0;
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) {
+        assert((cpus[socket].PowerCtl & (PERF_P_LIMIT | POWER_PERFORMANCE_SWITCH |
+            ENERGY_EFFICIENT_TURBO | PKG_CSTATE_LATENCY_NEG)) == 0);
+        assert((cpus[socket].A01 & 7) == 1 && ((cpus[socket].A01 >> 3) & 0xF) == 0);
+        assert(cpus[socket].Epb == 0);
+    }
+    savedSettings = mSetupDefaults;
+    useVariables = variablePresent = 0;
     savedSettings = mSetupDefaults;
     useVariables = variablePresent = 0;
     for (size_t sockets = 1; sockets <= 4; ++sockets) {
