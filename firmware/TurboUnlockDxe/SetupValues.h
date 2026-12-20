@@ -9,6 +9,7 @@
 #define SETUP_SA_LIMIT 60
 #define SETUP_POWER_LIMIT 4095
 #define SETUP_TAU_LIMIT 127
+#define SETUP_ICC_LIMIT 8191
 #define SETUP_V1_SIZE 36
 
 enum { UvImage, UvOff, UvAll, UvPerSocket };
@@ -33,6 +34,7 @@ typedef struct {
     uint8_t BugFivr; /* 0 disables Bug FIVR, 1 enables it with the Setup VCCIN setpoint */
     uint8_t PowerMask; /* bit0 enforces PL1, bit1 enforces PL2; 0 keeps both enabled */
     uint8_t Vccin[2]; /* SVID setpoint in 1/1024 V, little-endian; 0 = not configured */
+    uint8_t IccMax[2]; /* package current limit in 1/4 A, little-endian; 0 = unchanged */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
@@ -68,7 +70,7 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
     uint16_t longLimit = SetupWord(settings->LongLimit);
     uint16_t shortLimit = SetupWord(settings->ShortLimit);
     if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
-        settings->BugFivr > 1 || settings->PowerMask > 3)
+        settings->BugFivr > 1 || settings->PowerMask > 3 || SetupWord(settings->IccMax) > SETUP_ICC_LIMIT)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;

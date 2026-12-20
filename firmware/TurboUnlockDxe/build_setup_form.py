@@ -135,6 +135,9 @@ def generate(output):
     forms += one_of(42, "PL1/PL2 control",
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
+    forms += numeric2(46, "IccMax (1/4 A)",
+        f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
+        int(constants["SETUP_ICC_LIMIT"]))
     forms += heading(" ") + heading("BOOT APPEARANCE")
     forms += one_of(4, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
                     ((0, "Full"), (1, "Compact")), 0)

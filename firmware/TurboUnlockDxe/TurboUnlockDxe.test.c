@@ -17,7 +17,7 @@
 
 typedef struct {
     uint32_t Signature, Microcode;
-    uint64_t FlexRatio, PlatformInfo, Mailbox, Mailbox3, Limits[3], Uncore, Rapl, RaplUnits;
+    uint64_t FlexRatio, PlatformInfo, Mailbox, Mailbox3, Limits[3], Uncore, Rapl, RaplUnits, Icc;
     uint8_t Ratio;
     unsigned Writes;
     uint32_t Uv[UV_DOMAIN_COUNT];
@@ -176,6 +176,7 @@ static uint64_t ReadMsr(uint32_t index)
     if (index == MSR_PLATFORM_INFO) return cpu->PlatformInfo;
     if (index == MSR_UNCORE_RATIO_LIMIT) return cpu->Uncore;
     if (index == MSR_PACKAGE_POWER_LIMIT) return cpu->Rapl;
+    if (index == MSR_PKG_CURRENT_LIMIT) return cpu->Icc;
     if (index == MSR_RAPL_POWER_UNIT) return cpu->RaplUnits;
     assert(index >= MSR_TURBO_RATIO_LIMIT && index <= MSR_TURBO_RATIO_LIMIT + 2);
     return cpu->Limits[index - MSR_TURBO_RATIO_LIMIT];
@@ -186,6 +187,7 @@ static void WriteMsr(uint32_t index, uint64_t value)
     TEST_CPU *cpu = &cpus[processors[running].Package];
     if (index == MSR_BIOS_SIGN_ID) { assert(value == 0); return; }
     if (index == MSR_PACKAGE_POWER_LIMIT) { cpu->Rapl = value; return; }
+    if (index == MSR_PKG_CURRENT_LIMIT) { cpu->Icc = value; return; }
     if (index == MSR_UNCORE_RATIO_LIMIT) { cpu->Uncore = value; return; }
     if (index == MSR_FLEX_RATIO) { cpu->FlexRatio = value; return; }
     if (index == MSR_OC_MAILBOX) {
@@ -1496,6 +1498,25 @@ int main(void)
     savedSettings = mSetupDefaults;
     useVariables = variablePresent = 0;
     mSetupBoot = mSetupDefaults;
+    /* IccMax is written into 0x601 and skipped when the MSR is locked. */
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.IccMax[0] = 0x00;
+    savedSettings.IccMax[1] = 0x08; /* 2048 / 4 = 512 A */
+    useVariables = variablePresent = 1;
+    cpus[0].Icc = cpus[1].Icc = UINT64_C(0x0000000000000580);
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].Icc == UINT64_C(0x800));
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.IccMax[0] = 0x00;
+    savedSettings.IccMax[1] = 0x08;
+    useVariables = variablePresent = 1;
+    cpus[0].Icc = cpus[1].Icc = UINT64_C(0x80000580); /* locked */
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].Icc == UINT64_C(0x80000580));
+    savedSettings = mSetupDefaults;
+    useVariables = variablePresent = 0;
     for (size_t sockets = 1; sockets <= 4; ++sockets) {
         Reset(sockets);
         Boot(1);

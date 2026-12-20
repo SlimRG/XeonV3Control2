@@ -54,6 +54,8 @@ typedef struct {
     uint64_t PowerPrevious;
     uint64_t PowerTarget;
     uint8_t PowerChanged;
+    uint64_t IccPrevious;
+    uint8_t IccChanged;
 } SOCKET;
 
 typedef struct {
@@ -185,6 +187,21 @@ static STAGE SetPowerLimits(SOCKET *socket)
     return socket->RaplLimit == target ? Applied : ReadbackFailed;
 }
 
+/* Applies the Setup IccMax, preserving the time window and lock state. */
+static STAGE SetIccMax(SOCKET *socket)
+{
+    uint32_t requested = SetupWord(mSetupBoot.IccMax);
+    socket->IccChanged = 0;
+    if (requested == 0) return Applied;
+    socket->IccPrevious = ReadMsr(MSR_PKG_CURRENT_LIMIT);
+    if ((socket->IccPrevious & ICC_LOCK) != 0) return Applied;
+    uint64_t target = (socket->IccPrevious & ~ICC_MAX_MASK) | (requested & ICC_MAX_MASK);
+    if (target == socket->IccPrevious) return Applied;
+    WriteMsr(MSR_PKG_CURRENT_LIMIT, target);
+    socket->IccChanged = 1;
+    return ReadMsr(MSR_PKG_CURRENT_LIMIT) == target ? Applied : ReadbackFailed;
+}
+
 static void EFIAPI ApplySocket(void *context)
 {
     SOCKET *socket = context;
@@ -219,6 +236,8 @@ static void EFIAPI ApplySocket(void *context)
     /* RAPL package limits: applied before the ratio so a rejected write rolls back. */
     socket->Stage = SetPowerLimits(socket);
     if (socket->Stage != Applied) return;
+    socket->Stage = SetIccMax(socket);
+    if (socket->Stage != Applied) return;
     uint64_t current[3];
     ReadLimits(current, socket->CoreCount);
     socket->Changed |= current[0] != target[0] || current[1] != target[1] || current[2] != target[2];
@@ -237,6 +256,10 @@ static void EFIAPI RestoreSocket(void *context)
     if (socket->PowerChanged) {
         WriteMsr(MSR_PACKAGE_POWER_LIMIT, socket->PowerPrevious);
         powerRestored = ReadMsr(MSR_PACKAGE_POWER_LIMIT) == socket->PowerPrevious;
+    }
+    if (socket->IccChanged) {
+        WriteMsr(MSR_PKG_CURRENT_LIMIT, socket->IccPrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_PKG_CURRENT_LIMIT) == socket->IccPrevious;
     }
     ReadLimits(current, socket->CoreCount);
     if (SetLimits(current, socket->Previous, socket->CoreCount) && uvRestored)
