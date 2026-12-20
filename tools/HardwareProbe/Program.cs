@@ -40,6 +40,11 @@ if (args is ["--ring"])
     return ReadRing();
 }
 
+if (args is ["--power-ctl"])
+{
+    return ReadPowerCtl();
+}
+
 if (args is ["--compare-power", var beforePath, var afterPath])
 {
     return ComparePower(beforePath, afterPath);
@@ -291,6 +296,44 @@ static int ReadRatioNow()
             }
         }
 
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int ReadPowerCtl()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong value = driver.ReadVoltageMsr(0x1FC);
+                    return new
+                    {
+                        PackageId = package.Id,
+                        Raw = $"0x{value:X16}",
+                        C1eEnabled = (value & (1UL << 1)) != 0,
+                        PerfPLimit = (value & 1) != 0,
+                        EnergyEfficientTurbo = (value & (1UL << 19)) != 0,
+                        PowerPerformanceSwitch = (value & (1UL << 24)) != 0,
+                        PkgCStateLatencyNegotiation = (value & (1UL << 30)) != 0
+                    };
+                }));
+            }
+        }
         Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
         return ProbePolicy.SuccessExitCode;
     }
