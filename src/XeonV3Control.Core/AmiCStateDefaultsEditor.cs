@@ -45,7 +45,7 @@ internal static class AmiCStateDefaultsEditor
         ("Long Dur Pwr Limit", 250),
         ("Long Dur Time Window", 56),
         ("Short Dur Pwr Limit", 300),
-        ("Current limitation in 1/8 A increments", KeepCurrent),
+        ("Current limitation in 1/8 A increments", 2048),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
 
