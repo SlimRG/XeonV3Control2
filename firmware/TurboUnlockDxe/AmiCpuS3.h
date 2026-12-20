@@ -405,6 +405,11 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PKG_CURRENT_LIMIT, .Width = 64,
                 .Value = socket->IccTarget};
         }
+        /* C1E: same capacity rule as IccMax. */
+        if (socket->C1eChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_POWER_CTL, .Width = 64,
+                .Value = socket->C1eTarget};
+        }
         /* SA offset: replay the mailbox write the PCU rejects from a later context. */
         if (socket->UvSaRequested != 0) {
             uint32_t target = (socket->UvSaPrevious & ~UV_MASK) | UvEncode(socket->UvSaRequested);

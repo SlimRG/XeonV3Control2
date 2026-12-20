@@ -135,6 +135,9 @@ def generate(output):
     forms += one_of(42, "PL1/PL2 control",
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
+    forms += one_of(43, "CPU C1E",
+        "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
+        ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 0)
     forms += numeric2(46, "IccMax (1/4 A)",
         f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
         int(constants["SETUP_ICC_LIMIT"]))

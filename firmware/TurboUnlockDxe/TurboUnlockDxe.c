@@ -57,6 +57,9 @@ typedef struct {
     uint64_t IccPrevious;
     uint64_t IccTarget;
     uint8_t IccChanged;
+    uint64_t C1ePrevious;
+    uint64_t C1eTarget;
+    uint8_t C1eChanged;
 } SOCKET;
 
 typedef struct {
@@ -204,6 +207,23 @@ static STAGE SetIccMax(SOCKET *socket)
     return ReadMsr(MSR_PKG_CURRENT_LIMIT) == target ? Applied : ReadbackFailed;
 }
 
+/* Applies the Setup C1E choice to MSR_POWER_CTL bit 1. */
+static STAGE SetC1e(SOCKET *socket)
+{
+    uint8_t requested = mSetupBoot.C1e;
+    socket->C1eChanged = 0;
+    if (requested == 0) return Applied;
+    socket->C1ePrevious = ReadMsr(MSR_POWER_CTL);
+    uint64_t target = requested == 1
+        ? socket->C1ePrevious | C1E_ENABLE
+        : socket->C1ePrevious & ~C1E_ENABLE;
+    if (target == socket->C1ePrevious) return Applied;
+    WriteMsr(MSR_POWER_CTL, target);
+    socket->C1eTarget = target;
+    socket->C1eChanged = 1;
+    return ReadMsr(MSR_POWER_CTL) == target ? Applied : ReadbackFailed;
+}
+
 static void EFIAPI ApplySocket(void *context)
 {
     SOCKET *socket = context;
@@ -240,6 +260,8 @@ static void EFIAPI ApplySocket(void *context)
     if (socket->Stage != Applied) return;
     socket->Stage = SetIccMax(socket);
     if (socket->Stage != Applied) return;
+    socket->Stage = SetC1e(socket);
+    if (socket->Stage != Applied) return;
     uint64_t current[3];
     ReadLimits(current, socket->CoreCount);
     socket->Changed |= current[0] != target[0] || current[1] != target[1] || current[2] != target[2];
@@ -262,6 +284,10 @@ static void EFIAPI RestoreSocket(void *context)
     if (socket->IccChanged) {
         WriteMsr(MSR_PKG_CURRENT_LIMIT, socket->IccPrevious);
         powerRestored = powerRestored && ReadMsr(MSR_PKG_CURRENT_LIMIT) == socket->IccPrevious;
+    }
+    if (socket->C1eChanged) {
+        WriteMsr(MSR_POWER_CTL, socket->C1ePrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_POWER_CTL) == socket->C1ePrevious;
     }
     ReadLimits(current, socket->CoreCount);
     if (SetLimits(current, socket->Previous, socket->CoreCount) && uvRestored)
