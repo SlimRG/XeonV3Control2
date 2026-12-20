@@ -570,6 +570,7 @@ public sealed class TurboCheckDriverTests
             "Long Power Limit Override", "Short Duration Power Limit Enable",
             "Current Limitation",
             "Long Dur Pwr Limit", "Long Dur Time Window", "Short Dur Pwr Limit",
+            "Current limitation in 1/8 A increments",
             "FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE"
         }, TurboBoostSetupImageUpdater.ManagedSettings.ToArray());
     }

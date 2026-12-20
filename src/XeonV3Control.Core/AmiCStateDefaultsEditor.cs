@@ -38,11 +38,14 @@ internal static class AmiCStateDefaultsEditor
     ];
 
     // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.
+    // KeepCurrent leaves the stored value untouched.
+    internal const ushort KeepCurrent = 0xFFFF;
     private static readonly (string Prompt, ushort Desired)[] NumericSettings =
     [
         ("Long Dur Pwr Limit", 250),
         ("Long Dur Time Window", 56),
         ("Short Dur Pwr Limit", 300),
+        ("Current limitation in 1/8 A increments", KeepCurrent),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
 
@@ -96,6 +99,10 @@ internal static class AmiCStateDefaultsEditor
         {
             foreach (Setting item in layout.Settings)
             {
+                if (item.Numeric && item.Desired == KeepCurrent)
+                {
+                    continue; // the platform's stored current limit is kept
+                }
                 int at = store.VariableDataOffset + item.Offset;
                 if (item.Width == 1)
                 {
@@ -629,7 +636,7 @@ internal static class AmiCStateDefaultsEditor
                     ushort minimum = width == 1 ? op[14] : ReadUInt16(op[14..]);
                     ushort maximum = width == 1 ? op[15] : ReadUInt16(op[16..]);
                     ushort desired = NumericSettings[index].Desired;
-                    if (minimum > maximum || desired < minimum || desired > maximum)
+                    if (desired != KeepCurrent && (minimum > maximum || desired < minimum || desired > maximum))
                     {
                         continue;
                     }
