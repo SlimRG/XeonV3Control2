@@ -10,6 +10,7 @@ public sealed record TurboBoostSetupPlan(
     TurboBoostCStateDefaults CStateDefaults,
     string Reason)
 {
+    public int IccMax { get; init; } = 2048;
     public bool RemovesCpuPatch => CpuPatchCount != 0;
     public bool UpdatesCStates => CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate;
 
@@ -36,7 +37,8 @@ public static class TurboBoostSetupImageUpdater
     public static TurboBoostSetupPlan Plan(
         ReadOnlySpan<byte> source,
         BiosImage image,
-        CancellationToken token = default)
+        CancellationToken token = default,
+        int iccMax = 2048)
     {
         token.ThrowIfCancellationRequested();
         TurboCheckDriverPlan driverPlan = TurboCheckDriverImageUpdater.Plan(
@@ -79,7 +81,10 @@ public static class TurboBoostSetupImageUpdater
             image.CStateDefaults == TurboBoostCStateDefaults.Configured
             ? TurboCheckDriverReason.AlreadyCurrent
             : TurboCheckDriverReason.None;
-        return new(image.Sha256, patchCount, removablePatchCount, driverPlan, image.CStateDefaults, reason);
+        return new(image.Sha256, patchCount, removablePatchCount, driverPlan, image.CStateDefaults, reason)
+        {
+            IccMax = iccMax
+        };
     }
 
     /// <summary>Returns a modified copy. The input span is never mutated.</summary>
@@ -146,7 +151,7 @@ public static class TurboBoostSetupImageUpdater
 
         if (updatedImage.CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate)
         {
-            updated = AmiCStateDefaultsEditor.Apply(updated, updatedImage, token);
+            updated = AmiCStateDefaultsEditor.Apply(updated, updatedImage, token, requestedPlan.IccMax);
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
             ValidatePreparationStage(source, sourceImage, updated, updatedImage);
         }

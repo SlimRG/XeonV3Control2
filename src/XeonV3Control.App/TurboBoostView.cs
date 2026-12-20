@@ -7,6 +7,8 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    private int iccMax = 2048;
+
     private void ShowTurboBoostOverview(BiosImage image)
     {
         StackPanel card = Card(Results, text["TurboBoostOverview"]);
@@ -193,6 +195,16 @@ public sealed partial class MainWindow
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
         };
         card.Children.Add(TurboBoostCStateRequirements(image.CStateDefaults, image.PackageCStateSkipped));
+        var iccBox = new NumberBox
+        {
+            Header = text["TurboBoostIccMax"],
+            Minimum = 0,
+            Maximum = 8191,
+            Value = iccMax,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        iccBox.ValueChanged += (_, e) => iccMax = double.IsNaN(e.NewValue) ? 2048 : (int)e.NewValue;
+        card.Children.Add(iccBox);
         bool? supportsS3 = TurboBoostUnlockImageUpdater.InstalledDriverSupportsS3(image);
         if (supportsS3.HasValue)
             AddRow(card, text["TurboBoostUnlockInstalledVariant"], DescribeUnlockVariant(supportsS3.Value));
@@ -400,7 +412,7 @@ public sealed partial class MainWindow
             if (request == TurboCheckDriverRequest.EnsureCurrent)
             {
                 TurboBoostSetupPlan setupPlan = await Task.Run(
-                    () => TurboBoostSetupImageUpdater.Plan(bytes, sourceImage, token), token);
+                    () => TurboBoostSetupImageUpdater.Plan(bytes, sourceImage, token, iccMax), token);
                 if (!setupPlan.CanExecute)
                 {
                     if (setupPlan.Reason == TurboCheckDriverReason.AlreadyCurrent)

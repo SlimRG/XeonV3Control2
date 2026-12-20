@@ -40,12 +40,13 @@ internal static class AmiCStateDefaultsEditor
     // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.
     // KeepCurrent leaves the stored value untouched.
     internal const ushort KeepCurrent = 0xFFFF;
+    internal const string IccPrompt = "Current limitation in 1/8 A increments";
     private static readonly (string Prompt, ushort Desired)[] NumericSettings =
     [
         ("Long Dur Pwr Limit", 250),
         ("Long Dur Time Window", 56),
         ("Short Dur Pwr Limit", 300),
-        ("Current limitation in 1/8 A increments", 2048),
+        (IccPrompt, 2048),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
 
@@ -82,9 +83,9 @@ internal static class AmiCStateDefaultsEditor
             : layout.Configured ? TurboBoostCStateDefaults.Configured : TurboBoostCStateDefaults.NeedsUpdate;
     }
 
-    internal static byte[] Apply(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token)
+    internal static byte[] Apply(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token, int iccMax = 2048)
     {
-        if (!TryLocate(image, bios, token, out Layout? layout, out _))
+        if (!TryLocate(image, bios, token, out Layout? layout, out _, iccMax: iccMax))
         {
             throw new InvalidDataException(OperationError.TurboBoostCStateUnsupported);
         }
@@ -189,7 +190,7 @@ internal static class AmiCStateDefaultsEditor
     private static bool TryLocate(
         ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Layout? layout,
-        out bool packageCStateSkipped, LzmaFirmwareVolume? nested = null)
+        out bool packageCStateSkipped, LzmaFirmwareVolume? nested = null, int iccMax = 2048)
     {
         layout = null;
         packageCStateSkipped = false;
@@ -211,9 +212,9 @@ internal static class AmiCStateDefaultsEditor
             ReadOnlySpan<byte> fileData = image.Slice(platform.Offset, platform.Size);
             decoded = AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
                     fileData, token, out byte[] expanded, out _, out _, out _) &&
-                TryReadHii(expanded, token, out variable, out settings, out packageCStateSkipped);
+                TryReadHii(expanded, token, out variable, out settings, out packageCStateSkipped, iccMax);
             if (!decoded && TryReadHii(
-                    fileData[platform.HeaderSize..], token, out variable, out settings, out bool rawSkipped))
+                    fileData[platform.HeaderSize..], token, out variable, out settings, out bool rawSkipped, iccMax))
             {
                 // The HII package is embedded in the module's own sections (for example the
                 // PE32), so the settings are patched in place instead of re-encoding a stream.
@@ -229,7 +230,7 @@ internal static class AmiCStateDefaultsEditor
             if (ambiguous) return false;
             if ((nested is not null || LzmaFirmwareVolume.TryOpen(image, bios, token, out nested)) &&
                 TryReadNestedPlatform(nested!, token, out platform, out formsOffset, out variable, out settings,
-                    out packageCStateSkipped))
+                    out packageCStateSkipped, iccMax))
             {
                 platformVolume = nested!.Volume;
                 decoded = true;
@@ -251,7 +252,7 @@ internal static class AmiCStateDefaultsEditor
             platformVolume = hinted.Volume;
             if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
                     image.Slice(platform.Offset, platform.Size), token, out byte[] hintedExpanded, out _, out _, out _) ||
-                !TryReadHii(hintedExpanded, token, out variable, out settings, out packageCStateSkipped))
+                !TryReadHii(hintedExpanded, token, out variable, out settings, out packageCStateSkipped, iccMax))
             {
                 return false;
             }
@@ -317,7 +318,8 @@ internal static class AmiCStateDefaultsEditor
 
     private static bool TryReadNestedPlatform(
         LzmaFirmwareVolume nested, CancellationToken token, out UefiFfsFileLocation platform,
-        out int formsOffset, out Variable variable, out Setting[] settings, out bool packageCStateSkipped)
+        out int formsOffset, out Variable variable, out Setting[] settings, out bool packageCStateSkipped,
+        int iccMax)
     {
         platform = default;
         formsOffset = 0;
@@ -354,7 +356,8 @@ internal static class AmiCStateDefaultsEditor
         if (data.Length < compressionHeaderSize ||
             data[UefiPiCode.CompressionUncompressedLengthBytes] != UefiPiCode.CompressionNone ||
             BinaryPrimitives.ReadUInt32LittleEndian(data) != data.Length - compressionHeaderSize ||
-            !TryReadHii(data[compressionHeaderSize..], token, out variable, out settings, out packageCStateSkipped))
+            !TryReadHii(data[compressionHeaderSize..], token, out variable, out settings, out packageCStateSkipped,
+                iccMax))
         {
             return false;
         }
@@ -511,7 +514,7 @@ internal static class AmiCStateDefaultsEditor
 
     private static bool TryReadHii(
         ReadOnlySpan<byte> expanded, CancellationToken token, out Variable variable, out Setting[] settings,
-        out bool packageCStateSkipped)
+        out bool packageCStateSkipped, int iccMax)
     {
         variable = default;
         settings = [];
@@ -520,7 +523,7 @@ internal static class AmiCStateDefaultsEditor
         while (TryFindForms(expanded, ref cursor, token, out var forms, out int offset, out var strings))
         {
             bool accepted = TryReadForms(forms, offset, strings,
-                out Variable candidate, out Setting[] found, out bool skipped);
+                out Variable candidate, out Setting[] found, out bool skipped, iccMax);
             if (!accepted)
             {
                 continue;
@@ -538,7 +541,7 @@ internal static class AmiCStateDefaultsEditor
 
     private static bool TryReadForms(
         ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings, out Variable variable,
-        out Setting[] settings, out bool packageCStateSkipped)
+        out Setting[] settings, out bool packageCStateSkipped, int iccMax)
     {
         variable = default;
         settings = [];
@@ -635,7 +638,8 @@ internal static class AmiCStateDefaultsEditor
                     }
                     ushort minimum = width == 1 ? op[14] : ReadUInt16(op[14..]);
                     ushort maximum = width == 1 ? op[15] : ReadUInt16(op[16..]);
-                    ushort desired = NumericSettings[index].Desired;
+                    ushort desired = NumericSettings[index].Prompt == IccPrompt
+                        ? (ushort)iccMax : NumericSettings[index].Desired;
                     if (desired != KeepCurrent && (minimum > maximum || desired < minimum || desired > maximum))
                     {
                         continue;
