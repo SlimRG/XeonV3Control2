@@ -55,6 +55,7 @@ typedef struct {
     uint64_t PowerTarget;
     uint8_t PowerChanged;
     uint64_t IccPrevious;
+    uint64_t IccTarget;
     uint8_t IccChanged;
 } SOCKET;
 
@@ -197,6 +198,7 @@ static STAGE SetIccMax(SOCKET *socket)
     if ((socket->IccPrevious & ICC_LOCK) != 0) return Applied;
     uint64_t target = (socket->IccPrevious & ~ICC_MAX_MASK) | (requested & ICC_MAX_MASK);
     if (target == socket->IccPrevious) return Applied;
+    socket->IccTarget = target;
     WriteMsr(MSR_PKG_CURRENT_LIMIT, target);
     socket->IccChanged = 1;
     return ReadMsr(MSR_PKG_CURRENT_LIMIT) == target ? Applied : ReadbackFailed;

@@ -400,6 +400,11 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PACKAGE_POWER_LIMIT, .Width = 64,
                 .Value = socket->RaplLimit};
         }
+        /* IccMax: appended only when the owner table still has room. */
+        if (socket->IccChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PKG_CURRENT_LIMIT, .Width = 64,
+                .Value = socket->IccTarget};
+        }
         /* SA offset: replay the mailbox write the PCU rejects from a later context. */
         if (socket->UvSaRequested != 0) {
             uint32_t target = (socket->UvSaPrevious & ~UV_MASK) | UvEncode(socket->UvSaRequested);
