@@ -72,8 +72,8 @@ def generate(output):
     def numeric(offset, name, help_text, maximum):
         return opcode(0x07, question(offset, name, help_text) + pack("BBBB", 0x10, 0, maximum, 1))
 
-    def numeric2(offset, name, help_text, maximum):
-        return opcode(0x07, question(offset, name, help_text) + pack("BHHH", 0x11, 0, maximum, 1))
+    def numeric2(offset, name, help_text, maximum, minimum=0):
+        return opcode(0x07, question(offset, name, help_text) + pack("BHHH", 0x11, minimum, maximum, 1))
 
     def reductions(offset, label):        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
             "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.") +
@@ -88,7 +88,7 @@ def generate(output):
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
-    variable_size = 44  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
+    variable_size = 48  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
     forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
     forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
     forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
@@ -128,8 +128,10 @@ def generate(output):
         f"PL1 averaging window in seconds (0 leaves the register unchanged, maximum {constants['SETUP_TAU_LIMIT']}).",
         int(constants["SETUP_TAU_LIMIT"]))
     forms += one_of(41, "Bug FIVR",
-        "Automatic follows the image profile. Enabled applies the profile's VCCIN setpoint even when the profile does not request it; Disabled turns it off.",
-        ((0, "Automatic"), (1, "Enabled"), (2, "Disabled")), 0)
+        "Enabled applies the VCCIN setpoint below. Disabled leaves the FIVR setpoint untouched.",
+        ((0, "Disabled"), (1, "Enabled")), 0)
+    forms += numeric2(44, "VCCIN setpoint (1/1024 V)",
+        "SVID setpoint: 0x667-0x867 (1.600-2.100 V). Applied only when Bug FIVR is Enabled.", 0x867, 0x667)
     forms += one_of(42, "PL1/PL2 control",
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)

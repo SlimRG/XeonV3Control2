@@ -1399,16 +1399,13 @@ int main(void)
     Reset(3); Boot(0);
     for (size_t i = 0; i < 3; ++i) assert(cpus[i].Writes == 0 && cpus[i].Uv[0] == 0);
     mUvConfig.Count = 0;
-    for (size_t i = 0; i < 2; ++i) {
-        mUvConfig.Reserved[i] = 1;
-        Reset(2); Boot(0);
-        for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].Writes == 0);
-        mUvConfig.Reserved[i] = 0;
-    }
     /* Bug FIVR settings: the flag plus a setpoint drive the ser8989 mailbox order. */
-    mUvConfig.Reserved[0] = 1;
-    mUvConfig.Reserved[1] = 0x74D;
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) {
         assert(cpus[socket].SvidWrites == 1 && cpus[socket].SvidPayload == 0x8000074D);
@@ -1419,6 +1416,11 @@ int main(void)
         assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
     }
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     cpus[0].UnknownFault = cpus[1].UnknownFault = 1;
     Boot(0);
     /* An inconclusive 0x14 read is not a reason to drop the overclock. */
@@ -1428,28 +1430,42 @@ int main(void)
     }
     /* A definite "faults disabled" still blocks the apply and locks nothing. */
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     cpus[0].FaultsDisabled = cpus[1].FaultsDisabled = 1;
     Boot(1);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     /* A one-off SVID rejection is retried instead of failing the boot. */
-    mUvConfig.Reserved[0] = 1;
-    mUvConfig.Reserved[1] = 0x74D;
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     cpus[1].RejectSvidOnce = 1;
     Boot(0);
     assert(cpus[1].SvidWrites == 2);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
     /* A dispatch failure after the reachability pass must not lock the first socket. */
-    mUvConfig.Reserved[0] = 1;
-    mUvConfig.Reserved[1] = 0x74D;
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     failedLockAp = 0; /* processor 0 is the AP of the second socket in banner order */
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     /* A later socket failure rolls the first one back: no OC Lock may be left behind. */
-    mUvConfig.Reserved[0] = 1;
-    mUvConfig.Reserved[1] = 0x74D;
     Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
     cpus[1].RejectSvid = 1;
     Boot(1);
     ExpectActivation("Activate TurboBoost: CPU0 VCCIN unverified / CPU1 Bug FIVR write failed");
@@ -1458,16 +1474,25 @@ int main(void)
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
-    /* Bug FIVR can be toggled from Setup; the VCCIN setpoint still comes from the profile. */
+    /* Bug FIVR is a two-state Setup setting; its VCCIN setpoint comes from Setup. */
     Reset(2);
     savedSettings = mSetupDefaults;
-    savedSettings.BugFivr = 2; /* force off although the profile requests it */
+    savedSettings.BugFivr = 0; /* disabled: no SVID write */
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
     useVariables = variablePresent = 1;
-    mUvConfig.Reserved[0] = 1;
-    mUvConfig.Reserved[1] = 0x74D;
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 0);
-    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1; /* enabled: applies the Setup setpoint */
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) {
+        assert(cpus[socket].SvidWrites == 1 && cpus[socket].SvidPayload == 0x8000074D);
+    }
     savedSettings = mSetupDefaults;
     useVariables = variablePresent = 0;
     mSetupBoot = mSetupDefaults;

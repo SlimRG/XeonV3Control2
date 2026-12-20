@@ -17,7 +17,13 @@ static const volatile UV_CONFIG mUvConfig = {"SLIMRG_UV_CFG03", 0, {{0,{0,0},0}}
 #endif
 static int UvProbe(SOCKET *socket)
 {
-    uint32_t flags = mUvConfig.Reserved[0], setpoint = mUvConfig.Reserved[1];
+    uint32_t flags = 0, setpoint = SetupWord(mSetupBoot.Vccin);
+    if (mSetupBoot.BugFivr == 1) {
+        if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;
+        flags = 1;
+    } else {
+        setpoint = 0;
+    }
     socket->UvBugFivr = 0;
     socket->UvVccin = 0;
     socket->SvidAttempted = 0;
@@ -34,6 +40,10 @@ static int UvProbe(SOCKET *socket)
         }
         if (offsets != NULL)
             for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) socket->UvRequested[d] = -(int32_t)offsets[d];
+        if (flags) {
+            socket->UvBugFivr = 1;
+            socket->UvVccin = setpoint;
+        }
         return 1;
     }
     /* The image profile owns the VCCIN setpoint; Setup can only toggle Bug FIVR. */

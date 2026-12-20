@@ -30,12 +30,13 @@ typedef struct {
     uint8_t LongLimit[2];
     uint8_t ShortLimit[2];
     uint8_t Tau;
-    uint8_t BugFivr; /* 0 follows the image profile, 1 forces on, 2 forces off */
+    uint8_t BugFivr; /* 0 disables Bug FIVR, 1 enables it with the Setup VCCIN setpoint */
     uint8_t PowerMask; /* bit0 enforces PL1, bit1 enforces PL2; 0 keeps both enabled */
+    uint8_t Vccin[2]; /* SVID setpoint in 1/1024 V, little-endian; 0 = not configured */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
-    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 44,
+    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 48,
     "Setup variable layout");
 
 static const EFI_GUID mSetupGuid = SETUP_GUID;
@@ -67,7 +68,7 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
     uint16_t longLimit = SetupWord(settings->LongLimit);
     uint16_t shortLimit = SetupWord(settings->ShortLimit);
     if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
-        settings->BugFivr > 2 || settings->PowerMask > 3)
+        settings->BugFivr > 1 || settings->PowerMask > 3)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;
