@@ -269,8 +269,10 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
 {
     const SETUP_VALUES *values = &settings->Values;
     const uint8_t *offsets = NULL;
-    cpu->SaRequested = 0;
-    if (values->Undervolt == UvImage) {
+    for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) cpu->Requested[d] = 0;
+    cpu->SaRequested = -(int32_t)values->Reserved;
+    // The embedded profile supplies the defaults; Setup overrides them where set.
+    if (mProfile.Count) {
         if (mProfile.Count > MAX_SOCKETS) return 0;
         const volatile UV_ENTRY *match = NULL;
         for (size_t i = 0; i < mProfile.Count; ++i) {
@@ -287,15 +289,18 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
         // SA is programmed exactly like Core/Cache: read back, write, verify.
         cpu->SaRequested = (int32_t)match->Reserved;
         if (cpu->SaRequested < -SETUP_SA_LIMIT || cpu->SaRequested > 0) return 0;
-        return 1;
     }
     if (values->Undervolt == UvAll) offsets = values->All;
-    if (values->Undervolt == UvPerSocket)
+    else if (values->Undervolt == UvPerSocket)
         for (size_t i = 0; i < settings->Count; ++i)
             if (settings->PackageIds[i] == cpu->Id) offsets = values->Socket[i];
-    if (!offsets) return 0;
-    cpu->SaRequested = -(int32_t)values->Reserved;
-    for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) cpu->Requested[d] = -(int32_t)offsets[d];
+    if (offsets)
+        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
+            int32_t mv = -(int32_t)offsets[d];
+            if (!UvValid(mv, d)) return 0;
+            if (mv) cpu->Requested[d] = mv;
+        }
+    if (values->Reserved) cpu->SaRequested = -(int32_t)values->Reserved;
     return 1;
 }
 

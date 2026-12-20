@@ -253,8 +253,10 @@ static void TestSystemAgent(void)
     test.Settings.PackageIds[0] = test.Id[0];
     test.Settings.PackageIds[1] = test.Id[1] + 1;
     test.Settings.Values.Reserved = 20;
-    ExpectSkipped();
-    ExpectStage(S3DiagPackages, S3DiagSelectFail, 1);
+    // A per-socket mismatch falls back to the embedded profile defaults.
+    Resume();
+    ExpectStage(S3DiagDone, 0, 0);
+    assert(test.Writes == 6);
 
     for (size_t count = 1; count <= 4; count *= 2) {
         Init(count);
@@ -263,7 +265,8 @@ static void TestSystemAgent(void)
             mProfile.Entries[i] = (UV_ENTRY){test.Id[i], {0, 0}, (uint32_t)(-60 + (int)i)};
         Resume();
         ExpectStage(S3DiagDone, 0, 0);
-        for (size_t i = 0; i < count; i++) assert(test.SaValue[i] == UvEncode(-60 + (int)i));
+        // Setup SA overrides the profile SA.
+        for (size_t i = 0; i < count; i++) assert(test.SaValue[i] == UvEncode(-20));
         assert(test.FaultCommands == count && test.Writes == count);
         Resume();
         assert(test.FaultCommands == count && test.Writes == count);
@@ -280,10 +283,10 @@ static void TestSystemAgent(void)
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
     test.Settings.Values.Reserved = 20;
-    test.AbortWrite = 2;
+    test.AbortWrite = 4;
     Resume();
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
-    assert(test.Writes == 4 && !test.SaValue[0] && !test.SaValue[1]);
+    assert(test.Writes == 8 && !test.SaValue[0] && !test.SaValue[1]);
 
     // An inconclusive 0x14 readback (0) must not abort the restore: both packages
     // still program SA and re-lock, matching the DXE driver's policy.
@@ -293,7 +296,7 @@ static void TestSystemAgent(void)
     test.UnknownFault = 2;
     Resume();
     ExpectStage(S3DiagDone, 0, 0);
-    assert(test.Writes == 2 && test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
+    assert(test.Writes == 6 && test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
     // The PEIM leaves OC Lock clear so the S3 table replay can still write ratios;
     // the replay's own 0x194 row restores the lock afterwards.
     assert(((test.FlexRatio[0] | test.FlexRatio[1]) & OC_LOCK) == 0);
@@ -305,7 +308,7 @@ static void TestSystemAgent(void)
     test.DefiniteFaultsDisabled = 1;
     Resume();
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
-    assert(test.Writes == 0 && !test.SaValue[0] && !test.SaValue[1]);
+    assert(test.Writes == 4 && !test.SaValue[0] && !test.SaValue[1]);
 
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
@@ -313,7 +316,7 @@ static void TestSystemAgent(void)
     test.RejectFault = 2;
     Resume();
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 1);
-    assert(test.Writes == 2 && !test.SaValue[0] && !test.SaValue[1]);
+    assert(test.Writes == 10 && !test.SaValue[0] && !test.SaValue[1]);
 
     Init(2);
     test.NoMp = 1;
@@ -323,7 +326,7 @@ static void TestSystemAgent(void)
     test.RejectFault = 1;
     Resume();
     ExpectStage(S3DiagPrevious, S3DiagApplyFail, 0);
-    assert(test.Writes == 2 && test.Values[0][0] == 0x135 && !test.SaValue[0]);
+    assert(test.Writes == 4 && test.Values[0][0] == 0x135 && !test.SaValue[0]);
 
     Init(1);
     test.CoreResetsSa = 1;
@@ -333,7 +336,7 @@ static void TestSystemAgent(void)
     test.Settings.Values.Reserved = 20;
     Resume();
     ExpectStage(S3DiagDone, 0, 0);
-    assert(test.Writes == 2 && test.SaValue[0] == UvEncode(-20));
+    assert(test.Writes == 3 && test.SaValue[0] == UvEncode(-20));
 
     for (int reject = 0; reject <= 1; ++reject) {
         Init(1);
@@ -378,13 +381,13 @@ int main(void)
     test.Settings.Values.Reserved = 20;
     Resume();
     assert(test.SaValue[0] == UvEncode(-20) && test.SaValue[1] == UvEncode(-20));
-    assert(test.Writes == 4 && test.Values[1][1] == UvEncode(-30) &&
+    assert(test.Writes == 6 && test.Values[1][1] == UvEncode(-30) &&
            test.Values[0][0] == (UvEncode(-60) | 0x135));
     Init(2);
     test.Settings.Values.Undervolt = UvAll;
     test.Settings.Values.All[0] = 100;
     Resume();
-    assert(test.Writes == 2 && test.Values[1][0] == (UvEncode(-100) | 0x135));
+    assert(test.Writes == 4 && test.Values[1][0] == (UvEncode(-100) | 0x135));
 
     Init(2); test.Mode = 0; ExpectSkipped();
     Init(2); test.Mode = 0x12; ExpectSkipped();
@@ -440,7 +443,7 @@ int main(void)
     Init(2); test.Settings.Values.Undervolt = UvOff; ExpectSkipped();
     ExpectStage(S3DiagResume, 0, 0);
     Init(2); test.Settings.Values.Reserved = 1; Resume();
-    assert(test.Writes == 4);
+    assert(test.Writes == 6);
     ExpectStage(S3DiagDone, 0, 0);
     Init(2); test.Id[1] = test.Id[0]; ExpectSkipped();
     ExpectStage(S3DiagPackages, S3DiagProbeFail, 1);
@@ -506,7 +509,7 @@ int main(void)
     test.Settings.Values.Socket[0][0] = 40;
     test.Settings.Values.Socket[1][1] = 20;
     Resume();
-    assert(test.Writes == 2 && test.Values[1][0] == (UvEncode(-40) | 0x135) &&
+    assert(test.Writes == 4 && test.Values[1][0] == (UvEncode(-40) | 0x135) &&
            test.Values[0][1] == UvEncode(-20));
     return 0;
 }

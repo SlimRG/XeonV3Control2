@@ -31,52 +31,41 @@ static int UvProbe(SOCKET *socket)
     if (mSetupBoot.Values.Undervolt == UvOff ||
         (mSetupBoot.Values.Undervolt == UvPerSocket && mSetupSocketMismatch)) return 1;
     socket->UvSaRequested = -(int32_t)mSetupBoot.Values.Reserved;
-    if (mSetupBoot.Values.Undervolt != UvImage) {
-        const uint8_t *offsets = NULL;
-        if (mSetupBoot.Values.Undervolt == UvAll) offsets = mSetupBoot.Values.All;
-        else if (mSetupBoot.Values.Undervolt == UvPerSocket) {
-            for (size_t i = 0; i < mSetupBoot.Count; ++i)
-                if (mSetupBoot.PackageIds[i] == socket->UvPackageId) offsets = mSetupBoot.Values.Socket[i];
+    if (mUvConfig.Count) {
+        if (mUvConfig.Count > MAX_SOCKETS || !UvPackageId(&socket->UvPackageId)) return 0;
+        size_t matches = 0;
+        for (size_t i = 0; i < mUvConfig.Count; ++i) {
+            if (mUvConfig.Entries[i].Id != socket->UvPackageId) continue;
+            ++matches;
+            int32_t sa = (int32_t)mUvConfig.Entries[i].Reserved;
+            if (sa < -SETUP_SA_LIMIT || sa > 0) return 0; /* SA is clamped */
+            socket->UvSaRequested = sa;
+            for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
+                int32_t mv = mUvConfig.Entries[i].Mv[d];
+                if (!UvValid(mv, d)) return 0;
+                socket->UvRequested[d] = mv;
+            }
         }
-        if (offsets != NULL)
-            for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) socket->UvRequested[d] = -(int32_t)offsets[d];
-        if (flags) {
-            socket->UvBugFivr = 1;
-            socket->UvVccin = setpoint;
+        if (matches != 1) return 0;
+    }
+    const uint8_t *offsets = NULL;
+    if (mSetupBoot.Values.Undervolt == UvAll) offsets = mSetupBoot.Values.All;
+    else if (mSetupBoot.Values.Undervolt == UvPerSocket) {
+        for (size_t i = 0; i < mSetupBoot.Count; ++i)
+            if (mSetupBoot.PackageIds[i] == socket->UvPackageId) offsets = mSetupBoot.Values.Socket[i];
+    }
+    if (offsets != NULL)
+        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
+            int32_t mv = -(int32_t)offsets[d];
+            if (!UvValid(mv, d)) return 0;
+            if (mv) socket->UvRequested[d] = mv;
         }
-        return 1;
-    }
-    /* The image profile owns the VCCIN setpoint; Setup can only toggle Bug FIVR. */
-    if (mSetupBoot.BugFivr == 1) {
-        if (setpoint >= UvVccinMinimum && setpoint <= UvVccinMaximum) flags = 1;
-    } else if (mSetupBoot.BugFivr == 2) {
-        flags = 0;
-        setpoint = 0;
-    }
-    if ((flags & ~1U) != 0) return 0;
+    if (mSetupBoot.Values.Reserved) socket->UvSaRequested = -(int32_t)mSetupBoot.Values.Reserved;
     if (flags) {
-        if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;
         socket->UvBugFivr = 1;
         socket->UvVccin = setpoint;
-    } else if (setpoint != 0) {
-        return 0;
     }
-    if (!mUvConfig.Count) return 1;
-    if (mUvConfig.Count > MAX_SOCKETS || !UvPackageId(&socket->UvPackageId)) return 0;
-    size_t matches = 0;
-    for (size_t i = 0; i < mUvConfig.Count; ++i) {
-        if (mUvConfig.Entries[i].Id != socket->UvPackageId) continue;
-        ++matches;
-        int32_t sa = (int32_t)mUvConfig.Entries[i].Reserved;
-        if (sa < -SETUP_SA_LIMIT || sa > 0) return 0; /* SA is clamped */
-        socket->UvSaRequested = sa;
-        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
-            int32_t mv = mUvConfig.Entries[i].Mv[d];
-            if (!UvValid(mv, d)) return 0;
-            socket->UvRequested[d] = mv;
-        }
-    }
-    return matches == 1;
+    return 1;
 }
 static int UvTopologyValid(const TOPOLOGY *topology)
 {
