@@ -20,6 +20,8 @@ internal static class AmiCStateDefaultsEditor
 
     private static readonly (string[] Prompts, string[] Selections, bool Required)[] Settings =
     [
+        // Optional: enables the platform's stored current limit without changing it.
+        (["Current Limitation"], ["Manual"], false),
         // Optional: boards may expose only C0/C1, C3, C6 instead of C2. Skipping keeps
         // the platform's power policy untouched until a fallback choice is agreed.
         (["Package C State limit", "Package C State Support"], ["C2 state"], false),
