@@ -12,6 +12,8 @@ struct HII_DATABASE {
     EFI_STATUS (EFIAPI *ListPackageLists)(HII_DATABASE *, uint8_t, const EFI_GUID *, size_t *, EFI_HANDLE **);
     EFI_STATUS (EFIAPI *ExportPackageLists)(HII_DATABASE *, EFI_HANDLE, size_t *, void *);
 };
+_Static_assert(offsetof(HII_DATABASE, ListPackageLists) == 24 &&
+    offsetof(HII_DATABASE, ExportPackageLists) == 32, "HII database protocol ABI");
 
 typedef struct HII_ROUTING HII_ROUTING;
 struct HII_ROUTING {
