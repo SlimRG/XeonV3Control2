@@ -56,6 +56,7 @@ static char output[10][640];
 static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
 static int useVariables, variablePresent, rejectVariableWrite, useGop;
+static size_t variableStoredSize; /* 0: the full record */
 static size_t variableReads, variableWrites, blits, textBadges, freedHandleLists, diagArmed;
 static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
@@ -453,11 +454,14 @@ static EFI_STATUS EFIAPI GetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         *size = sizeof(intelSetupSaved);
         return EFI_SUCCESS;
     }
-    assert(name == mSetupName && guid == &mSetupGuid && *size == sizeof(savedSettings));
+    assert(name == mSetupName && guid == &mSetupGuid);
     ++variableReads;
     if (!variablePresent) return EFI_NOT_FOUND;
+    size_t stored = variableStoredSize != 0 ? variableStoredSize : sizeof(savedSettings);
+    assert(*size >= stored);
     *attributes = SETUP_ATTRIBUTES;
-    memcpy(data, &savedSettings, sizeof(savedSettings));
+    memcpy(data, &savedSettings, stored);
+    *size = stored;
     return EFI_SUCCESS;
 }
 
@@ -599,6 +603,7 @@ static void Reset(size_t count)
     failPageAt = SIZE_MAX;
     skipEndOfDxe = rejectEndOfDxe = 0;
     useVariables = variablePresent = rejectVariableWrite = useGop = 0;
+    variableStoredSize = 0;
     variableReads = variableWrites = blits = 0;
     textBadges = freedHandleLists = diagArmed = 0;
     textMode = (EFI_TEXT_OUTPUT_MODE){.Mode = 0, .Attribute = 7, .CursorColumn = 7, .CursorRow = 4};
@@ -758,6 +763,15 @@ static void TestSetup(void)
     Boot(1);
     assert(row == 0 && stall == 0 && blits == 0 && textBadges == 1 && cpus[0].Writes != 0);
     assert(textMode.Attribute == 7 && textMode.CursorColumn == 7 && textMode.CursorRow == 4);
+
+    Reset(1);
+    useVariables = variablePresent = 1;
+    variableStoredSize = 52; // a record from an older driver build
+    savedSettings.TStates = savedSettings.PowerTechnology = 0;
+    savedSettings.PerfPLimit = savedSettings.FivrEfficiency = 0;
+    Boot(0);
+    assert(mSetupSource == SetupNvram && cpus[0].Writes != 0);
+    variableStoredSize = 0;
 
     Reset(1);
     useVariables = variablePresent = 1;

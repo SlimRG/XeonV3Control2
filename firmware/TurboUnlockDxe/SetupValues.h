@@ -114,12 +114,13 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
 
 static int SetupSettingsValid(const SETUP_SETTINGS *settings, size_t size, uint32_t attributes)
 {
-    if ((size != sizeof(*settings) && size != SETUP_V1_SIZE) || attributes != SETUP_ATTRIBUTES ||
-        settings->Version != (size == sizeof(*settings) ? 2 : 1) ||
+    // Older drivers wrote shorter records (v1 36 bytes, then 44..52). Keep
+    // reading them: the missing trailing fields are zero and take the defaults.
+    if (size < SETUP_V1_SIZE || size > sizeof(*settings) || attributes != SETUP_ATTRIBUTES ||
+        settings->Version != (size == SETUP_V1_SIZE ? 1 : 2) ||
         settings->Count > SETUP_SOCKET_LIMIT ||
         (settings->Values.Undervolt == UvPerSocket) != (settings->Count != 0) ||
-        !SetupValuesValid(&settings->Values) ||
-        (size == sizeof(*settings) && !SetupPowerValid(settings)) ||
+        !SetupValuesValid(&settings->Values) || !SetupPowerValid(settings) ||
         (settings->Reserved[0] | settings->Reserved[1] | settings->Reserved[2])) return 0;
     for (size_t i = 0; i < settings->Count; ++i)
         for (size_t j = 0; j < i; ++j)
