@@ -240,15 +240,23 @@ static STAGE SetPmPolicy(SOCKET *socket)
     socket->PmEpbChanged = 0;
     if (policy) {
         // Per-bit writes: a read-only bit must not block the others.
-        static const uint64_t bits[] = {PERF_P_LIMIT, ENERGY_EFFICIENT_TURBO,
-            POWER_PERFORMANCE_SWITCH, PKG_CSTATE_LATENCY_NEG};
+        // 0x1FC[19] = 1 disables Energy Efficient Turbo; [24] = 0 disables the
+        // dynamic power/performance switch; [30] = 0 keeps latency negotiation
+        // (the platform default). Bit 0 controls Bi-directional PROCHOT# and is
+        // deliberately left alone: the VRM must keep its request path.
+        static const struct { uint64_t Mask; int Set; } bits[] = {
+            {ENERGY_EFFICIENT_TURBO, 1},
+            {POWER_PERFORMANCE_SWITCH, 0},
+            {PKG_CSTATE_LATENCY_NEG, 0},
+        };
         uint64_t original = ReadMsr(MSR_POWER_CTL);
         uint64_t current = original;
         for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i) {
-            if ((current & bits[i]) == 0) continue;
-            WriteMsr(MSR_POWER_CTL, current & ~bits[i]);
+            uint64_t requested = bits[i].Set ? current | bits[i].Mask : current & ~bits[i].Mask;
+            if (requested == current) continue;
+            WriteMsr(MSR_POWER_CTL, requested);
             uint64_t readback = ReadMsr(MSR_POWER_CTL);
-            if ((readback & bits[i]) == 0) current = readback;
+            if ((readback & bits[i].Mask) == (requested & bits[i].Mask)) current = readback;
         }
         if (current != original) {
             if (!socket->C1eChanged) {

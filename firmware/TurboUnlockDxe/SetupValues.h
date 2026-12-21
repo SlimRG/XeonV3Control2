@@ -69,6 +69,7 @@ static const volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
 #endif
 _Static_assert(sizeof(TURBO_POLICY) == 18, "Turbo policy layout");
 static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}, .PowerCtlPolicy = 1, .Epb = 1,
+    .Workload = 3 /* 8-bit workload field: 3 = hardware hint 2, I/O sensitive */,
     .TStates = SETUP_TSTATES_DEFAULT, .PowerTechnology = SETUP_POWER_TECHNOLOGY_DEFAULT};
 
 static uint16_t SetupWord(const uint8_t word[2])

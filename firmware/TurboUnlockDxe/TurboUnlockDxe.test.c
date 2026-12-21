@@ -838,6 +838,13 @@ static void BuildNativeS3Tables(void)
     memset(nvs, 0, sizeof(*nvs));
     nativeS3 = 1;
     nvsAddress = (uintptr_t)nvs;
+    /* The native PM policy already matches the platform, so it adds no rows:
+       this fixture checks the ratio and voltage rows only. */
+    for (size_t i = 0; i < sizeof(cpus) / sizeof(cpus[0]); ++i) {
+        cpus[i].PowerCtl = ENERGY_EFFICIENT_TURBO;
+        cpus[i].A01 = 2 /* I/O sensitive hint, EPB 0 */;
+        cpus[i].Epb = 0;
+    }
     nvs->Data.CpuCount = (uint32_t)total;
     nvs->Data.PreSmm = nvs->Pre;
     nvs->Data.PostSmm = nvs->Post;
@@ -1819,8 +1826,8 @@ int main(void)
     cpus[0].A01 = cpus[1].A01 = 0;
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) {
-        assert((cpus[socket].PowerCtl & (PERF_P_LIMIT | POWER_PERFORMANCE_SWITCH |
-            ENERGY_EFFICIENT_TURBO | PKG_CSTATE_LATENCY_NEG)) == 0);
+        assert((cpus[socket].PowerCtl & (POWER_PERFORMANCE_SWITCH | PKG_CSTATE_LATENCY_NEG)) == 0);
+        assert((cpus[socket].PowerCtl & ENERGY_EFFICIENT_TURBO) != 0);
         assert((cpus[socket].A01 & 7) == 1 && ((cpus[socket].A01 >> 3) & 0xF) == 0);
         assert(cpus[socket].Epb == 0);
     }
