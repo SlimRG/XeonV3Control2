@@ -568,7 +568,7 @@ public sealed class TurboCheckDriverTests
             "Turbo Pwr Limit Lock", "Long Pwr Limit Ovrd", "Short Dur Pwr Limit En",
             "Package Clamping Limit1", "Package Clamping Limit2", "Turbo Power Limit Lock",
             "Long Power Limit Override", "Short Duration Power Limit Enable",
-            "Current Limitation",
+            "Current Limitation", "ACPI T-States", "Power Technology",
             "Long Dur Pwr Limit", "Long Dur Time Window", "Short Dur Pwr Limit",
             "Current limitation in 1/8 A increments",
             "FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE"

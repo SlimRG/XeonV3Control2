@@ -22,6 +22,9 @@ internal static class AmiCStateDefaultsEditor
     [
         // Optional: enables the platform's stored current limit without changing it.
         (["Current Limitation"], ["Manual"], false),
+        // Optional: ACPI T-state throttling and the Turbo engagement policy.
+        (["ACPI T-States"], ["Disabled"], false),
+        (["Power Technology"], ["Traditional"], false),
         // Optional: boards may expose only C0/C1, C3, C6 instead of C2. Skipping keeps
         // the platform's power policy untouched until a fallback choice is agreed.
         (["Package C State limit", "Package C State Support"], ["C2 state"], false),
