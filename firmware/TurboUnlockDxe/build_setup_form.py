@@ -143,7 +143,7 @@ def generate(output):
         ((1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 3)
     forms += one_of(43, "CPU C1E",
         "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
-        ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 0)
+        ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 2)
     forms += one_of(48, "MSR 0x1FC policy",
         "Clear: clears PERF_P_LIMIT, Energy Efficient Turbo, Power/Performance Switch and Package C-state latency negotiation (the third-party mod preset). Unchanged leaves the register as is.",
         ((0, "Unchanged"), (1, "Clear")), 0)
