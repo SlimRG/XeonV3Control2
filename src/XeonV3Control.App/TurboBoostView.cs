@@ -8,6 +8,8 @@ namespace XeonV3Control.App;
 public sealed partial class MainWindow
 {
     private int iccMax = 2048;
+    private bool? tStatesDisabled;
+    private string? powerTechnology;
 
     private void ShowTurboBoostOverview(BiosImage image)
     {
@@ -205,6 +207,34 @@ public sealed partial class MainWindow
         };
         iccBox.ValueChanged += (_, e) => iccMax = double.IsNaN(e.NewValue) ? 2048 : (int)e.NewValue;
         card.Children.Add(iccBox);
+        var tStatesBox = new ComboBox
+        {
+            Header = text["TurboBoostTStates"],
+            ItemsSource = new[] { text["TurboBoostAutomatic"], text["TurboBoostTStatesDisable"], text["TurboBoostTStatesEnable"] },
+            SelectedIndex = 0
+        };
+        tStatesBox.SelectionChanged += (_, _) => tStatesDisabled = tStatesBox.SelectedIndex switch
+        {
+            1 => true,
+            2 => false,
+            _ => null
+        };
+        card.Children.Add(tStatesBox);
+        var technologyBox = new ComboBox
+        {
+            Header = text["TurboBoostPowerTechnology"],
+            ItemsSource = new[] { text["TurboBoostAutomatic"], text["TurboBoostPowerDisable"],
+                text["TurboBoostPowerEnergyEfficient"], text["TurboBoostPowerCustom"] },
+            SelectedIndex = 0
+        };
+        technologyBox.SelectionChanged += (_, _) => powerTechnology = technologyBox.SelectedIndex switch
+        {
+            1 => "Disable",
+            2 => "Energy Efficient",
+            3 => "Custom",
+            _ => null
+        };
+        card.Children.Add(technologyBox);
         bool? supportsS3 = TurboBoostUnlockImageUpdater.InstalledDriverSupportsS3(image);
         if (supportsS3.HasValue)
             AddRow(card, text["TurboBoostUnlockInstalledVariant"], DescribeUnlockVariant(supportsS3.Value));
@@ -415,7 +445,7 @@ public sealed partial class MainWindow
             if (request == TurboCheckDriverRequest.EnsureCurrent)
             {
                 TurboBoostSetupPlan setupPlan = await Task.Run(
-                    () => TurboBoostSetupImageUpdater.Plan(bytes, sourceImage, token, iccMax), token);
+                    () => TurboBoostSetupImageUpdater.Plan(bytes, sourceImage, token, iccMax, tStatesDisabled, powerTechnology), token);
                 if (!setupPlan.CanExecute)
                 {
                     if (setupPlan.Reason == TurboCheckDriverReason.AlreadyCurrent)

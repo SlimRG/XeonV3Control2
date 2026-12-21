@@ -11,6 +11,8 @@ public sealed record TurboBoostSetupPlan(
     string Reason)
 {
     public int IccMax { get; init; } = 2048;
+    public bool? TStatesDisabled { get; init; }
+    public string? PowerTechnology { get; init; }
     public bool RemovesCpuPatch => CpuPatchCount != 0;
     public bool UpdatesCStates => CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate;
 
@@ -38,7 +40,9 @@ public static class TurboBoostSetupImageUpdater
         ReadOnlySpan<byte> source,
         BiosImage image,
         CancellationToken token = default,
-        int iccMax = 2048)
+        int iccMax = 2048,
+        bool? tStatesDisabled = null,
+        string? powerTechnology = null)
     {
         token.ThrowIfCancellationRequested();
         TurboCheckDriverPlan driverPlan = TurboCheckDriverImageUpdater.Plan(
@@ -83,7 +87,9 @@ public static class TurboBoostSetupImageUpdater
             : TurboCheckDriverReason.None;
         return new(image.Sha256, patchCount, removablePatchCount, driverPlan, image.CStateDefaults, reason)
         {
-            IccMax = iccMax
+            IccMax = iccMax,
+            TStatesDisabled = tStatesDisabled,
+            PowerTechnology = powerTechnology
         };
     }
 
@@ -151,7 +157,8 @@ public static class TurboBoostSetupImageUpdater
 
         if (updatedImage.CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate)
         {
-            updated = AmiCStateDefaultsEditor.Apply(updated, updatedImage, token, requestedPlan.IccMax);
+            updated = AmiCStateDefaultsEditor.Apply(updated, updatedImage, token, requestedPlan.IccMax,
+                requestedPlan.TStatesDisabled, requestedPlan.PowerTechnology);
             updatedImage = BiosImageLoader.Analyze(updated, cancellationToken: token);
             ValidatePreparationStage(source, sourceImage, updated, updatedImage);
         }
