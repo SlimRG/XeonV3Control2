@@ -28,8 +28,8 @@ typedef struct {
 typedef struct {
     const char *Prompt;
     const char *VarStore;
-    const char *const *Labels;
-    size_t LabelCount;
+    const char *const *Labels; /* canonical label for code 1, 2, ... */
+    size_t OptionCount;
 } HII_POLICY_TARGET;
 
 typedef struct {
@@ -37,7 +37,7 @@ typedef struct {
     EFI_GUID Guid;
     uint16_t Offset;
     uint16_t Width;
-    uint8_t Value;
+    uint8_t OptionValues[4]; /* IntelSetup option value for code 1, 2, ... */
 } HII_POLICY;
 
 static uint16_t HiiRead16(const uint8_t *bytes)
@@ -76,6 +76,17 @@ static int HiiStringEquals(const CHAR16 *text, const char *ascii)
         if (HiiLower(*text) != HiiLower((CHAR16)*ascii)) return 0;
     }
     return *text == 0;
+}
+
+/* Case-insensitive prefix match: a label such as "disable" accepts "Disable"
+ * and "Disabled", so option wording variants map to the same policy code. */
+static int HiiStringMatches(const CHAR16 *text, const char *ascii)
+{
+    if (text == NULL) return 0;
+    for (; *ascii != 0; ++text, ++ascii) {
+        if (HiiLower(*text) != HiiLower((CHAR16)*ascii)) return 0;
+    }
+    return 1;
 }
 
 static int HiiStringsInit(HII_STRINGS *strings, const uint8_t *package, size_t length)
@@ -134,35 +145,31 @@ static const CHAR16 *HiiStringLookup(const HII_STRINGS *strings, uint16_t id)
     return HiiStringLookupDepth(strings, id, 0);
 }
 
-/* Reads the option block that follows a ONE_OF opcode until its matching END. */
-static int HiiReadOption(const uint8_t *ops, size_t length, const HII_STRINGS *strings,
-    const char *const *labels, size_t labelCount, uint8_t *value)
+/* Reads the option block that follows a ONE_OF opcode until its matching END
+ * and records the option value of every policy label. */
+static void HiiReadOptions(const uint8_t *ops, size_t length, const HII_STRINGS *strings,
+    const HII_POLICY_TARGET *target, HII_POLICY *policy)
 {
     size_t nested = 0;
     for (size_t cursor = 0; cursor < length; ) {
-        if (cursor + 2 > length) return 0;
+        if (cursor + 2 > length) return;
         uint8_t opcode = ops[cursor];
         uint8_t header = ops[cursor + 1];
         size_t opLength = header & 0x7F;
         int opensScope = (header & 0x80) != 0;
-        if (opLength < 2 || opLength > length - cursor) return 0;
+        if (opLength < 2 || opLength > length - cursor) return;
         const uint8_t *op = ops + cursor;
         if (opcode == 0x29) {
-            if (nested == 0) return 0;
+            if (nested == 0) return;
             --nested;
         } else if (opcode == 0x09 && opLength >= 7 && op[5] == 0) {
             const CHAR16 *label = HiiStringLookup(strings, HiiRead16(op + 2));
-            for (size_t i = 0; i < labelCount; ++i) {
-                if (HiiStringEquals(label, labels[i])) {
-                    *value = op[6];
-                    return 1;
-                }
-            }
+            for (size_t i = 0; i < target->OptionCount; ++i)
+                if (HiiStringMatches(label, target->Labels[i])) policy->OptionValues[i] = op[6];
         }
         if (opensScope) ++nested;
         cursor += opLength;
     }
-    return 0;
 }
 
 static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS *strings,
@@ -191,22 +198,21 @@ static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS 
             const CHAR16 *prompt = HiiStringLookup(strings, HiiRead16(op + 2));
             for (size_t t = 0; t < targetCount; ++t) {
                 if (policies[t].Found || !HiiStringEquals(prompt, targets[t].Prompt)) continue;
-                uint8_t value = 0;
-                if (!opensScope || (op[13] & 0x03) != 0 ||
-                    !HiiReadOption(forms + cursor + opLength, length - cursor - opLength, strings,
-                        targets[t].Labels, targets[t].LabelCount, &value))
-                    continue;
+                if (!opensScope || (op[13] & 0x03) != 0) continue;
+                HII_POLICY candidate = {0};
+                HiiReadOptions(forms + cursor + opLength, length - cursor - opLength, strings,
+                    &targets[t], &candidate);
                 uint16_t storeId = HiiRead16(op + 8);
                 uint16_t offset = HiiRead16(op + 10);
                 for (size_t s = 0; s < storeCount; ++s) {
                     if (stores[s].Id != storeId || offset + 1 > stores[s].Size ||
                         !HiiEqualText(stores[s].Name, targets[t].VarStore, 10))
                         continue;
+                    policies[t] = candidate;
                     policies[t].Found = 1;
                     policies[t].Guid = stores[s].Guid;
                     policies[t].Offset = offset;
                     policies[t].Width = 1;
-                    policies[t].Value = value;
                 }
             }
         }

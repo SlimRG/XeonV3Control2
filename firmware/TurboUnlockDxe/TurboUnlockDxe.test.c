@@ -1389,6 +1389,7 @@ static void TestMaximumThreadsWithSparseApicIds(void)
 
 static uint8_t hiiList[512];
 static size_t hiiCursor;
+static size_t hiiStringsOffset, hiiStringsLength, hiiFormsOffset, hiiFormsLength;
 
 static void HiiPut(uint8_t value)
 {
@@ -1408,6 +1409,11 @@ static void HiiPut32(uint32_t value)
     HiiPut16((uint16_t)(value >> 16));
 }
 
+static void HiiAlign(void)
+{
+    while ((hiiCursor & 3) != 0) HiiPut(0);
+}
+
 static void HiiPutText(const char *text)
 {
     while (*text != 0) HiiPut16((uint16_t)*text++);
@@ -1418,7 +1424,7 @@ static const uint8_t hiiGuidBytes[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}
 static const EFI_GUID hiiGuid = {0x04030201, 0x0605, 0x0807, {9,10,11,12,13,14,15,16}};
 
 static void HiiPutOneOf(uint16_t prompt, uint16_t question, uint16_t offset,
-    uint16_t first, uint8_t firstValue, uint16_t second, uint8_t secondValue)
+    const uint16_t *labels, const uint8_t *values, size_t count)
 {
     HiiPut(0x05);
     HiiPut(0x80 | 17);
@@ -1430,10 +1436,11 @@ static void HiiPutOneOf(uint16_t prompt, uint16_t question, uint16_t offset,
     HiiPut(0);
     HiiPut(0);
     HiiPut(0);
-    HiiPut(1);
+    HiiPut(0xFF);
     HiiPut(0);
-    HiiPut(0x09); HiiPut(7); HiiPut16(first); HiiPut(0); HiiPut(0); HiiPut(firstValue);
-    HiiPut(0x09); HiiPut(7); HiiPut16(second); HiiPut(0); HiiPut(0); HiiPut(secondValue);
+    for (size_t i = 0; i < count; ++i) {
+        HiiPut(0x09); HiiPut(7); HiiPut16(labels[i]); HiiPut(0); HiiPut(0); HiiPut(values[i]);
+    }
     HiiPut(0x29); HiiPut(2);
 }
 
@@ -1452,8 +1459,10 @@ static void BuildHiiList(void)
     HiiPut(0x14); HiiPutText("Enable");
     HiiPut(0x14); HiiPutText("Power Technology");
     HiiPut(0x14); HiiPutText("Custom");
+    HiiPut(0x14); HiiPutText("Energy Efficient");
     HiiPut(0x00);
     size_t stringsEnd = hiiCursor;
+    HiiAlign();
 
     size_t forms = hiiCursor;
     HiiPut(0); HiiPut(0); HiiPut(0); HiiPut(HII_PACKAGE_FORMS);
@@ -1465,9 +1474,10 @@ static void BuildHiiList(void)
         HiiPut((uint8_t)*name);
         if (*name == 0) break;
     }
-    HiiPutOneOf(1, 0x100, 0xAB, 2, 0, 3, 1);
-    HiiPutOneOf(4, 0x101, 0x137B, 5, 3, 5, 3);
+    HiiPutOneOf(1, 0x100, 0xAB, (const uint16_t[]){2, 3}, (const uint8_t[]){0, 1}, 2);
+    HiiPutOneOf(4, 0x101, 0x137B, (const uint16_t[]){2, 6, 5}, (const uint8_t[]){0, 1, 2}, 3);
     size_t formsEnd = hiiCursor;
+    HiiAlign();
 
     for (size_t i = 0; i < sizeof(hiiGuidBytes); ++i) hiiList[i] = hiiGuidBytes[i];
     uint32_t total = (uint32_t)hiiCursor;
@@ -1483,22 +1493,35 @@ static void BuildHiiList(void)
     hiiList[forms] = (uint8_t)formsSize;
     hiiList[forms + 1] = (uint8_t)(formsSize >> 8);
     hiiList[forms + 2] = (uint8_t)(formsSize >> 16);
+    hiiStringsOffset = strings;
+    hiiStringsLength = stringsEnd - strings;
+    hiiFormsOffset = forms;
+    hiiFormsLength = formsEnd - forms;
 }
 
 static void TestHiiForms(void)
 {
     BuildHiiList();
-    static const char *const disableLabels[] = {"Disable", "Disabled"};
-    static const char *const customLabels[] = {"Custom"};
+    static const char *const tStatesLabels[] = {"disable", "enable"};
+    static const char *const powerLabels[] = {"disable", "energy efficient", "custom"};
     const HII_POLICY_TARGET targets[3] = {
-        {"ACPI T-States", "IntelSetup", disableLabels, 2},
-        {"Power Technology", "IntelSetup", customLabels, 1},
-        {"Missing Question", "IntelSetup", customLabels, 1},
+        {"ACPI T-States", "IntelSetup", tStatesLabels, 2},
+        {"Power Technology", "IntelSetup", powerLabels, 3},
+        {"Missing Question", "IntelSetup", powerLabels, 3},
     };
     HII_POLICY policies[3] = {0};
+    HII_STRINGS debugStrings;
+    assert(HiiStringsInit(&debugStrings, hiiList + hiiStringsOffset, hiiStringsLength));
+    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 1), "ACPI T-States"));
+    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 4), "Power Technology"));
+    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 6), "Energy Efficient"));
+    assert(HiiReadPolicy(hiiList + hiiFormsOffset, hiiFormsLength, &debugStrings, targets, 3, policies));
     assert(HiiFindPolicy(hiiList, hiiCursor, targets, 3, policies));
-    assert(policies[0].Found && policies[0].Offset == 0xAB && policies[0].Value == 0 && policies[0].Width == 1);
-    assert(policies[1].Found && policies[1].Offset == 0x137B && policies[1].Value == 3);
+    assert(policies[0].Found && policies[0].Offset == 0xAB && policies[0].Width == 1);
+    assert(policies[0].OptionValues[0] == 0 && policies[0].OptionValues[1] == 1);
+    assert(policies[1].Found && policies[1].Offset == 0x137B);
+    assert(policies[1].OptionValues[0] == 0 && policies[1].OptionValues[1] == 1 &&
+        policies[1].OptionValues[2] == 2);
     assert(!policies[2].Found);
     for (size_t i = 0; i < 8; ++i) assert(policies[0].Guid.Data4[i] == hiiGuid.Data4[i]);
     assert(policies[0].Guid.Data1 == hiiGuid.Data1 && policies[0].Guid.Data2 == hiiGuid.Data2 &&
@@ -1507,7 +1530,7 @@ static void TestHiiForms(void)
     // A truncated package list is rejected without reading past the buffer.
     assert(!HiiFindPolicy(hiiList, 24, targets, 3, policies));
     // The varstore name must match; another store never matches.
-    const HII_POLICY_TARGET wrong = {"ACPI T-States", "OtherSetup", disableLabels, 2};
+    const HII_POLICY_TARGET wrong = {"ACPI T-States", "OtherSetup", tStatesLabels, 2};
     HII_POLICY wrongPolicy = {0};
     assert(HiiFindPolicy(hiiList, hiiCursor, &wrong, 1, &wrongPolicy) && !wrongPolicy.Found);
 }
@@ -1542,7 +1565,7 @@ static void TestHiiPolicy(void)
     BuildHiiList();
     memset(intelSetupSaved, 0, sizeof(intelSetupSaved));
     intelSetupSaved[0xAB] = 1;     // Enable
-    intelSetupSaved[0x137B] = 2;   // Energy Efficient
+    intelSetupSaved[0x137B] = 2;   // Custom
     intelSetupPresent = 1;
     intelSetupWrites = 0;
     hiiExportSize = hiiCursor;
@@ -1551,25 +1574,29 @@ static void TestHiiPolicy(void)
     EFI_BOOT_SERVICES boot = {.AllocatePool = AllocatePool, .FreePool = FreePool};
     EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
     SETUP_SETTINGS settings = mSetupDefaults;
-    settings.TStates = 1;          // Disable
-    settings.PowerTechnology = 3;  // Custom
-    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 2);
-    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 3 && intelSetupWrites == 2);
+
+    // Concrete Setup values are applied with the platform's own option values.
+    settings.TStates = 1;          // Disabled -> IntelSetup option 0
+    settings.PowerTechnology = 2;  // Energy Efficient -> IntelSetup option 1
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 1 && intelSetupWrites == 2);
     // Values already match: read back but write nothing.
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
-    // Nothing requested: the HII database is not touched at all.
+
+    // A zero field takes the image policy, and the page is mirrored with the
+    // concrete value so it never keeps showing "Unchanged".
+    intelSetupSaved[0xAB] = 1;
+    intelSetupSaved[0x137B] = 0;
     settings.TStates = 0;
     settings.PowerTechnology = 0;
-    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
-    // The driver image carries the prepared policy; explicit Setup values override it.
-    intelSetupSaved[0xAB] = 1;
-    intelSetupSaved[0x137B] = 2;
     mTurboPolicy.TStates = 1;
     mTurboPolicy.PowerTechnology = 3;
-    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 2);
-    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 3 && intelSetupWrites == 4);
-    intelSetupSaved[0xAB] = 1;
-    settings.TStates = 2; // Enable wins over the image policy.
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 1);
+    assert(settings.TStates == 1 && settings.PowerTechnology == 3);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 2);
+
+    // An explicit Setup value wins over the image policy.
+    settings.TStates = 2; // Enabled
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupSaved[0xAB] == 1);
     mTurboPolicy.TStates = 0;
     mTurboPolicy.PowerTechnology = 0;

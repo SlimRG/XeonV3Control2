@@ -252,33 +252,23 @@ static void SetupRegister(EFI_SYSTEM_TABLE *system)
 }
 
 /* Applies the two AMI Setup policies through their own variable. The HII
- * package list is parsed at boot, so the driver works on any board layout. */
+ * package list is parsed at boot, so the driver works on any board layout.
+ * The page never shows "Unchanged": a zero field is mirrored from the value
+ * the platform actually holds. */
 static const CHAR16 mIntelSetupName[] = {'I','n','t','e','l','S','e','t','u','p',0};
-static const char *const mPolicyTStatesOff[] = {"Disable", "Disabled"};
-static const char *const mPolicyTStatesOn[] = {"Enable", "Enabled"};
-static const char *const mPolicyPowerOff[] = {"Disable", "Disabled"};
-static const char *const mPolicyPowerEfficient[] = {"Energy Efficient"};
-static const char *const mPolicyPowerCustom[] = {"Custom"};
+static const char *const mPolicyTStatesLabels[] = {"disable", "enable"};
+static const char *const mPolicyPowerLabels[] = {"disable", "energy efficient", "custom"};
 
-static size_t SetupPolicyTargets(const SETUP_SETTINGS *settings, HII_POLICY_TARGET *targets)
+static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
 {
-    size_t count = 0;
-    uint8_t tStates = settings->TStates != 0 ? settings->TStates : mTurboPolicy.TStates;
-    uint8_t powerTechnology = settings->PowerTechnology != 0
-        ? settings->PowerTechnology : mTurboPolicy.PowerTechnology;
-    if (tStates != 0)
-        targets[count++] = (HII_POLICY_TARGET){"ACPI T-States", "IntelSetup",
-            tStates == 1 ? mPolicyTStatesOff : mPolicyTStatesOn, 2};
-    if (powerTechnology != 0) {
-        const char *const *labels = powerTechnology == 1 ? mPolicyPowerOff :
-            powerTechnology == 2 ? mPolicyPowerEfficient : mPolicyPowerCustom;
-        targets[count++] = (HII_POLICY_TARGET){"Power Technology", "IntelSetup", labels, 1};
-    }
-    return count;
+    targets[0] = (HII_POLICY_TARGET){"ACPI T-States", "IntelSetup", mPolicyTStatesLabels, 2};
+    targets[1] = (HII_POLICY_TARGET){"Power Technology", "IntelSetup", mPolicyPowerLabels, 3};
+    return 2;
 }
 
-static int SetupPatchIntelSetup(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
-    const HII_POLICY *policy)
+/* Reads, and optionally updates, one policy byte in the IntelSetup variable. */
+static int SetupIntelSetupValue(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policy, int write, uint8_t desired, uint8_t *current)
 {
     size_t size = 0;
     uint32_t attributes = 0;
@@ -286,29 +276,36 @@ static int SetupPatchIntelSetup(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *r
         size == 0 || policy->Offset + policy->Width > size) return 0;
     uint8_t *data = NULL;
     if (EFI_ERROR(boot->AllocatePool(4 /* EfiBootServicesData */, size, (void **)&data)) || data == NULL) return 0;
-    int applied = 0;
+    int ok = 0;
     if (!EFI_ERROR(runtime->GetVariable(mIntelSetupName, &policy->Guid, &attributes, &size, data)) &&
-        policy->Offset + policy->Width <= size && data[policy->Offset] != policy->Value) {
-        data[policy->Offset] = policy->Value;
-        applied = !EFI_ERROR(runtime->SetVariable(mIntelSetupName, &policy->Guid, attributes, size, data));
+        policy->Offset + policy->Width <= size) {
+        *current = data[policy->Offset];
+        ok = 1;
+        if (write && *current != desired) {
+            data[policy->Offset] = desired;
+            ok = !EFI_ERROR(runtime->SetVariable(mIntelSetupName, &policy->Guid, attributes, size, data));
+            if (ok) *current = desired;
+        }
     }
     boot->FreePool(data);
-    return applied;
+    return ok;
 }
 
+/* Applies the requested policy and mirrors concrete values into the settings.
+ * Returns whether a previously unset field was filled from the platform. */
 static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
-    const SETUP_SETTINGS *settings)
+    SETUP_SETTINGS *settings)
 {
     HII_POLICY_TARGET targets[2];
-    size_t targetCount = SetupPolicyTargets(settings, targets);
-    if (targetCount == 0 || hii == NULL || boot == NULL || runtime == NULL ||
+    size_t targetCount = SetupPolicyTargets(targets);
+    if (hii == NULL || boot == NULL || runtime == NULL ||
         hii->ListPackageLists == NULL || hii->ExportPackageLists == NULL) return 0;
     size_t count = 0;
     EFI_HANDLE *handles = NULL;
     if (EFI_ERROR(hii->ListPackageLists(hii, 0 /* all package lists */, NULL, &count, &handles)) || handles == NULL)
         return 0;
-    int applied = 0;
-    for (size_t i = 0; i < count; ++i) {
+    int mirrored = 0;
+    for (size_t i = 0; i < count && !mirrored; ++i) {
         size_t size = 0;
         if (hii->ExportPackageLists(hii, handles[i], &size, NULL) != EFI_BUFFER_TOO_SMALL || size == 0) continue;
         void *buffer = NULL;
@@ -316,21 +313,40 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
         if (!EFI_ERROR(hii->ExportPackageLists(hii, handles[i], &size, buffer))) {
             HII_POLICY policies[2] = {0};
             if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
-                for (size_t p = 0; p < targetCount; ++p)
-                    if (policies[p].Found) applied += SetupPatchIntelSetup(boot, runtime, &policies[p]);
+                for (size_t p = 0; p < targetCount; ++p) {
+                    if (!policies[p].Found) continue;
+                    uint8_t *field = p == 0 ? &settings->TStates : &settings->PowerTechnology;
+                    uint8_t image = p == 0 ? mTurboPolicy.TStates : mTurboPolicy.PowerTechnology;
+                    uint8_t code = *field != 0 ? *field : image;
+                    uint8_t desired = code != 0 && code <= targets[p].OptionCount
+                        ? policies[p].OptionValues[code - 1] : 0;
+                    uint8_t current = 0;
+                    if (!SetupIntelSetupValue(boot, runtime, &policies[p], code != 0, desired, &current)) continue;
+                    if (*field != 0) continue;
+                    for (size_t option = 0; option < targets[p].OptionCount; ++option) {
+                        if (policies[p].OptionValues[option] != current) continue;
+                        *field = (uint8_t)(option + 1);
+                        mirrored = 1;
+                        break;
+                    }
+                }
             }
         }
         boot->FreePool(buffer);
     }
     boot->FreePool(handles);
-    return applied;
+    return mirrored;
 }
 
 static void SetupApplyIntelPolicies(EFI_SYSTEM_TABLE *system)
 {
     if (mSetupBoot.Values.Enabled == 0 || mHiiDatabase == NULL ||
         system->BootServices == NULL || system->RuntimeServices == NULL) return;
-    SetupPolicyFromHii(mHiiDatabase, system->BootServices, system->RuntimeServices, &mSetupBoot);
+    SETUP_SETTINGS updated = mSetupBoot;
+    if (!SetupPolicyFromHii(mHiiDatabase, system->BootServices, system->RuntimeServices, &updated)) return;
+    if (mSetupSource != SetupNvram) return;
+    if (!EFI_ERROR(system->RuntimeServices->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES,
+            sizeof(updated), &updated))) mSetupBoot = updated;
 }
 
 static void SetupBootStatus(const BOOT_RESULT *result)

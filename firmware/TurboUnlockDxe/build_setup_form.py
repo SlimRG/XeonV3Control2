@@ -136,11 +136,11 @@ def generate(output):
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
     forms += one_of(51, "ACPI T-States",
-        "Unchanged keeps the platform value. AMI Setup owns this policy; the driver stores it for the platform.",
-        ((0, "Unchanged"), (1, "Disabled"), (2, "Enabled")), 0)
+        "Disabled turns off ACPI T-state throttling. The driver mirrors the value the platform holds.",
+        ((1, "Disabled"), (2, "Enabled")), 2)
     forms += one_of(52, "Power Technology",
-        "Unchanged keeps the platform value. Custom exposes the platform's manual power settings.",
-        ((0, "Unchanged"), (1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 0)
+        "Custom exposes the platform's manual power settings. The driver mirrors the value the platform holds.",
+        ((1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 3)
     forms += one_of(43, "CPU C1E",
         "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
         ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 0)
