@@ -1587,9 +1587,9 @@ static void TestHiiPolicy(void)
     SETUP_SETTINGS fresh = mSetupDefaults;
     intelSetupSaved[0xAB] = 0;
     intelSetupSaved[0x137B] = 0;
-    assert(fresh.TStates == 2 && fresh.PowerTechnology == 3);
+    assert(fresh.TStates == 1 && fresh.PowerTechnology == 3);
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &fresh) == 0);
-    assert(intelSetupSaved[0xAB] == 1 && intelSetupSaved[0x137B] == 2);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 2);
 
     // A zero field takes the image policy, and the page is mirrored with the
     // concrete value so it never keeps showing "Unchanged".

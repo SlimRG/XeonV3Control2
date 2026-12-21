@@ -137,7 +137,7 @@ def generate(output):
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
     forms += one_of(51, "ACPI T-States",
         "Disabled turns off ACPI T-state throttling. The driver mirrors the value the platform holds.",
-        ((1, "Disabled"), (2, "Enabled")), 2)
+        ((1, "Disabled"), (2, "Enabled")), 1)
     forms += one_of(52, "Power Technology",
         "Custom exposes the platform's manual power settings. The driver mirrors the value the platform holds.",
         ((1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 3)

@@ -52,7 +52,7 @@ static const CHAR16 mSetupName[] = {'T','u','r','b','o','S','e','t','t','i','n',
 
 /* The driver defaults match the Setup form's standard options: the policies
  * are always written with concrete values, never left "unchanged". */
-#define SETUP_TSTATES_DEFAULT 2        /* Enabled */
+#define SETUP_TSTATES_DEFAULT 1        /* Disabled: no ACPI T-state throttling */
 #define SETUP_POWER_TECHNOLOGY_DEFAULT 3 /* Custom */
 
 /* Policies prepared by the application and carried by the driver image itself.
