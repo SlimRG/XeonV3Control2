@@ -152,6 +152,23 @@ internal static class UndervoltFfsProfile
         [0x38, 0xA8, 0x76, 0x08, 0x0D, 0x0F, 0x1E, 0x1D, 0x6C, 0xD6, 0xB9, 0x46, 0xF9, 0x27, 0xDE, 0xC2,
          0x37, 0xD2, 0x56, 0xD0, 0x6B, 0xF2, 0x32, 0xF7, 0x24, 0x1D, 0x71, 0xA0, 0x1D, 0x58, 0x91, 0x62];
     private static ReadOnlySpan<byte> AppearanceMagic => "SLIMRG_DISPLAY1\0"u8;
+    private static ReadOnlySpan<byte> PolicyMagic => "SLIMRG_POLICY01\0"u8;
+    private static int PolicyOffset(ReadOnlySpan<byte> stream)
+    {
+        int marker = stream.IndexOf(PolicyMagic);
+        int offset = marker + PolicyMagic.Length;
+        return marker >= 0 && offset + 2 <= stream.Length && stream[offset..].IndexOf(PolicyMagic) < 0
+            ? offset : -1;
+    }
+
+    // The prepared ACPI T-States / Power Technology policy is carried in the driver image.
+    private static bool NormalizePolicy(Span<byte> stream, int offset)
+    {
+        if (stream[offset] > 2 || stream[offset + 1] > 3) return false;
+        stream[offset] = stream[offset + 1] = 0;
+        return true;
+    }
+
     private static int AppearanceOffset(ReadOnlySpan<byte> stream)
     {
         int marker = stream.IndexOf(AppearanceMagic);
@@ -188,7 +205,7 @@ internal static class UndervoltFfsProfile
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, CancellationToken token) =>
         Customize(template, profile, false, 0, token);
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, bool powerCut, uint vccin,
-        CancellationToken token, TurboBootAppearance? appearance = null)
+        CancellationToken token, TurboBootAppearance? appearance = null, byte tStates = 0, byte powerTechnology = 0)
     {
         token.ThrowIfCancellationRequested();
         TurboBootAppearance display = appearance ?? TurboBootAppearance.Default;
@@ -197,11 +214,18 @@ internal static class UndervoltFfsProfile
         if (!powerCut && vccin != 0) throw new ArgumentOutOfRangeException(nameof(vccin));
         if (powerCut && vccin is < UndervoltVccin.Minimum or > UndervoltVccin.Maximum)
             throw new ArgumentOutOfRangeException(nameof(vccin));
-        if (!profile.Enabled && !powerCut && display == TurboBootAppearance.Default) return template;
+        if (tStates > 2) throw new ArgumentOutOfRangeException(nameof(tStates));
+        if (powerTechnology > 3) throw new ArgumentOutOfRangeException(nameof(powerTechnology));
+        if (!profile.Enabled && !powerCut && display == TurboBootAppearance.Default &&
+            tStates == 0 && powerTechnology == 0) return template;
         if (!TryExpand(template, token, out byte[] expanded, out _, out _))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         int offset = ConfigOffset(expanded);
         if (offset < 0 || !expanded.AsSpan(offset, ConfigSize).SequenceEqual(new byte[ConfigSize]))
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+        int policy = PolicyOffset(expanded);
+        if ((tStates != 0 || powerTechnology != 0) &&
+            (policy < 0 || expanded[policy] != 0 || expanded[policy + 1] != 0))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         if (display != TurboBootAppearance.Default)
         {
@@ -214,6 +238,11 @@ internal static class UndervoltFfsProfile
         profile.ToBytes().CopyTo(expanded, offset);
         BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(offset + UndervoltProfile.ByteSize), powerCut ? 1u : 0u);
         BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(offset + UndervoltProfile.ByteSize + 4), vccin);
+        if (policy >= 0)
+        {
+            expanded[policy] = tStates;
+            expanded[policy + 1] = powerTechnology;
+        }
         byte[] result = AmiLzmaFfsEditor.RepackFinalGuidedSection(template, expanded, token);
         if (!TryRecognize(result, template, token, out UndervoltProfile actual, out bool actualCut, out uint actualVccin,
                 out TurboBootAppearance actualDisplay) || actualDisplay != display ||
@@ -243,6 +272,8 @@ internal static class UndervoltFfsProfile
             !expected.AsSpan(config, ConfigSize).SequenceEqual(new byte[ConfigSize])) return false;
         int displayOffset = AppearanceOffset(expected);
         if (displayOffset >= 0 && !NormalizeAppearance(actual, displayOffset, out appearance)) return false;
+        int policyOffset = PolicyOffset(expected);
+        if (policyOffset >= 0 && !NormalizePolicy(actual, policyOffset)) return false;
         if (!HasValidHeader(candidate) ||
             !TryNormalizeConfig(actual.AsSpan(config, ConfigSize), allowLegacyOptions, legacySystemAgent,
                 out UndervoltProfile parsed, out bool cut, out uint setpoint) ||
@@ -271,6 +302,8 @@ internal static class UndervoltFfsProfile
         if (!TryNormalizeConfig(configBytes, true, false, out UndervoltProfile parsed, out bool cut, out uint setpoint)) return false;
         int displayOffset = AppearanceOffset(expanded);
         if (displayOffset >= 0 && !NormalizeAppearance(expanded, displayOffset, out appearance)) return false;
+        int policyOffset = PolicyOffset(expanded);
+        if (policyOffset >= 0 && !NormalizePolicy(expanded, policyOffset)) return false;
 
         // Repacking changes the lengths, header checksum and potentially the erase polarity.
         byte[] header = ffs[..(guidedOffset + dataOffset)].ToArray();

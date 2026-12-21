@@ -31,7 +31,8 @@ public static class TurboBoostUnlockImageUpdater
     ];
 
     private readonly record struct InstalledProfile(bool SupportsS3, bool IsCurrent, UndervoltProfile Profile,
-        bool PowerCut = false, uint Vccin = 0, TurboBootAppearance? Appearance = null);
+        bool PowerCut = false, uint Vccin = 0, TurboBootAppearance? Appearance = null,
+        byte TStates = 0, byte PowerTechnology = 0);
 
     private static string ProfileMarker(InstalledProfile profile) =>
         $"UVCFG:{(profile.SupportsS3 ? "1" : "0")}:{(profile.IsCurrent ? "1" : "0")}:{Convert.ToHexString(profile.Profile.ToBytes())}" +
@@ -353,8 +354,13 @@ public static class TurboBoostUnlockImageUpdater
             .All(driver => IsOwned(image, FileGuid, driver.Sha256));
 
     public static Task<BiosImage> InstallFileAsync(
-        string sourcePath, string destinationPath, string expectedSourceSha256, CancellationToken token = default) =>
-        EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256, null, false, token);
+        string sourcePath, string destinationPath, string expectedSourceSha256, CancellationToken token = default,
+        byte tStates = 0, byte powerTechnology = 0) =>
+        EnsureCurrentFileAsync(sourcePath, destinationPath, expectedSourceSha256,
+            tStates == 0 && powerTechnology == 0 ? null
+                : new InstalledProfile(true, true, UndervoltProfile.Disabled,
+                    TStates: tStates, PowerTechnology: powerTechnology),
+            false, token);
 
     public static Task<BiosImage> InstallFileAsync(
         string sourcePath, string destinationPath, string expectedSourceSha256, UndervoltProfile profile,
@@ -422,7 +428,7 @@ public static class TurboBoostUnlockImageUpdater
         if (requestedSettings is { } settings)
         {
             byte[] customized = UndervoltFfsProfile.Customize(driver.TemplateBytes, settings.Profile,
-                settings.PowerCut, settings.Vccin, token, settings.Appearance);
+                settings.PowerCut, settings.Vccin, token, settings.Appearance, settings.TStates, settings.PowerTechnology);
             if (!ReferenceEquals(customized, driver.TemplateBytes))
                 driver = new EmbeddedTurboDriver(FileGuid, customized, TurboCheckDriverImageUpdater.FileGuid);
         }

@@ -49,6 +49,20 @@ _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds
 
 static const EFI_GUID mSetupGuid = SETUP_GUID;
 static const CHAR16 mSetupName[] = {'T','u','r','b','o','S','e','t','t','i','n','g','s',0};
+
+/* Policies prepared by the application and carried by the driver image itself.
+ * Setup values, when set, take precedence over these. */
+typedef struct {
+    char Signature[16];
+    uint8_t TStates;        /* 0 = unchanged, 1 = disable, 2 = enable */
+    uint8_t PowerTechnology; /* 0 = unchanged, 1 = Disable, 2 = Energy Efficient, 3 = Custom */
+} TURBO_POLICY;
+#ifdef TURBO_UNLOCK_TEST
+static volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
+#else
+static const volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
+#endif
+_Static_assert(sizeof(TURBO_POLICY) == 18, "Turbo policy layout");
 static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}, .PowerCtlPolicy = 1, .Epb = 1};
 
 static uint16_t SetupWord(const uint8_t word[2])

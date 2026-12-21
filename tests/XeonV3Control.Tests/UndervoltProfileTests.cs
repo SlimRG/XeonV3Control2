@@ -180,6 +180,22 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
+    public void PolicyIsCarriedInTheDriverImageWithoutMaskingOtherChanges()
+    {
+        byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;
+        byte[] driver = UndervoltFfsProfile.Customize(template, default, false, 0, default, null, 1, 3);
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognize(driver, template, default,
+            out var profile, out _, out _, out _));
+        Assert.AreEqual(UndervoltProfile.Disabled, profile);
+        byte[] appearance = UndervoltFfsProfile.Customize(template, default, false, 0, default, new(true, 5));
+        Assert.IsFalse(UndervoltFfsProfile.TryRecognize(driver, appearance, default, out _));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            UndervoltFfsProfile.Customize(template, default, false, 0, default, null, 3, 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            UndervoltFfsProfile.Customize(template, default, false, 0, default, null, 0, 4));
+    }
+
+    [TestMethod]
     public void BootAppearanceHasStrictBoundsAndCannotMaskOtherDriverChanges()
     {
         byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;

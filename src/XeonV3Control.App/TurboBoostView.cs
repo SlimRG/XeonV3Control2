@@ -382,8 +382,16 @@ public sealed partial class MainWindow
             await RunOperation(async token =>
             {
                 string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TurboBoostUnlock);
+                byte tStates = tStatesDisabled switch { true => (byte)1, false => (byte)2, _ => (byte)0 };
+                byte technology = powerTechnology switch
+                {
+                    "Disable" => (byte)1,
+                    "Energy Efficient" => (byte)2,
+                    "Custom" => (byte)3,
+                    _ => (byte)0
+                };
                 BiosImage updated = await Task.Run(() => TurboBoostUnlockImageUpdater.InstallFileAsync(
-                    image.FilePath, destination, image.Sha256, token), token);
+                    image.FilePath, destination, image.Sha256, token, tStates, technology), token);
                 ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
                 SetNotice(TurboBoostNoticeBar, text["Completed"], text["TurboBoostUnlockInstalled"], InfoBarSeverity.Success);
             }, UiOperationKind.InstallingTurboBoostUnlock);

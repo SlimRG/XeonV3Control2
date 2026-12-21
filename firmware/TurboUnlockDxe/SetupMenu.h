@@ -263,12 +263,15 @@ static const char *const mPolicyPowerCustom[] = {"Custom"};
 static size_t SetupPolicyTargets(const SETUP_SETTINGS *settings, HII_POLICY_TARGET *targets)
 {
     size_t count = 0;
-    if (settings->TStates != 0)
+    uint8_t tStates = settings->TStates != 0 ? settings->TStates : mTurboPolicy.TStates;
+    uint8_t powerTechnology = settings->PowerTechnology != 0
+        ? settings->PowerTechnology : mTurboPolicy.PowerTechnology;
+    if (tStates != 0)
         targets[count++] = (HII_POLICY_TARGET){"ACPI T-States", "IntelSetup",
-            settings->TStates == 1 ? mPolicyTStatesOff : mPolicyTStatesOn, 2};
-    if (settings->PowerTechnology != 0) {
-        const char *const *labels = settings->PowerTechnology == 1 ? mPolicyPowerOff :
-            settings->PowerTechnology == 2 ? mPolicyPowerEfficient : mPolicyPowerCustom;
+            tStates == 1 ? mPolicyTStatesOff : mPolicyTStatesOn, 2};
+    if (powerTechnology != 0) {
+        const char *const *labels = powerTechnology == 1 ? mPolicyPowerOff :
+            powerTechnology == 2 ? mPolicyPowerEfficient : mPolicyPowerCustom;
         targets[count++] = (HII_POLICY_TARGET){"Power Technology", "IntelSetup", labels, 1};
     }
     return count;

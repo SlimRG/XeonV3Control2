@@ -1561,6 +1561,18 @@ static void TestHiiPolicy(void)
     settings.TStates = 0;
     settings.PowerTechnology = 0;
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
+    // The driver image carries the prepared policy; explicit Setup values override it.
+    intelSetupSaved[0xAB] = 1;
+    intelSetupSaved[0x137B] = 2;
+    mTurboPolicy.TStates = 1;
+    mTurboPolicy.PowerTechnology = 3;
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 2);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 3 && intelSetupWrites == 4);
+    intelSetupSaved[0xAB] = 1;
+    settings.TStates = 2; // Enable wins over the image policy.
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupSaved[0xAB] == 1);
+    mTurboPolicy.TStates = 0;
+    mTurboPolicy.PowerTechnology = 0;
     hiiExportSize = 0;
     intelSetupPresent = 0;
 }
