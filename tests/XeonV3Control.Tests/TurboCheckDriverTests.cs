@@ -569,6 +569,8 @@ public sealed class TurboCheckDriverTests
             "Package Clamping Limit1", "Package Clamping Limit2", "Turbo Power Limit Lock",
             "Long Power Limit Override", "Short Duration Power Limit Enable",
             "Current Limitation", "ACPI T-States", "Power Technology",
+            "APIC Physical Mode", "xHCI Mode", "Port 60/64 Emulation",
+            "USB Precondition", "MemTest",
             "Long Dur Pwr Limit", "Long Dur Time Window", "Short Dur Pwr Limit",
             "Current limitation in 1/8 A increments",
             "FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE"
@@ -610,7 +612,7 @@ public sealed class TurboCheckDriverTests
             }
             Assert.IsTrue(ranges.Any(range => i >= range.Start && i < range.Start + range.Length),
                 $"change outside IntelSetup at 0x{i:X}");
-            CollectionAssert.Contains(new byte[] { 0, 56, 64, 250, 0x2C, 1 }, prepared[i],
+            CollectionAssert.Contains(new byte[] { 0, 3, 56, 64, 250, 0x2C, 1 }, prepared[i],
                 $"unexpected value at 0x{i:X}");
         }
         Assert.AreEqual(TurboBoostCStateDefaults.Configured, BiosImageLoader.Analyze(prepared).CStateDefaults);
@@ -733,14 +735,14 @@ public sealed class TurboCheckDriverTests
         Assert.IsTrue(source.AsSpan(0, packageDefault).SequenceEqual(updated.AsSpan(0, packageDefault)));
         int[] other = Enumerable.Range(packageDefault + 3, containerOffset - packageDefault - 3)
             .Where(index => source[index] != updated[index]).ToArray();
-        // Only the managed RAPL policy writes may differ outside the C-state triplet.
-        Assert.IsTrue(other.Length <= 7);
+        // Only the managed RAPL and platform switch writes may differ outside the triplet.
+        Assert.IsTrue(other.Length <= 9);
         for (int at = 0; at < other.Length;)
         {
             int index = other[at];
             int width = at + 1 < other.Length && other[at + 1] == index + 1 ? 2 : 1;
             int value = updated[index] | (width == 2 ? updated[index + 1] << 8 : 0);
-            Assert.IsTrue(value is 250 or 300 or 56 or 1 or 0, $"unexpected managed byte 0x{value:X}");
+            Assert.IsTrue(value is 250 or 300 or 56 or 3 or 1 or 0, $"unexpected managed byte 0x{value:X}");
             at += width;
         }
 

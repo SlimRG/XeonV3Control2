@@ -1467,6 +1467,7 @@ static void BuildHiiList(void)
     HiiPut(0x14); HiiPutText("Power Technology");
     HiiPut(0x14); HiiPutText("Custom");
     HiiPut(0x14); HiiPutText("Energy Efficient");
+    HiiPut(0x14); HiiPutText("PERF_P_LIMIT");
     HiiPut(0x00);
     size_t stringsEnd = hiiCursor;
     HiiAlign();
@@ -1483,6 +1484,7 @@ static void BuildHiiList(void)
     }
     HiiPutOneOf(1, 0x100, 0xAB, (const uint16_t[]){2, 3}, (const uint8_t[]){0, 1}, 2);
     HiiPutOneOf(4, 0x101, 0x137B, (const uint16_t[]){2, 6, 5}, (const uint8_t[]){0, 1, 2}, 3);
+    HiiPutOneOf(7, 0x102, 0x1360, (const uint16_t[]){2}, (const uint8_t[]){0}, 1);
     size_t formsEnd = hiiCursor;
     HiiAlign();
 
@@ -1509,19 +1511,22 @@ static void BuildHiiList(void)
 static void TestHiiForms(void)
 {
     BuildHiiList();
+    static const char *const tStatesPrompts[] = {"ACPI T-States"};
+    static const char *const powerPrompts[] = {"Power Technology"};
+    static const char *const missingPrompts[] = {"Missing Question"};
     static const char *const tStatesLabels[] = {"disable", "enable"};
     static const char *const powerLabels[] = {"disable", "energy efficient", "custom"};
     const HII_POLICY_TARGET targets[3] = {
-        {"ACPI T-States", "IntelSetup", tStatesLabels, 2},
-        {"Power Technology", "IntelSetup", powerLabels, 3},
-        {"Missing Question", "IntelSetup", powerLabels, 3},
+        {tStatesPrompts, 1, "IntelSetup", tStatesLabels, 2},
+        {powerPrompts, 1, "IntelSetup", powerLabels, 3},
+        {missingPrompts, 1, "IntelSetup", powerLabels, 3},
     };
     HII_POLICY policies[3] = {0};
     HII_STRINGS debugStrings;
     assert(HiiStringsInit(&debugStrings, hiiList + hiiStringsOffset, hiiStringsLength));
-    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 1), "ACPI T-States"));
-    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 4), "Power Technology"));
-    assert(HiiStringEquals(HiiStringLookup(&debugStrings, 6), "Energy Efficient"));
+    assert(HiiStringMatches(HiiStringLookup(&debugStrings, 1), "ACPI T-States"));
+    assert(HiiStringMatches(HiiStringLookup(&debugStrings, 4), "Power Technology"));
+    assert(HiiStringMatches(HiiStringLookup(&debugStrings, 6), "Energy Efficient"));
     assert(HiiReadPolicy(hiiList + hiiFormsOffset, hiiFormsLength, &debugStrings, targets, 3, policies));
     assert(HiiFindPolicy(hiiList, hiiCursor, targets, 3, policies));
     assert(policies[0].Found && policies[0].Offset == 0xAB && policies[0].Width == 1);
@@ -1537,7 +1542,7 @@ static void TestHiiForms(void)
     // A truncated package list is rejected without reading past the buffer.
     assert(!HiiFindPolicy(hiiList, 24, targets, 3, policies));
     // The varstore name must match; another store never matches.
-    const HII_POLICY_TARGET wrong = {"ACPI T-States", "OtherSetup", tStatesLabels, 2};
+    const HII_POLICY_TARGET wrong = {tStatesPrompts, 1, "OtherSetup", tStatesLabels, 2};
     HII_POLICY wrongPolicy = {0};
     assert(HiiFindPolicy(hiiList, hiiCursor, &wrong, 1, &wrongPolicy) && !wrongPolicy.Found);
 }
@@ -1573,6 +1578,7 @@ static void TestHiiPolicy(void)
     memset(intelSetupSaved, 0, sizeof(intelSetupSaved));
     intelSetupSaved[0xAB] = 1;     // Enable
     intelSetupSaved[0x137B] = 2;   // Custom
+    intelSetupSaved[0x1360] = 1;   // PERF_P_LIMIT enabled
     intelSetupPresent = 1;
     intelSetupWrites = 0;
     hiiExportSize = hiiCursor;
@@ -1586,9 +1592,10 @@ static void TestHiiPolicy(void)
     settings.TStates = 1;          // Disabled -> IntelSetup option 0
     settings.PowerTechnology = 2;  // Energy Efficient -> IntelSetup option 1
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0);
-    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 1 && intelSetupWrites == 2);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 1 && intelSetupSaved[0x1360] == 0);
+    assert(intelSetupWrites == 3);
     // Values already match: read back but write nothing.
-    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 3);
 
     // Driver defaults are concrete: a fresh profile writes Enabled/Custom.
     SETUP_SETTINGS fresh = mSetupDefaults;
@@ -1604,6 +1611,7 @@ static void TestHiiPolicy(void)
     intelSetupSaved[0x137B] = 0;
     settings.TStates = 0;
     settings.PowerTechnology = 0;
+    settings.PerfPLimit = 0;
     mTurboPolicy.TStates = 1;
     mTurboPolicy.PowerTechnology = 3;
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 1);

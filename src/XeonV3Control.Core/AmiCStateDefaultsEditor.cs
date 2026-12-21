@@ -37,7 +37,14 @@ internal static class AmiCStateDefaultsEditor
         (["Long Pwr Limit Ovrd", "Long Power Limit Override"], ["Enable", "Enabled"], true),
         (["Short Dur Pwr Limit En", "Short Duration Power Limit Enable"], ["Enable", "Enabled"], true),
         // Optional: images without the prompt are still supported.
-        (["Current Config"], ["Disable"], false)
+        (["Current Config"], ["Disable"], false),
+        // Optional platform performance switches (the performance mod preset).
+        // Missing questions are skipped, so other boards keep working.
+        (["APIC Physical Mode"], ["Enabled"], false),
+        (["xHCI Mode"], ["Smart Auto"], false),
+        (["Port 60/64 Emulation"], ["Disabled"], false),
+        (["USB Precondition"], ["Enabled"], false),
+        (["MemTest"], ["Disabled"], false)
     ];
 
     // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.

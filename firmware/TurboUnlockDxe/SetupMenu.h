@@ -256,14 +256,19 @@ static void SetupRegister(EFI_SYSTEM_TABLE *system)
  * The page never shows "Unchanged": a zero field is mirrored from the value
  * the platform actually holds. */
 static const CHAR16 mIntelSetupName[] = {'I','n','t','e','l','S','e','t','u','p',0};
+static const char *const mPolicyTStatesPrompts[] = {"ACPI T-States"};
+static const char *const mPolicyPowerPrompts[] = {"Power Technology"};
+static const char *const mPolicyPerfPrompts[] = {"PERF_P_LIMIT"};
 static const char *const mPolicyTStatesLabels[] = {"disable", "enable"};
 static const char *const mPolicyPowerLabels[] = {"disable", "energy efficient", "custom"};
+static const char *const mPolicyPerfLabels[] = {"disable"};
 
 static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
 {
-    targets[0] = (HII_POLICY_TARGET){"ACPI T-States", "IntelSetup", mPolicyTStatesLabels, 2};
-    targets[1] = (HII_POLICY_TARGET){"Power Technology", "IntelSetup", mPolicyPowerLabels, 3};
-    return 2;
+    targets[0] = (HII_POLICY_TARGET){mPolicyTStatesPrompts, 1, "IntelSetup", mPolicyTStatesLabels, 2};
+    targets[1] = (HII_POLICY_TARGET){mPolicyPowerPrompts, 1, "IntelSetup", mPolicyPowerLabels, 3};
+    targets[2] = (HII_POLICY_TARGET){mPolicyPerfPrompts, 1, "IntelSetup", mPolicyPerfLabels, 1};
+    return 3;
 }
 
 /* Reads, and optionally updates, one policy byte in the IntelSetup variable. */
@@ -291,12 +296,29 @@ static int SetupIntelSetupValue(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *r
     return ok;
 }
 
+/* Applies one policy and mirrors a concrete value into an unset field. */
+static int SetupApplyPolicy(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policy, uint8_t *field, uint8_t image, size_t optionCount)
+{
+    uint8_t code = *field != 0 ? *field : image;
+    uint8_t desired = code != 0 && code <= optionCount ? policy->OptionValues[code - 1] : 0;
+    uint8_t current = 0;
+    if (!SetupIntelSetupValue(boot, runtime, policy, code != 0, desired, &current)) return 0;
+    if (*field != 0) return 0;
+    for (size_t option = 0; option < optionCount; ++option) {
+        if (policy->OptionValues[option] != current) continue;
+        *field = (uint8_t)(option + 1);
+        return 1;
+    }
+    return 0;
+}
+
 /* Applies the requested policy and mirrors concrete values into the settings.
  * Returns whether a previously unset field was filled from the platform. */
 static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
     SETUP_SETTINGS *settings)
 {
-    HII_POLICY_TARGET targets[2];
+    HII_POLICY_TARGET targets[3];
     size_t targetCount = SetupPolicyTargets(targets);
     if (hii == NULL || boot == NULL || runtime == NULL ||
         hii->ListPackageLists == NULL || hii->ExportPackageLists == NULL) return 0;
@@ -311,24 +333,16 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
         void *buffer = NULL;
         if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
         if (!EFI_ERROR(hii->ExportPackageLists(hii, handles[i], &size, buffer))) {
-            HII_POLICY policies[2] = {0};
+            HII_POLICY policies[3] = {0};
             if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
                 for (size_t p = 0; p < targetCount; ++p) {
                     if (!policies[p].Found) continue;
-                    uint8_t *field = p == 0 ? &settings->TStates : &settings->PowerTechnology;
-                    uint8_t image = p == 0 ? mTurboPolicy.TStates : mTurboPolicy.PowerTechnology;
-                    uint8_t code = *field != 0 ? *field : image;
-                    uint8_t desired = code != 0 && code <= targets[p].OptionCount
-                        ? policies[p].OptionValues[code - 1] : 0;
-                    uint8_t current = 0;
-                    if (!SetupIntelSetupValue(boot, runtime, &policies[p], code != 0, desired, &current)) continue;
-                    if (*field != 0) continue;
-                    for (size_t option = 0; option < targets[p].OptionCount; ++option) {
-                        if (policies[p].OptionValues[option] != current) continue;
-                        *field = (uint8_t)(option + 1);
-                        mirrored = 1;
-                        break;
-                    }
+                    uint8_t *field = p == 0 ? &settings->TStates :
+                        p == 1 ? &settings->PowerTechnology : &settings->PerfPLimit;
+                    uint8_t image = p == 0 ? mTurboPolicy.TStates :
+                        p == 1 ? mTurboPolicy.PowerTechnology : 0;
+                    mirrored |= SetupApplyPolicy(boot, runtime, &policies[p], field, image,
+                        targets[p].OptionCount);
                 }
             }
         }

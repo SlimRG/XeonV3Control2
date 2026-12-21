@@ -884,5 +884,10 @@
   "SensorStale": "Устарело",
   "SmartFanSaveCurve": "Сохранить кривую",
   "SmartFanCurveSaved": "Кривая вентиляторов сохранена в рабочую копию BIOS.",
-  "UndervoltManualSa": "Смещение System Agent (мВ)"
+  "UndervoltManualSa": "Смещение System Agent (мВ)",
+  "BiosPatchesTitle": "Патчи BIOS",
+  "BiosPatchesDescription": "Платформенные переключатели, записываемые в IntelSetup при подготовке образа.",
+  "BiosPatchesApplied": "применяется при подготовке",
+  "BiosPatchesUnlock": "применяется TurboBoost Unlock",
+  "BiosPatchesStudy": "изучается"
 }

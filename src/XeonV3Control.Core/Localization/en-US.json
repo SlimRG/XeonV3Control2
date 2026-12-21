@@ -884,5 +884,10 @@
   "SensorStale": "Outdated",
   "SmartFanSaveCurve": "Save fan curve",
   "SmartFanCurveSaved": "The fan curve was saved into the working BIOS copy.",
-  "UndervoltManualSa": "System Agent offset (mV)"
+  "UndervoltManualSa": "System Agent offset (mV)",
+  "BiosPatchesTitle": "BIOS patches",
+  "BiosPatchesDescription": "Platform switches written into IntelSetup during preparation.",
+  "BiosPatchesApplied": "applied during preparation",
+  "BiosPatchesUnlock": "applied by TurboBoost Unlock",
+  "BiosPatchesStudy": "under study"
 }

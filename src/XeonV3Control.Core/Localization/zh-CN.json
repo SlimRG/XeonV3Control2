@@ -884,5 +884,10 @@
   "SensorStale": "已过期",
   "SmartFanSaveCurve": "保存风扇曲线",
   "SmartFanCurveSaved": "风扇曲线已保存到 BIOS 工作副本。",
-  "UndervoltManualSa": "System Agent 偏移 (mV)"
+  "UndervoltManualSa": "System Agent 偏移 (mV)",
+  "BiosPatchesTitle": "BIOS 补丁",
+  "BiosPatchesDescription": "准备镜像时写入 IntelSetup 的平台开关。",
+  "BiosPatchesApplied": "准备时应用",
+  "BiosPatchesUnlock": "由 TurboBoost Unlock 应用",
+  "BiosPatchesStudy": "研究中"
 }

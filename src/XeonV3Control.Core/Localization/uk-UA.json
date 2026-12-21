@@ -884,5 +884,10 @@
   "SensorStale": "Застаріло",
   "SmartFanSaveCurve": "Зберегти криву",
   "SmartFanCurveSaved": "Криву вентиляторів збережено в робочу копію BIOS.",
-  "UndervoltManualSa": "Зміщення System Agent (мВ)"
+  "UndervoltManualSa": "Зміщення System Agent (мВ)",
+  "BiosPatchesTitle": "Патчі BIOS",
+  "BiosPatchesDescription": "Платформні перемикачі, що записуються в IntelSetup під час підготовки образу.",
+  "BiosPatchesApplied": "застосовується під час підготовки",
+  "BiosPatchesUnlock": "застосовується TurboBoost Unlock",
+  "BiosPatchesStudy": "вивчається"
 }

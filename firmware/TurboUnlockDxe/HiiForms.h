@@ -26,7 +26,8 @@ typedef struct {
 } HII_VARSTORE;
 
 typedef struct {
-    const char *Prompt;
+    const char *const *Prompts; /* accepted prompt spellings */
+    size_t PromptCount;
     const char *VarStore;
     const char *const *Labels; /* canonical label for code 1, 2, ... */
     size_t OptionCount;
@@ -67,15 +68,6 @@ static int HiiEqualText(const char *left, const char *right, size_t size)
 static CHAR16 HiiLower(CHAR16 character)
 {
     return character >= 'A' && character <= 'Z' ? (CHAR16)(character + ('a' - 'A')) : character;
-}
-
-static int HiiStringEquals(const CHAR16 *text, const char *ascii)
-{
-    if (text == NULL) return 0;
-    for (; *ascii != 0; ++text, ++ascii) {
-        if (HiiLower(*text) != HiiLower((CHAR16)*ascii)) return 0;
-    }
-    return *text == 0;
 }
 
 /* Case-insensitive prefix match: a label such as "disable" accepts "Disable"
@@ -172,6 +164,13 @@ static void HiiReadOptions(const uint8_t *ops, size_t length, const HII_STRINGS 
     }
 }
 
+static int HiiPromptMatches(const HII_POLICY_TARGET *target, const CHAR16 *prompt)
+{
+    for (size_t i = 0; i < target->PromptCount; ++i)
+        if (HiiStringMatches(prompt, target->Prompts[i])) return 1;
+    return 0;
+}
+
 static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS *strings,
     const HII_POLICY_TARGET *targets, size_t targetCount, HII_POLICY *policies)
 {
@@ -197,7 +196,7 @@ static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS 
         if (opcode == 0x05 && opLength >= 14) {
             const CHAR16 *prompt = HiiStringLookup(strings, HiiRead16(op + 2));
             for (size_t t = 0; t < targetCount; ++t) {
-                if (policies[t].Found || !HiiStringEquals(prompt, targets[t].Prompt)) continue;
+                if (policies[t].Found || !HiiPromptMatches(&targets[t], prompt)) continue;
                 if (!opensScope || (op[13] & 0x03) != 0) continue;
                 HII_POLICY candidate = {0};
                 HiiReadOptions(forms + cursor + opLength, length - cursor - opLength, strings,

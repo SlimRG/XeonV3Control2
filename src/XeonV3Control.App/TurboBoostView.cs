@@ -66,6 +66,7 @@ public sealed partial class MainWindow
         StackPanel summary = Card(technical, text["TurboBoostSummary"]);
         AddTurboBoostSummary(summary, image);
         ShowTurboCheckDriver(technical, image);
+        ShowBiosPatches(technical);
         ShowSensorCard(technical);
         TurboBoostUnlockReport report = image.TurboBoostUnlock;
         if (report.Modules.Count != 0 || image.NestedTurboBoostUnlock is not { Modules.Count: > 0 })
@@ -253,6 +254,32 @@ public sealed partial class MainWindow
             actions.Children.Add(removeButton);
         }
         card.Children.Add(actions);
+    }
+
+    private void ShowBiosPatches(StackPanel parent)
+    {
+        StackPanel card = Card(parent, text["BiosPatchesTitle"]);
+        card.Children.Add(new TextBlock
+        {
+            Text = text["BiosPatchesDescription"],
+            TextWrapping = TextWrapping.Wrap
+        });
+        (string Name, string Value, string Status)[] patches =
+        [
+            ("APIC Physical Mode", "Enabled", text["BiosPatchesApplied"]),
+            ("xHCI Mode", "Smart Auto", text["BiosPatchesApplied"]),
+            ("Port 60/64 Emulation", "Disabled", text["BiosPatchesApplied"]),
+            ("USB Precondition", "Enabled", text["BiosPatchesApplied"]),
+            ("MemTest", "Disabled", text["BiosPatchesApplied"]),
+            ("PERF_P_LIMIT_EN", "Disabled", text["BiosPatchesUnlock"]),
+            ("FIVR Efficiency Management", "Disabled", text["BiosPatchesStudy"]),
+            ("DRAM VR Static Phase Shedding", "—", text["BiosPatchesStudy"]),
+            ("MC0/MC1 PKGC CLK GATE DISABLE", "—", text["BiosPatchesStudy"]),
+            ("COD / Early Snoop / Open Page / Turnaround Opt", "—", text["BiosPatchesStudy"]),
+            ("PCH PCIE Clock Gating", "—", text["BiosPatchesStudy"])
+        ];
+        foreach ((string name, string value, string status) in patches)
+            AddRow(card, name, $"{value} · {status}");
     }
 
     private void ShowTurboImageCard(BiosImage image)
