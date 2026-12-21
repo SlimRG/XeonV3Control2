@@ -336,6 +336,24 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
                     (socket->RaplLimit & (POWER_PL1_MASK | POWER_PL2_MASK | POWER_TAU_MASK));
             }
         }
+        /* The platform also owns rows for 0x1FC and 0xA01; carry our changed bits
+           into every one of them, otherwise its default wins after the replay. */
+        if (socket->C1eChanged && table->Entries != NULL) {
+            uint64_t mask = socket->C1ePrevious ^ socket->C1eTarget;
+            for (size_t row = 0; row < table->Length; ++row) {
+                S3_MSR_ENTRY *item = &table->Entries[row];
+                if (item->Type != 0 || item->Index != MSR_POWER_CTL || row < table->BeforeReset) continue;
+                item->Value = (item->Value & ~mask) | (socket->C1eTarget & mask);
+            }
+        }
+        if (socket->PmA01Changed && table->Entries != NULL) {
+            uint64_t mask = socket->PmA01Previous ^ socket->PmA01Target;
+            for (size_t row = 0; row < table->Length; ++row) {
+                S3_MSR_ENTRY *item = &table->Entries[row];
+                if (item->Type != 0 || item->Index != MSR_EPB_CONTROL || row < table->BeforeReset) continue;
+                item->Value = (item->Value & ~mask) | (socket->PmA01Target & mask);
+            }
+        }
         if (plan->Owners[records->Socket] != i) {
             if (records->SelectorCount != 0) DeleteS3Records(table, records->Selector, records->SelectorCount);
             if (records->Triplet != NoRecord) DeleteS3Records(table, records->Triplet, 3);
