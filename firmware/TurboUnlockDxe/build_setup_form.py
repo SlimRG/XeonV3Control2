@@ -88,7 +88,7 @@ def generate(output):
     title = token("TurboBoost Unlock")
     help_id = token("Save changes in the firmware browser, then restart to apply them.")
     platform_setup = uuid.UUID("93039971-8545-4b04-b45e-32eb8326040e").bytes_le
-    variable_size = 52  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
+    variable_size = 56  # sizeof(SETUP_SETTINGS): the HII varstore must match the variable
     forms = opcode(0x0E, guid + pack("HHB", title, help_id, 1) + platform_setup, True)
     forms += opcode(0x24, guid + pack("HH", 1, variable_size) + b"TurboSettings\0")
     forms += opcode(0x5C, pack("HH", token("Standard defaults"), 0))
@@ -135,6 +135,12 @@ def generate(output):
     forms += one_of(42, "PL1/PL2 control",
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
+    forms += one_of(51, "ACPI T-States",
+        "Unchanged keeps the platform value. AMI Setup owns this policy; the driver stores it for the platform.",
+        ((0, "Unchanged"), (1, "Disabled"), (2, "Enabled")), 0)
+    forms += one_of(52, "Power Technology",
+        "Unchanged keeps the platform value. Custom exposes the platform's manual power settings.",
+        ((0, "Unchanged"), (1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 0)
     forms += one_of(43, "CPU C1E",
         "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
         ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 0)

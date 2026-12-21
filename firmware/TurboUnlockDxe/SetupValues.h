@@ -39,10 +39,12 @@ typedef struct {
     uint8_t PowerCtlPolicy; /* 0 = unchanged, 1 = clear PERF_P_LIMIT/EET/P-P switch/PkgCState latency */
     uint8_t Epb; /* 0 = unchanged, 1..16 sets EPB 0..15 */
     uint8_t Workload; /* 0 = unchanged, 1..8 sets 0xA01[2:0] to 0..7 */
+    uint8_t TStates; /* 0 = unchanged, 1 = disable, 2 = enable */
+    uint8_t PowerTechnology; /* 0 = unchanged, 1 = Disable, 2 = Energy Efficient, 3 = Custom */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
-    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 52,
+    offsetof(SETUP_SETTINGS, LongLimit) == SETUP_V1_SIZE && sizeof(SETUP_SETTINGS) == 56,
     "Setup variable layout");
 
 static const EFI_GUID mSetupGuid = SETUP_GUID;
@@ -75,7 +77,8 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
     uint16_t shortLimit = SetupWord(settings->ShortLimit);
     if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
         settings->BugFivr > 1 || settings->PowerMask > 3 || SetupWord(settings->IccMax) > SETUP_ICC_LIMIT ||
-        settings->C1e > 2 || settings->PowerCtlPolicy > 1 || settings->Epb > 16 || settings->Workload > 8)
+        settings->C1e > 2 || settings->PowerCtlPolicy > 1 || settings->Epb > 16 || settings->Workload > 8 ||
+        settings->TStates > 2 || settings->PowerTechnology > 3)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;
