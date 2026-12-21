@@ -156,8 +156,9 @@ def generate(output):
     forms += numeric(49, "EPB",
         "Energy Performance Bias: 1 means performance (bias 0), 16 means maximum power saving. Zero leaves it unchanged.",
         16)
-    forms += numeric(50, "Workload configuration",
-        "Uncore workload hint: 0 balanced, 2 I/O sensitive (the field stores the hint plus one). Zero leaves it unchanged.", 8)
+    forms += one_of(50, "Workload configuration",
+        "Uncore workload hint. The field stores the hint plus one.",
+        ((1, "Balanced"), (3, "I/O sensitive")), 3)
     forms += numeric2(46, "IccMax (1/4 A)",
         f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
         int(constants["SETUP_ICC_LIMIT"]))
