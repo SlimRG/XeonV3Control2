@@ -128,16 +128,34 @@ static uint64_t EFIAPI GetPcd64(size_t token)
 
 static AMI_PCD_PROTOCOL pcd = {.Get64 = GetPcd64, .GetSize = GetPcdSize, .GetNextToken = GetNextPcdToken};
 
+static uint8_t hiiExportBuffer[512];
+static uint8_t intelSetupWork[0x2000];
+static EFI_HANDLE hiiHandles[1];
+static size_t hiiExportSize;
+
 static EFI_STATUS EFIAPI AllocatePool(uint32_t type, size_t size, void **buffer)
 {
-    assert(type == BootServicesData && size >= sizeof(mapBuffer));
+    assert(type == BootServicesData);
+    if (hiiExportSize != 0) {
+        if (size == hiiExportSize) {
+            assert(hiiExportSize <= sizeof(hiiExportBuffer));
+            *buffer = hiiExportBuffer;
+            return EFI_SUCCESS;
+        }
+        if (size == sizeof(intelSetupWork)) {
+            *buffer = intelSetupWork;
+            return EFI_SUCCESS;
+        }
+    }
+    assert(size >= sizeof(mapBuffer));
     *buffer = &mapBuffer;
     return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI FreePool(void *buffer)
 {
-    assert(buffer == &mapBuffer);
+    assert(buffer == &mapBuffer || (hiiExportSize != 0 &&
+        (buffer == hiiExportBuffer || buffer == intelSetupWork || buffer == hiiHandles)));
     return EFI_SUCCESS;
 }
 
@@ -402,6 +420,16 @@ static EFI_STATUS EFIAPI Stall(size_t microseconds)
 }
 
 static uint8_t svidResetMarker;
+static uint8_t intelSetupSaved[0x2000];
+static const EFI_GUID intelSetupGuid = {0x04030201, 0x0605, 0x0807, {9,10,11,12,13,14,15,16}};
+static int intelSetupPresent;
+static size_t intelSetupWrites;
+
+static int SameGuid(const EFI_GUID *left, const EFI_GUID *right)
+{
+    return left->Data1 == right->Data1 && left->Data2 == right->Data2 && left->Data3 == right->Data3 &&
+        memcmp(left->Data4, right->Data4, sizeof(left->Data4)) == 0;
+}
 
 static EFI_STATUS EFIAPI GetTestVariable(const CHAR16 *name, const EFI_GUID *guid, uint32_t *attributes,
     size_t *size, void *data)
@@ -411,6 +439,18 @@ static EFI_STATUS EFIAPI GetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         if (!svidResetMarker) return EFI_NOT_FOUND;
         *attributes = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS;
         *(uint8_t *)data = svidResetMarker;
+        return EFI_SUCCESS;
+    }
+    if (name == mIntelSetupName) {
+        assert(SameGuid(guid, &intelSetupGuid));
+        if (!intelSetupPresent) return EFI_NOT_FOUND;
+        if (data == NULL || *size < sizeof(intelSetupSaved)) {
+            *size = sizeof(intelSetupSaved);
+            return EFI_BUFFER_TOO_SMALL;
+        }
+        *attributes = SETUP_ATTRIBUTES;
+        memcpy(data, intelSetupSaved, sizeof(intelSetupSaved));
+        *size = sizeof(intelSetupSaved);
         return EFI_SUCCESS;
     }
     assert(name == mSetupName && guid == &mSetupGuid && *size == sizeof(savedSettings));
@@ -440,6 +480,12 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
     if (name == mS3TableName) {
         assert(guid == &mS3TableGuid && size == sizeof(S3_TABLE_DUMP));
         memcpy(&savedTableDump, data, size);
+        return EFI_SUCCESS;
+    }
+    if (name == mIntelSetupName) {
+        assert(SameGuid(guid, &intelSetupGuid) && attributes == SETUP_ATTRIBUTES && size == sizeof(intelSetupSaved));
+        memcpy(intelSetupSaved, data, size);
+        ++intelSetupWrites;
         return EFI_SUCCESS;
     }
     assert(name == mSetupName && guid == &mSetupGuid);
@@ -1341,6 +1387,184 @@ static void TestMaximumThreadsWithSparseApicIds(void)
     }
 }
 
+static uint8_t hiiList[512];
+static size_t hiiCursor;
+
+static void HiiPut(uint8_t value)
+{
+    assert(hiiCursor < sizeof(hiiList));
+    hiiList[hiiCursor++] = value;
+}
+
+static void HiiPut16(uint16_t value)
+{
+    HiiPut((uint8_t)value);
+    HiiPut((uint8_t)(value >> 8));
+}
+
+static void HiiPut32(uint32_t value)
+{
+    HiiPut16((uint16_t)value);
+    HiiPut16((uint16_t)(value >> 16));
+}
+
+static void HiiPutText(const char *text)
+{
+    while (*text != 0) HiiPut16((uint16_t)*text++);
+    HiiPut16(0);
+}
+
+static const uint8_t hiiGuidBytes[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+static const EFI_GUID hiiGuid = {0x04030201, 0x0605, 0x0807, {9,10,11,12,13,14,15,16}};
+
+static void HiiPutOneOf(uint16_t prompt, uint16_t question, uint16_t offset,
+    uint16_t first, uint8_t firstValue, uint16_t second, uint8_t secondValue)
+{
+    HiiPut(0x05);
+    HiiPut(0x80 | 17);
+    HiiPut16(prompt);
+    HiiPut16(0);
+    HiiPut16(question);
+    HiiPut16(1);
+    HiiPut16(offset);
+    HiiPut(0);
+    HiiPut(0);
+    HiiPut(0);
+    HiiPut(1);
+    HiiPut(0);
+    HiiPut(0x09); HiiPut(7); HiiPut16(first); HiiPut(0); HiiPut(0); HiiPut(firstValue);
+    HiiPut(0x09); HiiPut(7); HiiPut16(second); HiiPut(0); HiiPut(0); HiiPut(secondValue);
+    HiiPut(0x29); HiiPut(2);
+}
+
+static void BuildHiiList(void)
+{
+    hiiCursor = 20; // package list header
+    size_t strings = hiiCursor;
+    HiiPut(0); HiiPut(0); HiiPut(0); HiiPut(HII_PACKAGE_STRINGS);
+    HiiPut32(52);
+    HiiPut32(52);
+    for (size_t i = 0; i < 32; ++i) HiiPut(0);
+    HiiPut16(0);
+    HiiPut('e'); HiiPut('n'); HiiPut('-'); HiiPut('U'); HiiPut('S'); HiiPut(0);
+    HiiPut(0x14); HiiPutText("ACPI T-States");
+    HiiPut(0x14); HiiPutText("Disable");
+    HiiPut(0x14); HiiPutText("Enable");
+    HiiPut(0x14); HiiPutText("Power Technology");
+    HiiPut(0x14); HiiPutText("Custom");
+    HiiPut(0x00);
+    size_t stringsEnd = hiiCursor;
+
+    size_t forms = hiiCursor;
+    HiiPut(0); HiiPut(0); HiiPut(0); HiiPut(HII_PACKAGE_FORMS);
+    HiiPut(0x24); HiiPut(33);
+    for (size_t i = 0; i < sizeof(hiiGuidBytes); ++i) HiiPut(hiiGuidBytes[i]);
+    HiiPut16(1);
+    HiiPut16(0x2000);
+    for (const char *name = "IntelSetup"; ; ++name) {
+        HiiPut((uint8_t)*name);
+        if (*name == 0) break;
+    }
+    HiiPutOneOf(1, 0x100, 0xAB, 2, 0, 3, 1);
+    HiiPutOneOf(4, 0x101, 0x137B, 5, 3, 5, 3);
+    size_t formsEnd = hiiCursor;
+
+    for (size_t i = 0; i < sizeof(hiiGuidBytes); ++i) hiiList[i] = hiiGuidBytes[i];
+    uint32_t total = (uint32_t)hiiCursor;
+    hiiList[16] = (uint8_t)total;
+    hiiList[17] = (uint8_t)(total >> 8);
+    hiiList[18] = (uint8_t)(total >> 16);
+    hiiList[19] = (uint8_t)(total >> 24);
+    uint32_t stringsSize = (uint32_t)(stringsEnd - strings);
+    hiiList[strings] = (uint8_t)stringsSize;
+    hiiList[strings + 1] = (uint8_t)(stringsSize >> 8);
+    hiiList[strings + 2] = (uint8_t)(stringsSize >> 16);
+    uint32_t formsSize = (uint32_t)(formsEnd - forms);
+    hiiList[forms] = (uint8_t)formsSize;
+    hiiList[forms + 1] = (uint8_t)(formsSize >> 8);
+    hiiList[forms + 2] = (uint8_t)(formsSize >> 16);
+}
+
+static void TestHiiForms(void)
+{
+    BuildHiiList();
+    static const char *const disableLabels[] = {"Disable", "Disabled"};
+    static const char *const customLabels[] = {"Custom"};
+    const HII_POLICY_TARGET targets[3] = {
+        {"ACPI T-States", "IntelSetup", disableLabels, 2},
+        {"Power Technology", "IntelSetup", customLabels, 1},
+        {"Missing Question", "IntelSetup", customLabels, 1},
+    };
+    HII_POLICY policies[3] = {0};
+    assert(HiiFindPolicy(hiiList, hiiCursor, targets, 3, policies));
+    assert(policies[0].Found && policies[0].Offset == 0xAB && policies[0].Value == 0 && policies[0].Width == 1);
+    assert(policies[1].Found && policies[1].Offset == 0x137B && policies[1].Value == 3);
+    assert(!policies[2].Found);
+    for (size_t i = 0; i < 8; ++i) assert(policies[0].Guid.Data4[i] == hiiGuid.Data4[i]);
+    assert(policies[0].Guid.Data1 == hiiGuid.Data1 && policies[0].Guid.Data2 == hiiGuid.Data2 &&
+           policies[0].Guid.Data3 == hiiGuid.Data3);
+
+    // A truncated package list is rejected without reading past the buffer.
+    assert(!HiiFindPolicy(hiiList, 24, targets, 3, policies));
+    // The varstore name must match; another store never matches.
+    const HII_POLICY_TARGET wrong = {"ACPI T-States", "OtherSetup", disableLabels, 2};
+    HII_POLICY wrongPolicy = {0};
+    assert(HiiFindPolicy(hiiList, hiiCursor, &wrong, 1, &wrongPolicy) && !wrongPolicy.Found);
+}
+
+static HII_DATABASE testHii;
+static EFI_HANDLE hiiHandle;
+
+static EFI_STATUS EFIAPI ListTestPackageLists(HII_DATABASE *hii, uint8_t type, const EFI_GUID *guid,
+    size_t *count, EFI_HANDLE **handles)
+{
+    assert(hii == &testHii && type == 0 && guid == NULL);
+    hiiHandles[0] = &hiiHandle;
+    *count = 1;
+    *handles = hiiHandles;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI ExportTestPackageLists(HII_DATABASE *hii, EFI_HANDLE handle, size_t *size, void *buffer)
+{
+    assert(hii == &testHii && handle == &hiiHandle);
+    if (*size < hiiCursor) {
+        *size = hiiCursor;
+        return EFI_BUFFER_TOO_SMALL;
+    }
+    memcpy(buffer, hiiList, hiiCursor);
+    *size = hiiCursor;
+    return EFI_SUCCESS;
+}
+
+static void TestHiiPolicy(void)
+{
+    BuildHiiList();
+    memset(intelSetupSaved, 0, sizeof(intelSetupSaved));
+    intelSetupSaved[0xAB] = 1;     // Enable
+    intelSetupSaved[0x137B] = 2;   // Energy Efficient
+    intelSetupPresent = 1;
+    intelSetupWrites = 0;
+    hiiExportSize = hiiCursor;
+    testHii = (HII_DATABASE){.ListPackageLists = ListTestPackageLists,
+        .ExportPackageLists = ExportTestPackageLists};
+    EFI_BOOT_SERVICES boot = {.AllocatePool = AllocatePool, .FreePool = FreePool};
+    EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
+    SETUP_SETTINGS settings = mSetupDefaults;
+    settings.TStates = 1;          // Disable
+    settings.PowerTechnology = 3;  // Custom
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 2);
+    assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 3 && intelSetupWrites == 2);
+    // Values already match: read back but write nothing.
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
+    // Nothing requested: the HII database is not touched at all.
+    settings.TStates = 0;
+    settings.PowerTechnology = 0;
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
+    hiiExportSize = 0;
+    intelSetupPresent = 0;
+}
+
 int main(void)
 {
     assert(UvEncode(-20) == UINT32_C(0xFD800000));
@@ -1858,6 +2082,8 @@ int main(void)
     TestFailureSummary();
     TestBadgeColors();
     TestSetup();
+    TestHiiForms();
+    TestHiiPolicy();
     TestMaximumThreadsWithSparseApicIds();
 #ifdef _WIN32
     assert(VirtualFree(nvs, 0, MEM_RELEASE));

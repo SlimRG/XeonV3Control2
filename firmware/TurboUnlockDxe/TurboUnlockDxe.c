@@ -945,6 +945,7 @@ static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)
     if (boot->CloseEvent(event) != EFI_SUCCESS) return;
     SetupReadBoot(system);
     SetupRegister(system);
+    SetupApplyIntelPolicies(system);
     if (!mSetupBoot.Values.Enabled) {
         ShowBootResult(system, NULL, "disabled", "skipped");
         return;
