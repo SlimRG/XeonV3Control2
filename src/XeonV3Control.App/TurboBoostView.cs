@@ -387,6 +387,9 @@ public sealed partial class MainWindow
             packageCStateSkipped ? text["TurboBoostCStatePackageSkipped"] : "C2 state");
         AddRow(instructions, "CPU C3 report", "Enable");
         AddRow(instructions, "CPU C6 report", "Disable");
+        AddRow(instructions, "CPU C1E", "Unchanged");
+        AddRow(instructions, "ACPI T-States", "Disabled");
+        AddRow(instructions, "Power Technology", "Traditional");
         return instructions;
     }
 
