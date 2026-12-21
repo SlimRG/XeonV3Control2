@@ -1821,10 +1821,17 @@ int main(void)
     for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].Icc == UINT64_C(0x80000580));
     savedSettings = mSetupDefaults;
     useVariables = variablePresent = 0;
-    /* C1E is a three-state Setup choice applied to MSR_POWER_CTL bit 1. */
+    /* C1E is a two-state Setup choice applied to MSR_POWER_CTL bit 1. */
     Reset(2);
     savedSettings = mSetupDefaults;
     savedSettings.C1e = 2; /* disable */
+    useVariables = variablePresent = 1;
+    cpus[0].PowerCtl = cpus[1].PowerCtl = UINT64_C(0x00000000000000A2);
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].PowerCtl & C1E_ENABLE) == 0);
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.C1e = 0; /* legacy value: treated as disabled */
     useVariables = variablePresent = 1;
     cpus[0].PowerCtl = cpus[1].PowerCtl = UINT64_C(0x00000000000000A2);
     Boot(0);

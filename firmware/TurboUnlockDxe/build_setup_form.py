@@ -148,16 +148,16 @@ def generate(output):
         "Custom exposes the platform's manual power settings. The driver mirrors the value the platform holds.",
         ((1, "Disabled"), (2, "Energy Efficient"), (3, "Custom")), 3)
     forms += one_of(43, "CPU C1E",
-        "Unchanged keeps the platform value. Disabled prevents the package from dropping its P-state in the C1 halt state.",
-        ((0, "Unchanged"), (1, "Enabled"), (2, "Disabled")), 2)
-    forms += one_of(48, "MSR 0x1FC policy",
-        "Clear: clears PERF_P_LIMIT, Energy Efficient Turbo, Power/Performance Switch and Package C-state latency negotiation (the third-party mod preset). Unchanged leaves the register as is.",
-        ((0, "Unchanged"), (1, "Clear")), 0)
-    forms += numeric(49, "EPB (1..16 = bias 0..15, 0 = unchanged)",
-        "Energy Performance Bias: 1 means performance, 16 means maximum power saving. Zero leaves it unchanged.",
+        "Disabled prevents the package from dropping its P-state in the C1 halt state.",
+        ((1, "Enabled"), (2, "Disabled")), 2)
+    forms += one_of(48, "Power control (MSR 0x1FC)",
+        "Performance: disables Energy Efficient Turbo and dynamic power/performance switching, and keeps package C-state latency negotiation enabled. Unchanged leaves the register as is.",
+        ((0, "Unchanged"), (1, "Performance")), 0)
+    forms += numeric(49, "EPB",
+        "Energy Performance Bias: 1 means performance (bias 0), 16 means maximum power saving. Zero leaves it unchanged.",
         16)
-    forms += numeric(50, "Workload Configuration (1..8 = 0..7, 0 = unchanged)",
-        "Workload hint for the uncore heuristics. Zero leaves it unchanged.", 8)
+    forms += numeric(50, "Workload configuration",
+        "Uncore workload hint: 0 balanced, 2 I/O sensitive (the field stores the hint plus one). Zero leaves it unchanged.", 8)
     forms += numeric2(46, "IccMax (1/4 A)",
         f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
         int(constants["SETUP_ICC_LIMIT"]))

@@ -212,12 +212,12 @@ static STAGE SetIccMax(SOCKET *socket)
     return ReadMsr(MSR_PKG_CURRENT_LIMIT) == target ? Applied : ReadbackFailed;
 }
 
-/* Applies the Setup C1E choice to MSR_POWER_CTL bit 1. */
+/* Applies the Setup C1E choice to MSR_POWER_CTL bit 1. The form has no
+   "unchanged" option: anything except Enable disables C1E. */
 static STAGE SetC1e(SOCKET *socket)
 {
     uint8_t requested = mSetupBoot.C1e;
     socket->C1eChanged = 0;
-    if (requested == 0) return Applied;
     socket->C1ePrevious = ReadMsr(MSR_POWER_CTL);
     uint64_t target = requested == 1
         ? socket->C1ePrevious | C1E_ENABLE
