@@ -50,6 +50,11 @@ _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds
 static const EFI_GUID mSetupGuid = SETUP_GUID;
 static const CHAR16 mSetupName[] = {'T','u','r','b','o','S','e','t','t','i','n','g','s',0};
 
+/* The driver defaults match the Setup form's standard options: the policies
+ * are always written with concrete values, never left "unchanged". */
+#define SETUP_TSTATES_DEFAULT 2        /* Enabled */
+#define SETUP_POWER_TECHNOLOGY_DEFAULT 3 /* Custom */
+
 /* Policies prepared by the application and carried by the driver image itself.
  * Setup values, when set, take precedence over these. */
 typedef struct {
@@ -63,7 +68,8 @@ static volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
 static const volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
 #endif
 _Static_assert(sizeof(TURBO_POLICY) == 18, "Turbo policy layout");
-static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}, .PowerCtlPolicy = 1, .Epb = 1};
+static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}, .PowerCtlPolicy = 1, .Epb = 1,
+    .TStates = SETUP_TSTATES_DEFAULT, .PowerTechnology = SETUP_POWER_TECHNOLOGY_DEFAULT};
 
 static uint16_t SetupWord(const uint8_t word[2])
 {

@@ -1583,6 +1583,14 @@ static void TestHiiPolicy(void)
     // Values already match: read back but write nothing.
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 2);
 
+    // Driver defaults are concrete: a fresh profile writes Enabled/Custom.
+    SETUP_SETTINGS fresh = mSetupDefaults;
+    intelSetupSaved[0xAB] = 0;
+    intelSetupSaved[0x137B] = 0;
+    assert(fresh.TStates == 2 && fresh.PowerTechnology == 3);
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &fresh) == 0);
+    assert(intelSetupSaved[0xAB] == 1 && intelSetupSaved[0x137B] == 2);
+
     // A zero field takes the image policy, and the page is mirrored with the
     // concrete value so it never keeps showing "Unchanged".
     intelSetupSaved[0xAB] = 1;
