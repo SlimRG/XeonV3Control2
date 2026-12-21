@@ -44,7 +44,8 @@ internal static class AmiCStateDefaultsEditor
         (["xHCI Mode"], ["Smart Auto"], false),
         (["Port 60/64 Emulation"], ["Disabled"], false),
         (["USB Precondition"], ["Enabled"], false),
-        (["MemTest"], ["Disabled"], false)
+        (["MemTest"], ["Disabled"], false),
+        (["PERF_P_LIMIT_EN"], ["Disable", "Disabled"], false)
     ];
 
     // Numeric RAPL policy (EFI_IFR_NUMERIC): prompt and desired raw value.

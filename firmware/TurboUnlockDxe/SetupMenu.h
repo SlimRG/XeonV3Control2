@@ -303,21 +303,17 @@ static int SetupIntelSetupValue(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *r
     return ok;
 }
 
-/* Applies one policy and mirrors a concrete value into an unset field. */
+/* Applies one policy and persists the effective choice into an unset field. */
 static int SetupApplyPolicy(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
-    const HII_POLICY *policy, uint8_t *field, uint8_t image, size_t optionCount)
+    const HII_POLICY *policy, uint8_t *field, uint8_t image, uint8_t fallback, size_t optionCount)
 {
-    uint8_t code = *field != 0 ? *field : image;
-    uint8_t desired = code != 0 && code <= optionCount ? policy->OptionValues[code - 1] : 0;
+    uint8_t code = *field != 0 ? *field : image != 0 ? image : fallback;
+    uint8_t desired = code <= optionCount ? policy->OptionValues[code - 1] : 0;
     uint8_t current = 0;
-    if (!SetupIntelSetupValue(boot, runtime, policy, code != 0, desired, &current)) return 0;
+    if (!SetupIntelSetupValue(boot, runtime, policy, 1, desired, &current)) return 0;
     if (*field != 0) return 0;
-    for (size_t option = 0; option < optionCount; ++option) {
-        if (policy->OptionValues[option] != current) continue;
-        *field = (uint8_t)(option + 1);
-        return 1;
-    }
-    return 0;
+    *field = code;
+    return 1;
 }
 
 /* Applies the requested policy and mirrors concrete values into the settings.
@@ -348,7 +344,9 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
                         p == 1 ? &settings->PowerTechnology : &settings->PerfPLimit;
                     uint8_t image = p == 0 ? mTurboPolicy.TStates :
                         p == 1 ? mTurboPolicy.PowerTechnology : 0;
-                    mirrored |= SetupApplyPolicy(boot, runtime, &policies[p], field, image,
+                    uint8_t fallback = p == 0 ? mSetupDefaults.TStates :
+                        p == 1 ? mSetupDefaults.PowerTechnology : mSetupDefaults.PerfPLimit;
+                    mirrored |= SetupApplyPolicy(boot, runtime, &policies[p], field, image, fallback,
                         targets[p].OptionCount);
                 }
                 // Only disable FIVR efficiency management while OVP/OCP is enabled.
@@ -357,7 +355,8 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
                     if (SetupIntelSetupValue(boot, runtime, &policies[4], 0, 0, &faults) &&
                         faults == policies[4].OptionValues[0])
                         mirrored |= SetupApplyPolicy(boot, runtime, &policies[3],
-                            &settings->FivrEfficiency, 0, targets[3].OptionCount);
+                            &settings->FivrEfficiency, 0, mSetupDefaults.FivrEfficiency,
+                            targets[3].OptionCount);
                 }
             }
         }

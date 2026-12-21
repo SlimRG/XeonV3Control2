@@ -570,7 +570,7 @@ public sealed class TurboCheckDriverTests
             "Long Power Limit Override", "Short Duration Power Limit Enable",
             "Current Limitation", "ACPI T-States", "Power Technology",
             "APIC Physical Mode", "xHCI Mode", "Port 60/64 Emulation",
-            "USB Precondition", "MemTest",
+            "USB Precondition", "MemTest", "PERF_P_LIMIT_EN",
             "Long Dur Pwr Limit", "Long Dur Time Window", "Short Dur Pwr Limit",
             "Current limitation in 1/8 A increments",
             "FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE"
@@ -736,7 +736,7 @@ public sealed class TurboCheckDriverTests
         int[] other = Enumerable.Range(packageDefault + 3, containerOffset - packageDefault - 3)
             .Where(index => source[index] != updated[index]).ToArray();
         // Only the managed RAPL and platform switch writes may differ outside the triplet.
-        Assert.IsTrue(other.Length <= 9);
+        Assert.IsTrue(other.Length <= 10);
         for (int at = 0; at < other.Length;)
         {
             int index = other[at];
