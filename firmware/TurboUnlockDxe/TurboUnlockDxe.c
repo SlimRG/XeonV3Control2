@@ -239,36 +239,46 @@ static STAGE SetPmPolicy(SOCKET *socket)
     socket->PmA01Changed = 0;
     socket->PmEpbChanged = 0;
     if (policy) {
-        uint64_t current = ReadMsr(MSR_POWER_CTL);
-        uint64_t target = current & ~(PERF_P_LIMIT | ENERGY_EFFICIENT_TURBO |
-            POWER_PERFORMANCE_SWITCH | PKG_CSTATE_LATENCY_NEG);
-        if (target != current) {
+        // Per-bit writes: a read-only bit must not block the others.
+        static const uint64_t bits[] = {PERF_P_LIMIT, ENERGY_EFFICIENT_TURBO,
+            POWER_PERFORMANCE_SWITCH, PKG_CSTATE_LATENCY_NEG};
+        uint64_t original = ReadMsr(MSR_POWER_CTL);
+        uint64_t current = original;
+        for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i) {
+            if ((current & bits[i]) == 0) continue;
+            WriteMsr(MSR_POWER_CTL, current & ~bits[i]);
+            uint64_t readback = ReadMsr(MSR_POWER_CTL);
+            if ((readback & bits[i]) == 0) current = readback;
+        }
+        if (current != original) {
             if (!socket->C1eChanged) {
-                socket->C1ePrevious = current;
+                socket->C1ePrevious = original;
                 socket->C1eChanged = 1;
             }
-            socket->C1eTarget = target;
-            WriteMsr(MSR_POWER_CTL, target);
-            if (ReadMsr(MSR_POWER_CTL) != target) return ReadbackFailed;
+            socket->C1eTarget = current;
         }
     }
     if (epb || workload) {
-        uint64_t current = ReadMsr(MSR_EPB_CONTROL);
-        uint64_t target = current;
+        uint64_t original = ReadMsr(MSR_EPB_CONTROL);
+        uint64_t target = original;
         if (epb) target = (target & ~(UINT64_C(0xF) << 3)) | ((uint64_t)(epb - 1) << 3);
         if (workload) target = (target & ~UINT64_C(7)) | (uint64_t)(workload - 1);
-        if (target != current) {
-            socket->PmA01Previous = current;
-            socket->PmA01Target = target;
-            socket->PmA01Changed = 1;
+        if (target != original) {
             WriteMsr(MSR_EPB_CONTROL, target);
-            if (ReadMsr(MSR_EPB_CONTROL) != target) return ReadbackFailed;
+            uint64_t readback = ReadMsr(MSR_EPB_CONTROL);
+            if (readback != original) {
+                socket->PmA01Previous = original;
+                socket->PmA01Target = readback;
+                socket->PmA01Changed = 1;
+            }
         }
         if (epb) {
-            socket->PmEpbPrevious = ReadMsr(MSR_EPB);
-            socket->PmEpbChanged = 1;
+            uint64_t previous = ReadMsr(MSR_EPB);
             WriteMsr(MSR_EPB, (uint64_t)(epb - 1));
-            if ((ReadMsr(MSR_EPB) & UINT64_C(0xF)) != (uint64_t)(epb - 1)) return ReadbackFailed;
+            if (ReadMsr(MSR_EPB) != previous) {
+                socket->PmEpbPrevious = previous;
+                socket->PmEpbChanged = 1;
+            }
         }
     }
     return Applied;
