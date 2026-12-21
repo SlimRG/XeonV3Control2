@@ -1355,6 +1355,8 @@ static void TestPreserveSa(void)
 static void TestDualSocketS3Rollback(void)
 {
     SetupF8dS3();
+    useVariables = variablePresent = 1;
+    savedSettings.C1e = 1; /* enable: the power policy must be re-applied after the S3 rollback */
     uint64_t stock[F8dSockets][3];
     for (size_t i = 0; i < F8dSockets; ++i) memcpy(stock[i], cpus[i].Limits, sizeof(stock[i]));
     uint8_t original[sizeof(*nvs)];
@@ -1370,6 +1372,9 @@ static void TestDualSocketS3Rollback(void)
     assert(memcmp(original, nvs, sizeof(*nvs)) == 0);
     for (size_t i = 0; i < F8dSockets; ++i) {
         assert(memcmp(cpus[i].Limits, stock[i], sizeof(stock[i])) == 0);
+        // The rollback undid the S3 pass power writes; ReadyToBoot re-applied them.
+        fprintf(stderr, "socket %zu PowerCtl=%llx\n", i, (unsigned long long)cpus[i].PowerCtl);
+        assert((cpus[i].PowerCtl & C1E_ENABLE) != 0);
     }
 }
 

@@ -557,6 +557,26 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
     return 1;
 }
 
+/* Power policy is independent of the ratio/undervolt chain and of the S3 pass:
+   it runs even when the S3 configuration already ran or failed. */
+static void EFIAPI PowerPolicySocket(void *context)
+{
+    SOCKET *socket = context;
+    socket->C1eChanged = 0;
+    socket->PmA01Changed = 0;
+    socket->PmEpbChanged = 0;
+    socket->Stage = SetC1e(socket);
+    if (socket->Stage == Applied) socket->Stage = SetPmPolicy(socket);
+}
+
+static void ApplyPowerPolicy(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
+{
+    for (size_t i = 0; i < topology->Count; ++i) {
+        SOCKET *socket = &topology->Sockets[topology->Order[i]];
+        RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, PowerPolicySocket);
+    }
+}
+
 static void SetupRegister(EFI_SYSTEM_TABLE *system);
 
 #include "S3Diag.h"
@@ -959,19 +979,21 @@ static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)
         return;
     }
     const char *s3 = S3StatusText();
+    TOPOLOGY topology;
+    EFI_MP_SERVICES *mp;
+    const char *error = GetTopology(boot, &mp, &topology);
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {
         // The S3 pass already configured (and possibly locked) the sockets. Re-probing
         // here would see our own OC Lock after the table was written and report a false
-        // "check failed", so the saved topology is rendered instead.
+        // "check failed", so the saved topology is rendered instead. The power policy
+        // does not depend on that chain and is still applied.
+        if (error == NULL) ApplyPowerPolicy(mp, &topology);
         ShowBootResult(system, &mS3Topology, NULL, s3);
         // The S3 table is written; show the standard end-of-POST code instead of
         // leaving the last intermediate S3 checkpoint on the board display.
         if (mS3Status == S3Configured) WritePostCode(0xAA);
         return;
     }
-    TOPOLOGY topology;
-    EFI_MP_SERVICES *mp;
-    const char *error = GetTopology(boot, &mp, &topology);
     if (error == NULL && ProbeSockets(mp, &topology)) ApplySockets(mp, &topology);
     ShowBootResult(system, &topology, error, s3);
 }
