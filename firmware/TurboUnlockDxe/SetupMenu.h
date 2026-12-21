@@ -259,16 +259,23 @@ static const CHAR16 mIntelSetupName[] = {'I','n','t','e','l','S','e','t','u','p'
 static const char *const mPolicyTStatesPrompts[] = {"ACPI T-States"};
 static const char *const mPolicyPowerPrompts[] = {"Power Technology"};
 static const char *const mPolicyPerfPrompts[] = {"PERF_P_LIMIT"};
+static const char *const mPolicyFivrPrompts[] = {"FIVR Efficiency Management"};
+static const char *const mPolicyFaultsPrompts[] = {"FIVR Faults"};
 static const char *const mPolicyTStatesLabels[] = {"disable", "enable"};
 static const char *const mPolicyPowerLabels[] = {"disable", "energy efficient", "custom"};
 static const char *const mPolicyPerfLabels[] = {"disable"};
+static const char *const mPolicyFivrLabels[] = {"disable"};
+static const char *const mPolicyFaultsLabels[] = {"enable"};
 
 static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
 {
     targets[0] = (HII_POLICY_TARGET){mPolicyTStatesPrompts, 1, "IntelSetup", mPolicyTStatesLabels, 2};
     targets[1] = (HII_POLICY_TARGET){mPolicyPowerPrompts, 1, "IntelSetup", mPolicyPowerLabels, 3};
     targets[2] = (HII_POLICY_TARGET){mPolicyPerfPrompts, 1, "IntelSetup", mPolicyPerfLabels, 1};
-    return 3;
+    targets[3] = (HII_POLICY_TARGET){mPolicyFivrPrompts, 1, "IntelSetup", mPolicyFivrLabels, 1};
+    // Guard: the efficiency setting is only touched while the OVP/OCP protection is on.
+    targets[4] = (HII_POLICY_TARGET){mPolicyFaultsPrompts, 1, "IntelSetup", mPolicyFaultsLabels, 1};
+    return 5;
 }
 
 /* Reads, and optionally updates, one policy byte in the IntelSetup variable. */
@@ -318,7 +325,7 @@ static int SetupApplyPolicy(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runti
 static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
     SETUP_SETTINGS *settings)
 {
-    HII_POLICY_TARGET targets[3];
+    HII_POLICY_TARGET targets[5];
     size_t targetCount = SetupPolicyTargets(targets);
     if (hii == NULL || boot == NULL || runtime == NULL ||
         hii->ListPackageLists == NULL || hii->ExportPackageLists == NULL) return 0;
@@ -333,9 +340,9 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
         void *buffer = NULL;
         if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
         if (!EFI_ERROR(hii->ExportPackageLists(hii, handles[i], &size, buffer))) {
-            HII_POLICY policies[3] = {0};
+            HII_POLICY policies[5] = {0};
             if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
-                for (size_t p = 0; p < targetCount; ++p) {
+                for (size_t p = 0; p < 3; ++p) {
                     if (!policies[p].Found) continue;
                     uint8_t *field = p == 0 ? &settings->TStates :
                         p == 1 ? &settings->PowerTechnology : &settings->PerfPLimit;
@@ -343,6 +350,14 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
                         p == 1 ? mTurboPolicy.PowerTechnology : 0;
                     mirrored |= SetupApplyPolicy(boot, runtime, &policies[p], field, image,
                         targets[p].OptionCount);
+                }
+                // Only disable FIVR efficiency management while OVP/OCP is enabled.
+                if (policies[3].Found && policies[4].Found) {
+                    uint8_t faults = 0;
+                    if (SetupIntelSetupValue(boot, runtime, &policies[4], 0, 0, &faults) &&
+                        faults == policies[4].OptionValues[0])
+                        mirrored |= SetupApplyPolicy(boot, runtime, &policies[3],
+                            &settings->FivrEfficiency, 0, targets[3].OptionCount);
                 }
             }
         }

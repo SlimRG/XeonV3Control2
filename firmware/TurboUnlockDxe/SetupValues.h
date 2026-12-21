@@ -42,6 +42,7 @@ typedef struct {
     uint8_t TStates; /* 0 = unchanged, 1 = disable, 2 = enable */
     uint8_t PowerTechnology; /* 0 = unchanged, 1 = Disable, 2 = Energy Efficient, 3 = Custom */
     uint8_t PerfPLimit; /* 0 = unchanged, 1 = disable, 2 = enable */
+    uint8_t FivrEfficiency; /* 0 = unchanged, 1 = disable; applied only when FIVR Faults is enabled */
 } SETUP_SETTINGS;
 
 _Static_assert(sizeof(SETUP_VALUES) == 15 && offsetof(SETUP_SETTINGS, PackageIds) == 20 &&
@@ -56,6 +57,7 @@ static const CHAR16 mSetupName[] = {'T','u','r','b','o','S','e','t','t','i','n',
 #define SETUP_TSTATES_DEFAULT 1        /* Disabled: no ACPI T-state throttling */
 #define SETUP_POWER_TECHNOLOGY_DEFAULT 3 /* Custom */
 #define SETUP_PERF_P_LIMIT_DEFAULT 1    /* Disabled: no internal performance P-limit */
+#define SETUP_FIVR_EFFICIENCY_DEFAULT 1 /* Disabled: steady FIVR output for undervolt */
 
 /* Policies prepared by the application and carried by the driver image itself.
  * Setup values, when set, take precedence over these. */
@@ -74,7 +76,7 @@ static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled 
     .Workload = 3 /* 8-bit workload field: 3 = hardware hint 2, I/O sensitive */,
     .C1e = 2 /* disable, as the performance mod does */,
     .TStates = SETUP_TSTATES_DEFAULT, .PowerTechnology = SETUP_POWER_TECHNOLOGY_DEFAULT,
-    .PerfPLimit = SETUP_PERF_P_LIMIT_DEFAULT};
+    .PerfPLimit = SETUP_PERF_P_LIMIT_DEFAULT, .FivrEfficiency = SETUP_FIVR_EFFICIENCY_DEFAULT};
 
 static uint16_t SetupWord(const uint8_t word[2])
 {
@@ -103,7 +105,8 @@ static int SetupPowerValid(const SETUP_SETTINGS *settings)
     if (settings->Tau > SETUP_TAU_LIMIT || longLimit > SETUP_POWER_LIMIT || shortLimit > SETUP_POWER_LIMIT ||
         settings->BugFivr > 1 || settings->PowerMask > 3 || SetupWord(settings->IccMax) > SETUP_ICC_LIMIT ||
         settings->C1e > 2 || settings->PowerCtlPolicy > 1 || settings->Epb > 16 || settings->Workload > 8 ||
-        settings->TStates > 2 || settings->PowerTechnology > 3 || settings->PerfPLimit > 2)
+        settings->TStates > 2 || settings->PowerTechnology > 3 || settings->PerfPLimit > 2 ||
+        settings->FivrEfficiency > 1)
         return 0;
     if ((longLimit == 0) != (shortLimit == 0)) return 0;
     return longLimit == 0 || longLimit <= shortLimit;

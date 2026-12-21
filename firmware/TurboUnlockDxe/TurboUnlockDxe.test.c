@@ -128,7 +128,7 @@ static uint64_t EFIAPI GetPcd64(size_t token)
 
 static AMI_PCD_PROTOCOL pcd = {.Get64 = GetPcd64, .GetSize = GetPcdSize, .GetNextToken = GetNextPcdToken};
 
-static uint8_t hiiExportBuffer[512];
+static uint8_t hiiExportBuffer[768];
 static uint8_t intelSetupWork[0x2000];
 static EFI_HANDLE hiiHandles[1];
 static size_t hiiExportSize;
@@ -1394,7 +1394,7 @@ static void TestMaximumThreadsWithSparseApicIds(void)
     }
 }
 
-static uint8_t hiiList[512];
+static uint8_t hiiList[768];
 static size_t hiiCursor;
 static size_t hiiStringsOffset, hiiStringsLength, hiiFormsOffset, hiiFormsLength;
 
@@ -1468,6 +1468,8 @@ static void BuildHiiList(void)
     HiiPut(0x14); HiiPutText("Custom");
     HiiPut(0x14); HiiPutText("Energy Efficient");
     HiiPut(0x14); HiiPutText("PERF_P_LIMIT");
+    HiiPut(0x14); HiiPutText("FIVR Efficiency Management");
+    HiiPut(0x14); HiiPutText("FIVR Faults");
     HiiPut(0x00);
     size_t stringsEnd = hiiCursor;
     HiiAlign();
@@ -1485,6 +1487,8 @@ static void BuildHiiList(void)
     HiiPutOneOf(1, 0x100, 0xAB, (const uint16_t[]){2, 3}, (const uint8_t[]){0, 1}, 2);
     HiiPutOneOf(4, 0x101, 0x137B, (const uint16_t[]){2, 6, 5}, (const uint8_t[]){0, 1, 2}, 3);
     HiiPutOneOf(7, 0x102, 0x1360, (const uint16_t[]){2}, (const uint8_t[]){0}, 1);
+    HiiPutOneOf(8, 0x103, 0x1691, (const uint16_t[]){2, 3}, (const uint8_t[]){0, 1}, 2);
+    HiiPutOneOf(9, 0x104, 0x1690, (const uint16_t[]){3, 2}, (const uint8_t[]){1, 0}, 2);
     size_t formsEnd = hiiCursor;
     HiiAlign();
 
@@ -1579,6 +1583,8 @@ static void TestHiiPolicy(void)
     intelSetupSaved[0xAB] = 1;     // Enable
     intelSetupSaved[0x137B] = 2;   // Custom
     intelSetupSaved[0x1360] = 1;   // PERF_P_LIMIT enabled
+    intelSetupSaved[0x1690] = 1;   // FIVR Faults enabled
+    intelSetupSaved[0x1691] = 1;   // FIVR efficiency management enabled
     intelSetupPresent = 1;
     intelSetupWrites = 0;
     hiiExportSize = hiiCursor;
@@ -1593,11 +1599,11 @@ static void TestHiiPolicy(void)
     settings.PowerTechnology = 2;  // Energy Efficient -> IntelSetup option 1
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0);
     assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 1 && intelSetupSaved[0x1360] == 0);
-    assert(intelSetupWrites == 3);
+    assert(intelSetupSaved[0x1691] == 0 && intelSetupWrites == 4);
     // Values already match: read back but write nothing.
-    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 3);
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 4);
 
-    // Driver defaults are concrete: a fresh profile writes Enabled/Custom.
+    // Driver defaults are concrete: a fresh profile writes Disabled/Custom.
     SETUP_SETTINGS fresh = mSetupDefaults;
     intelSetupSaved[0xAB] = 0;
     intelSetupSaved[0x137B] = 0;
@@ -1612,6 +1618,7 @@ static void TestHiiPolicy(void)
     settings.TStates = 0;
     settings.PowerTechnology = 0;
     settings.PerfPLimit = 0;
+    settings.FivrEfficiency = 0;
     mTurboPolicy.TStates = 1;
     mTurboPolicy.PowerTechnology = 3;
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 1);
@@ -1621,6 +1628,11 @@ static void TestHiiPolicy(void)
     // An explicit Setup value wins over the image policy.
     settings.TStates = 2; // Enabled
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupSaved[0xAB] == 1);
+    // The FIVR efficiency setting is guarded by the OVP/OCP protection.
+    intelSetupSaved[0x1690] = 0; // FIVR Faults disabled
+    intelSetupSaved[0x1691] = 1;
+    settings.FivrEfficiency = 1;
+    assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupSaved[0x1691] == 1);
     mTurboPolicy.TStates = 0;
     mTurboPolicy.PowerTechnology = 0;
     hiiExportSize = 0;

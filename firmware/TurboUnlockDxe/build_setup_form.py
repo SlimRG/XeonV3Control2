@@ -138,6 +138,9 @@ def generate(output):
     forms += one_of(51, "ACPI T-States",
         "Disabled turns off ACPI T-state throttling. The driver mirrors the value the platform holds.",
         ((1, "Disabled"), (2, "Enabled")), 1)
+    forms += one_of(54, "FIVR Efficiency Management",
+        "Disabled keeps the FIVR in its high-performance state for a steadier undervolt. Applied only while FIVR Faults is enabled.",
+        ((1, "Disabled"), (2, "Enabled")), 1)
     forms += one_of(53, "PERF_P_LIMIT_EN",
         "Disabled removes the internal performance P-limit. The driver mirrors the value the platform holds.",
         ((1, "Disabled"), (2, "Enabled")), 1)

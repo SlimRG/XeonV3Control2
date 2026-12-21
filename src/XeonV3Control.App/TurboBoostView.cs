@@ -272,7 +272,7 @@ public sealed partial class MainWindow
             ("USB Precondition", "Enabled", text["BiosPatchesApplied"]),
             ("MemTest", "Disabled", text["BiosPatchesApplied"]),
             ("PERF_P_LIMIT_EN", "Disabled", text["BiosPatchesUnlock"]),
-            ("FIVR Efficiency Management", "Disabled", text["BiosPatchesStudy"]),
+            ("FIVR Efficiency Management", "Disabled", text["BiosPatchesUnlock"]),
             ("DRAM VR Static Phase Shedding", "—", text["BiosPatchesStudy"]),
             ("MC0/MC1 PKGC CLK GATE DISABLE", "—", text["BiosPatchesStudy"]),
             ("COD / Early Snoop / Open Page / Turnaround Opt", "—", text["BiosPatchesStudy"]),
