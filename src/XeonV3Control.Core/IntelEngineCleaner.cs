@@ -46,14 +46,40 @@ public static class IntelEngineCleaner
         byte[] output = engineRegion.ToArray();
         foreach (IntelEngineModule module in report.Modules)
         {
-            if (EssentialModules.Contains(module.Name, StringComparer.Ordinal) || module.Compression != 0) continue;
+            // me_cleaner removes uncompressed (0) and LZMA (2) modules; Huffman (1) is E3.
+            if (EssentialModules.Contains(module.Name, StringComparer.Ordinal) || module.Compression is not (0 or 2)) continue;
             long end = module.Offset + module.Size;
             if (module.Offset < 0 || module.Size <= 0 || end > output.Length)
                 throw new InvalidDataException($"The module {module.Name} is outside the Engine region.");
             Array.Fill(output, byte.MaxValue, (int)module.Offset, (int)module.Size);
         }
-        CorrectFptChecksum(output);
+        CorrectFptPartitions(output);
         return output;
+    }
+
+    // me_cleaner.py:773-829: the table keeps only FTPR; every other allocated
+    // partition is erased, the entry count is rewritten and the EFFS flag cleared.
+    private static void CorrectFptPartitions(Span<byte> output)
+    {
+        uint entries = BitConverter.ToUInt32(output[0x14..]);
+        if (entries == 0 || 0x30 + (long)entries * 0x20 > output.Length) throw new InvalidDataException("Truncated $FPT table.");
+        byte[] kept = [];
+        for (int index = 0; index < (int)entries; ++index)
+        {
+            ReadOnlySpan<byte> entry = output.Slice(0x30 + index * 0x20, 0x20);
+            uint flags = BitConverter.ToUInt32(entry[0x1C..]);
+            string name = System.Text.Encoding.ASCII.GetString(entry[..4]).TrimEnd('\0');
+            uint start = BitConverter.ToUInt32(entry[8..]);
+            uint size = BitConverter.ToUInt32(entry[12..]);
+            if ((flags & 0x7F) == 2 || start == 0 || size == 0 || (ulong)start + size > (ulong)output.Length) continue;
+            if (name == "FTPR") kept = [.. kept, .. entry];
+            else output.Slice((int)start, (int)size).Fill(0xFF);
+        }
+        kept.CopyTo(output[0x30..]);
+        output.Slice(0x30 + kept.Length, (int)entries * 0x20 - kept.Length).Fill(0xFF);
+        BitConverter.TryWriteBytes(output[0x14..], (uint)(kept.Length / 0x20));
+        BitConverter.TryWriteBytes(output[0x24..], BitConverter.ToUInt32(output[0x24..]) & ~1u);
+        CorrectFptChecksum(output);
     }
 
     /// <summary>

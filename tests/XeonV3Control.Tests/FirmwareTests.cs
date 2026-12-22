@@ -959,7 +959,8 @@ public sealed class FirmwareTests
             Assert.AreEqual(original.Length, cleaned.Length);
             IntelEngineFirmwareReport after = IntelEngineFirmwareInspector.InspectRegion(cleaned, 0);
             Assert.AreEqual(report.Version, after.Version);
-            Assert.AreEqual(report.PartitionCount, after.PartitionCount);
+            // me_cleaner keeps only FTPR in the partition table.
+            Assert.AreEqual(1, after.PartitionCount);
             CollectionAssert.AreEqual(cleaned, IntelEngineCleaner.Clean(cleaned));
             // Byte parity with me_cleaner.py still differs in the $FPT header:
             // it also edits bytes 0x14, 0x24 and 0x30 (me_cleaner.py:816-829).
