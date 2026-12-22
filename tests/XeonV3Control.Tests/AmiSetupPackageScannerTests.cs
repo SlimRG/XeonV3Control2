@@ -334,4 +334,29 @@ public sealed class AmiSetupPackageScannerTests
         Assert.AreEqual(2, strings.Count);
         Assert.AreEqual("A", strings[1]);
     }
+
+    [TestMethod]
+    public void FormsetWithUnclosedScopeIsRejected()
+    {
+        static byte[] Op(byte code, bool scope, params byte[] data) =>
+            [(byte)code, (byte)((data.Length + 2) | (scope ? 0x80 : 0)), .. data];
+        byte[] package = [0, 0, 0, 0x02]; // HII package header: the parser starts after it
+        byte[] formSet = Op(0x0E, true, new byte[16]);
+        byte[] store = Op(0x24, false, [.. new byte[16], 1, 0, 0x20, 0, .. "IntelSetup\0"u8]);
+        byte[] oneOf = Op(0x05, true, [1, 0, 0, 0, 0x10, 0, 1, 0, 0x10, 0, 0, 0, 1, 0]);
+        byte[] option = Op(0x09, false, [2, 0, 0, 0, 1]);
+        byte[] end = Op(0x29, false);
+        byte[] balanced = [.. package, .. formSet, .. store, .. oneOf, .. option, .. end, .. end];
+        List<string?> strings = [null, "Prompt", "Label"];
+        var matches = new List<HiiSetupQuestion>();
+        AmiSetupPackageScanner.ReadFormset(balanced, 0, strings, default, null, matches, false, null, null);
+        Assert.AreEqual(1, matches.Count);
+        Assert.AreEqual((ushort)0x10, matches[0].Offset);
+        Assert.AreEqual("Label", matches[0].Options.Single().Label);
+
+        matches.Clear();
+        byte[] unclosed = balanced[..^2]; // the formset scope is never closed
+        AmiSetupPackageScanner.ReadFormset(unclosed, 0, strings, default, null, matches, false, null, null);
+        Assert.AreEqual(0, matches.Count);
+    }
 }

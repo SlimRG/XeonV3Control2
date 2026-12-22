@@ -133,7 +133,7 @@ internal static class AmiSetupPackageScanner
             & UefiPiCode.GuidedAuthenticationStatusValid) != 0;
     }
 
-    private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
+    internal static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
         UefiFfsFileLocation file, string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume,
         List<string>? issues, List<HiiSetupVarStore>? varStores)
     {
