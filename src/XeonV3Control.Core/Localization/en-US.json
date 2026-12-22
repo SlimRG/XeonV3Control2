@@ -894,5 +894,7 @@
   "BiosPatchesDescription": "Platform switches written into IntelSetup during preparation.",
   "BiosPatchesApplied": "applied during preparation",
   "BiosPatchesUnlock": "applied by TurboBoost Unlock",
-  "BiosPatchesStudy": "under study"
+  "BiosPatchesStudy": "under study",
+  "IntelMePartitions": "Partitions",
+  "IntelMeModules": "Modules"
 }

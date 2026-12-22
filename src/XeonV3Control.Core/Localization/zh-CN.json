@@ -894,5 +894,7 @@
   "BiosPatchesDescription": "准备镜像时写入 IntelSetup 的平台开关。",
   "BiosPatchesApplied": "准备时应用",
   "BiosPatchesUnlock": "由 TurboBoost Unlock 应用",
-  "BiosPatchesStudy": "研究中"
+  "BiosPatchesStudy": "研究中",
+  "IntelMePartitions": "分区",
+  "IntelMeModules": "模块"
 }
