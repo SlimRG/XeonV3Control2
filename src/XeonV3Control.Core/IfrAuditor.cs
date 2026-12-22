@@ -26,8 +26,12 @@ public static class IfrAuditor
                 issues.Add($"offset 0x{group.Key.Offset:X} is shared by {string.Join(", ", prompts)}");
         }
         foreach (HiiSetupQuestion question in questions)
+        {
             if (question.Offset + question.Width > question.StoreSize)
                 issues.Add($"question {question.Prompt} lies outside {question.StoreName}");
+            if (question.FormSetGuid == Guid.Empty)
+                issues.Add($"question {question.Prompt} has no formset");
+        }
         foreach (var group in questions.GroupBy(item => (item.FormSetGuid, item.QuestionId)))
             if (group.Key.QuestionId != 0 && group.Count() > 1)
                 issues.Add($"question id 0x{group.Key.QuestionId:X} repeats in formset {group.Key.FormSetGuid}");

@@ -133,9 +133,10 @@ internal static class AmiSetupPackageScanner
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
-            List<HiiSetupOption> Options, ushort QuestionId)>();
+            List<HiiSetupOption> Options, ushort QuestionId, Guid FormSet, ushort FormId)>();
         Guid formSetGuid = Guid.Empty;
         ushort formId = 0;
+        var saved = new Stack<(Guid FormSet, ushort FormId)>();
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
         {
@@ -143,21 +144,22 @@ internal static class AmiSetupPackageScanner
             if (op[0] == 0x29)
             {
                 if (opensScope || op.Length != 2 || --depth < 0) return;
+                (formSetGuid, formId) = saved.Pop();
             }
             else if (opensScope)
             {
-                depth++;
+                if (++depth > 64) return;
+                saved.Push((formSetGuid, formId));
+                if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
+                {
+                    formId = AmiHii.ReadUInt16(op[2..]);
+                }
             }
+            // The formset opens the package; keep its GUID even when the opcode
+            // does not carry a scope in this firmware.
+            if (op[0] == 0x0E && op.Length >= 18) formSetGuid = new Guid(op.Slice(2, 16));
 
-            if (op[0] == 0x0E && op.Length >= 23) // EFI_IFR_FORM_SET
-            {
-                formSetGuid = new Guid(op.Slice(2, 16));
-            }
-            else if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
-            {
-                formId = AmiHii.ReadUInt16(op[2..]);
-            }
-            else if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
+            if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
             {
                 ushort id = AmiHii.ReadUInt16(op[18..]);
                 stores[id] = (new Guid(op.Slice(2, 16)), AmiHii.ReadUInt16(op[20..]),
@@ -172,18 +174,19 @@ internal static class AmiSetupPackageScanner
                     found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
                         1 << (op[13] & 0x3), prompt,
                         ReadOptions(forms, cursor + op.Length, packageOffset, strings),
-                        AmiHii.ReadUInt16(op[6..])));
+                        AmiHii.ReadUInt16(op[6..]), formSetGuid, formId));
                 }
             }
             cursor += op.Length;
         }
 
+        if (depth != 0 || saved.Count != 0) return; // a damaged package must not be reported
         foreach (var item in found)
         {
             if (!stores.TryGetValue(item.Store, out var store)) continue;
             matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
                 item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
-                item.Options, nestedVolume, formSetGuid, formId, item.QuestionId));
+                item.Options, nestedVolume, item.FormSet, item.FormId, item.QuestionId));
         }
     }
 

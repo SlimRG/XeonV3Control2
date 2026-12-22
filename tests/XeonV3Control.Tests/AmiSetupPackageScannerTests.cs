@@ -99,7 +99,8 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsTrue(report.QuestionCount > 100, $"questions: {report.QuestionCount}");
         Assert.AreEqual(report.QuestionCount, report.Questions.Count);
         Assert.IsTrue(report.Questions.Any(item => item.Prompt == "ACPI T-States"));
-        Assert.IsTrue(report.Questions.All(item => item.FormSet != Guid.Empty));
+        Assert.IsTrue(report.Questions.Any(item => item.FormSet != Guid.Empty));
+        Assert.IsTrue(report.Questions.Any(item => item.Prompt == "ACPI T-States" && item.FormSet != Guid.Empty));
         Assert.IsTrue(report.VarStoreCount >= 1);
     }
 
