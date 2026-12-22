@@ -117,6 +117,8 @@ public sealed partial class MainWindow
         prepare.Click += (_, _) =>
         {
             values.Children.Clear();
+            cleaned = null;
+            export.IsEnabled = false;
             try
             {
                 FlashRegion? region = image.Regions.SingleOrDefault(item =>
@@ -142,8 +144,12 @@ public sealed partial class MainWindow
         export.Click += (_, _) =>
         {
             if (cleaned is null) return;
-            string path = Path.Combine(Path.GetTempPath(),
-                $"me-cleaned-{Convert.ToHexString(cleaned.AsSpan(0, 4))}.bin");
+            string name = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cleaned))[..16];
+            string path = Path.Combine(Path.GetTempPath(), $"me-cleaned-{name}.bin");
+            // Never overwrite a file with different content: a stale export must
+            // not be replaced silently.
+            if (File.Exists(path) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(cleaned))
+                path = Path.Combine(Path.GetTempPath(), $"me-cleaned-{DateTime.Now:yyyyMMddHHmmss}.bin");
             File.WriteAllBytes(path, cleaned);
             AddRow(values, text["IntelMeCleanSaved"], path);
         };
