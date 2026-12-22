@@ -278,6 +278,75 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public async Task IntelEngineCatalogExtractsSpsFromReferenceImage()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] data = await File.ReadAllBytesAsync(path);
+        BiosImage bios = BiosImageLoader.Analyze(data, path);
+
+        IntelEngineCatalogEntry? entry = IntelEngineCatalog.FromImage(data, bios);
+
+        Assert.IsNotNull(entry);
+        Assert.AreEqual("SPS", entry.Family);
+        Assert.AreEqual("3.1.3.72", entry.Version);
+        Assert.IsTrue(entry.Size > 0);
+        Assert.AreEqual(64, entry.Sha256.Length);
+        Assert.IsTrue(entry.Sha256.All(Uri.IsHexDigit));
+        Assert.AreEqual(path, entry.Source);
+        Assert.AreEqual(6, entry.PartitionCount);
+        Assert.AreEqual(0, entry.ModuleCount);
+        FlashRegion region = bios.Regions.Single(region => region.Kind == FlashRegionKind.ME);
+        Assert.AreEqual(region.Length, (long)entry.Size);
+        Assert.AreEqual(Convert.ToHexString(SHA256.HashData(data.AsSpan((int)region.Offset, entry.Size))),
+            entry.Sha256);
+        Assert.AreEqual(bios.Sha256, Convert.ToHexString(SHA256.HashData(data)));
+    }
+
+    [TestMethod]
+    public void IntelEngineCatalogRejectsErasedImagesAndRegions()
+    {
+        byte[] data = new byte[BiosImageLoader.MinBiosImageBytes];
+        Array.Fill(data, byte.MaxValue);
+        BiosImage bios = BiosImageLoader.Analyze(data, "erased.bin");
+
+        Assert.IsNull(IntelEngineCatalog.FromImage(data, bios));
+        Assert.IsNull(IntelEngineCatalog.FromImage(data, bios with
+        {
+            Regions = [new(FlashRegionKind.ME, 0, data.Length, true)]
+        }));
+    }
+
+    [TestMethod]
+    public void IntelEngineCatalogMergeRetainsFirstEntryAndCombinesSources()
+    {
+        var first = new IntelEngineCatalogEntry("SPS", "3.1.3.23", 1024, new string('A', 64), "first.bin", 6, 0);
+        var duplicate = new IntelEngineCatalogEntry("ME", "9.1.37.1002", 2048, first.Sha256.ToLowerInvariant(),
+            "second.bin", 9, 11);
+        IntelEngineCatalogEntry distinct = first with { Sha256 = new string('B', 64), Source = "third.bin" };
+
+        IReadOnlyList<IntelEngineCatalogEntry> merged = IntelEngineCatalog.Merge([first, distinct, duplicate, first]);
+
+        CollectionAssert.AreEqual(new[] { first with { Source = "first.bin;second.bin" }, distinct }, merged.ToArray());
+    }
+
+    [TestMethod]
+    public void IntelEngineCatalogRecognizesPinnedEmbeddedX10SpsByHash()
+    {
+        byte[] data = TpmBiosRepairPlanner.LoadEngineDonor();
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(data, 0);
+        string sha256 = Convert.ToHexString(SHA256.HashData(data));
+
+        IntelEngineCatalogEntry pinned = IntelEngineCatalog.PinnedEntries.Single(entry => entry.Sha256 == sha256);
+
+        Assert.AreEqual("SPS", pinned.Family);
+        Assert.AreEqual("3.1.3.23", pinned.Version);
+        Assert.AreEqual(report.Version, pinned.Version);
+        Assert.AreEqual(data.Length, pinned.Size);
+        Assert.AreEqual(report.PartitionCount, pinned.PartitionCount);
+        Assert.AreEqual(report.ModuleCount, pinned.ModuleCount);
+    }
+
+    [TestMethod]
     public async Task OptionalDatasetIntelMe9ImageHasRealPartitionAndModuleInventory()
     {
         string root = Environment.GetEnvironmentVariable("XEON_ME_DATASET_ROOT") ??
@@ -300,6 +369,14 @@ public sealed class FirmwareTests
         Assert.AreEqual(11, report.ModuleCount);
         Assert.IsTrue(report.Partitions.All(partition => partition.Offset + partition.Size <= report.RegionLength));
         Assert.IsTrue(report.Modules.Any(module => module.Name == "BUP"));
+
+        IntelEngineCatalogEntry? entry = IntelEngineCatalog.FromImage(source, image);
+        Assert.IsNotNull(entry);
+        Assert.AreEqual("ME", entry.Family);
+        Assert.AreEqual(report.Version, entry.Version);
+        Assert.AreEqual(report.RegionSha256, entry.Sha256);
+        Assert.AreEqual(report.PartitionCount, entry.PartitionCount);
+        Assert.AreEqual(report.ModuleCount, entry.ModuleCount);
     }
 
     private static byte[] SyntheticIntelEngine(int fptOffset, int count)
