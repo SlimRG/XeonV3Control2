@@ -898,5 +898,9 @@
   "IntelMePartitions": "Partitions",
   "IntelMeModules": "Modules",
   "IntelMeSpiProtection": "SPI protections",
-  "IntelMeSpiProtectionRead": "Read protections"
+  "IntelMeSpiProtectionRead": "Read protections",
+  "IntelMeCleanTitle": "ME cleanup",
+  "IntelMeCleanPrepare": "Prepare cleaned ME",
+  "IntelMeCleanCanWrite": "Can be written",
+  "IntelMeCleanNoRegion": "No readable Engine region in this image."
 }

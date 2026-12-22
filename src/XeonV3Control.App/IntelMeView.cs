@@ -94,6 +94,43 @@ public sealed partial class MainWindow
         AddRow(summary, text["IntelMePartitions"], image.IntelEngineFirmware.PartitionCount.ToString("N0", text.Culture));
         AddRow(summary, text["IntelMeModules"], image.IntelEngineFirmware.ModuleCount.ToString("N0", text.Culture));
         ShowSpiProtection(summary);
+        ShowMeCleanPlan(summary, image);
+    }
+
+    private void ShowMeCleanPlan(StackPanel parent, BiosImage image)
+    {
+        StackPanel card = Card(parent, text["IntelMeCleanTitle"]);
+        var values = new StackPanel { Spacing = 4 };
+        card.Children.Add(values);
+        var prepare = new Button
+        {
+            Content = text["IntelMeCleanPrepare"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        prepare.Click += (_, _) =>
+        {
+            values.Children.Clear();
+            try
+            {
+                FlashRegion? region = image.Regions.SingleOrDefault(item =>
+                    item.Kind == FlashRegionKind.ME && item.WithinImage && item.Offset >= 0 && item.Length > 0);
+                if (region is null || image.FilePath is not { Length: > 0 } path || !File.Exists(path))
+                {
+                    values.Children.Add(Label(text["IntelMeCleanNoRegion"]));
+                    return;
+                }
+                byte[] source = File.ReadAllBytes(path);
+                IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
+                    source.AsSpan((int)region.Offset, (int)region.Length));
+                AddRow(values, text["IntelMeCleanCanWrite"], plan.CanWrite.ToString(text.Culture));
+                foreach (string issue in plan.Issues) values.Children.Add(Label(issue));
+            }
+            catch (Exception error)
+            {
+                values.Children.Add(Label(error.Message));
+            }
+        };
+        card.Children.Add(prepare);
     }
 
     private void ShowSpiProtection(StackPanel parent)

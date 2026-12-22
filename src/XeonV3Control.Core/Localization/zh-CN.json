@@ -898,5 +898,9 @@
   "IntelMePartitions": "分区",
   "IntelMeModules": "模块",
   "IntelMeSpiProtection": "SPI 保护",
-  "IntelMeSpiProtectionRead": "读取保护"
+  "IntelMeSpiProtectionRead": "读取保护",
+  "IntelMeCleanTitle": "ME 清理",
+  "IntelMeCleanPrepare": "准备已清理的 ME",
+  "IntelMeCleanCanWrite": "可写入",
+  "IntelMeCleanNoRegion": "镜像中没有可读取的 Engine 区域。"
 }

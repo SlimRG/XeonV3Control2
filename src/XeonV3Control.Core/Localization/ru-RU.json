@@ -898,5 +898,9 @@
   "IntelMePartitions": "Разделы",
   "IntelMeModules": "Модули",
   "IntelMeSpiProtection": "Защиты SPI",
-  "IntelMeSpiProtectionRead": "Прочитать защиты"
+  "IntelMeSpiProtectionRead": "Прочитать защиты",
+  "IntelMeCleanTitle": "Очистка ME",
+  "IntelMeCleanPrepare": "Подготовить очищенный ME",
+  "IntelMeCleanCanWrite": "Можно записать",
+  "IntelMeCleanNoRegion": "В образе нет читаемого Engine-региона."
 }
