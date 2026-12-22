@@ -70,6 +70,11 @@ if (args is ["--fivr-faults-enable"])
     return EnableFivrFaults();
 }
 
+if (args is ["--vccin"])
+{
+    return ReadVccin();
+}
+
 if (args is ["--fansensors"])
 {
     try
@@ -570,6 +575,50 @@ static ulong PollMailbox(ThrottleStopDriver driver)
         if ((response & (1UL << 63)) == 0) return response;
     }
     return response;
+}
+
+static int ReadVccin()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        ThrottleStopDriver.ValidateVoltageCpu();
+        XeonPackageAffinity.Package[] packages = XeonPackageAffinity.Topology();
+        var readings = new List<object>();
+        using (var driver = ThrottleStopDriver.OpenForVoltage(timeout.Token))
+        {
+            foreach (XeonPackageAffinity.Package package in packages)
+            {
+                readings.Add(XeonPackageAffinity.OnPackage(package, () =>
+                {
+                    ulong before = driver.ReadVoltageMsr(0x150);
+                    if ((before & (1UL << 63)) != 0)
+                    {
+                        return new { PackageId = package.Id, Status = "busy", Raw = "0x000", VccinMv = 0.0 };
+                    }
+                    // Command 0x12 reads the SVID VCCIN setpoint (OcInit:0xEB7).
+                    driver.WriteVoltageMailbox((1UL << 63) | (0x12UL << 32));
+                    ulong response = PollMailbox(driver);
+                    uint status = (uint)((response >> 32) & 0xFF);
+                    uint raw = (uint)(response & 0xFFF);
+                    return new
+                    {
+                        PackageId = package.Id,
+                        Status = status == 0 ? "ok" : $"0x{status:X2}",
+                        Raw = $"0x{raw:X3}",
+                        VccinMv = raw * 1000.0 / 1024
+                    };
+                }));
+            }
+        }
+        Console.WriteLine(JsonSerializer.Serialize(readings, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
 }
 
 static int EnableFivrFaults()
