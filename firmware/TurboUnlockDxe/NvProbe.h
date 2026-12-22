@@ -5,16 +5,32 @@
 
 static const EFI_GUID mPciIoGuid = {0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
 
-/* BAR0 offsets from nv-uefi-unlocker/loader/src/sample.rs. */
+/* BAR0 offsets from nv-uefi-unlocker/loader/src/{sample,tx,tx_fwsec}.rs. */
 #define NV_PMC_BOOT_0 UINT64_C(0x000000)
+#define NV_FWSEC_RESULT UINT64_C(0x001438) /* PBUS scratch 0E, FRTS_ERR_CODE[31:16] */
+#define NV_FB_SIZE_MIB UINT64_C(0x1183A4)
+#define NV_LOCAL_MEMORY_RANGE UINT64_C(0x100CE0)
+#define NV_GFW_BOOT   UINT64_C(0x118234)
+#define NV_BSI_SCRATCH15 UINT64_C(0x1180FC)
+#define NV_GSP_CPUCTL UINT64_C(0x110100)
+#define NV_GFW_BOOT_COMPLETED UINT32_C(0xFF)
+#define NV_GSP_STARTED UINT32_C(0x3)
+#define NV_GSP_HALTED UINT32_C(0x10)
 #define NV_MMU_PLM    UINT64_C(0x1FA7C8)
 #define NV_WPR2_LO    UINT64_C(0x1FA824)
 #define NV_WPR2_HI    UINT64_C(0x1FA828)
+#define NV_FEAT_PLM   UINT64_C(0x823804)
+#define NV_FEAT_SS0   UINT64_C(0x82381C)
+#define NV_TU_FEAT_PLM UINT64_C(0x409650)
+#define NV_TU_FEAT_SS0 UINT64_C(0x409664)
 
 typedef struct {
     uint32_t Value;
     int Available;
 } NV_REGISTER;
+
+typedef enum { NvUnknown = 0, NvTuring = 1 << 0, NvAmpere = 1 << 1, NvAda = 1 << 2 } NV_FAMILY;
+typedef enum { NvWprUnknown, NvWprEmpty, NvWprInvalid, NvWprUnverified, NvWprValid } NV_WPR_STATE;
 
 typedef struct {
     uint16_t Device;
@@ -22,9 +38,11 @@ typedef struct {
     int NotSelected;
     uint64_t Bar0;
     NV_REGISTER Pmc, Wpr2Lo, Wpr2Hi, MmuPlm;
+    NV_REGISTER FwsecResult, GfwBoot, GspCpuctl, BsiScratch15, FeatPlm;
+    NV_WPR_STATE WprState;
+    uint64_t WprStart, WprEnd;
+    NV_FAMILY Generation;
 } NV_PROBE;
-
-typedef enum { NvUnknown = 0, NvTuring = 1 << 0, NvAmpere = 1 << 1, NvAda = 1 << 2 } NV_FAMILY;
 
 static NV_FAMILY NvFamily(uint16_t device)
 {
@@ -63,6 +81,98 @@ static NV_REGISTER NvReadRegister(EFI_PCI_IO_PROTOCOL *pci, uint64_t offset)
     return reg;
 }
 
+static int NvRegisterReadable(NV_REGISTER reg)
+{
+    return reg.Available && reg.Value != UINT32_MAX && (reg.Value >> 16) != 0xBADF;
+}
+
+static uint64_t NvFramebufferSize(EFI_PCI_IO_PROTOCOL *pci, NV_FAMILY family)
+{
+    NV_REGISTER fb = NvReadRegister(pci, NV_FB_SIZE_MIB);
+    if (NvRegisterReadable(fb)) return fb.Value >= 256 ? (uint64_t)fb.Value << 20 : 0;
+    if (family != NvTuring) return 0;
+
+    /* Turing FB_SIZE_MIB may be gated. Decode usable FB as in reswin/rebar.rs. */
+    NV_REGISTER lmr = NvReadRegister(pci, NV_LOCAL_MEMORY_RANGE);
+    if (!NvRegisterReadable(lmr)) return 0;
+    uint64_t bytes = (uint64_t)((lmr.Value >> 4) & 0x3F) << ((lmr.Value & 0xF) + 20);
+    if (lmr.Value & (UINT32_C(1) << 30)) bytes = bytes / 16 * 15;
+    uint64_t mib = bytes >> 20;
+    return mib >= 256 && mib <= 65536 ? mib << 20 : 0;
+}
+
+static void NvCheckWpr(NV_PROBE *probe, uint64_t fbSize)
+{
+    if (!NvRegisterReadable(probe->Wpr2Lo) || !NvRegisterReadable(probe->Wpr2Hi)) return;
+    probe->WprStart = (uint64_t)(probe->Wpr2Lo.Value >> 4) << 12;
+    probe->WprEnd = (uint64_t)(probe->Wpr2Hi.Value >> 4) << 12;
+    if (probe->WprStart == 0 && probe->WprEnd == 0) probe->WprState = NvWprEmpty;
+    else if (probe->WprStart == 0 || probe->WprEnd < probe->WprStart ||
+             (fbSize != 0 && probe->WprEnd >= fbSize)) probe->WprState = NvWprInvalid;
+    else probe->WprState = fbSize != 0 ? NvWprValid : NvWprUnverified;
+}
+
+static const char *NvWprStatus(NV_WPR_STATE state)
+{
+    switch (state) {
+        case NvWprEmpty: return "empty";
+        case NvWprInvalid: return "invalid";
+        case NvWprUnverified: return "size unknown";
+        case NvWprValid: return "valid";
+        default: return "unknown";
+    }
+}
+
+static const char *NvFwsecStatus(const NV_PROBE *probe)
+{
+    /* A provisioned WPR2 alone does not prove FWSEC completion. The upstream
+       post-fire gate requires HALT + zero FRTS_ERR_CODE; the Turing entry
+       guard also accepts a POST-provisioned window with GFW done and GSP idle. */
+    if (probe->WprState == NvWprUnknown) return "unknown";
+    if (probe->WprState == NvWprInvalid) return "invalid";
+    if (NvRegisterReadable(probe->FwsecResult) && (probe->FwsecResult.Value >> 16) != 0) return "error";
+    if (!NvRegisterReadable(probe->GspCpuctl)) return "unknown";
+    if (probe->GspCpuctl.Value & NV_GSP_STARTED) return "busy";
+    if (probe->WprState == NvWprEmpty) return "unsecured";
+    if (probe->WprState != NvWprValid || !NvRegisterReadable(probe->FwsecResult)) return "unknown";
+    if ((probe->GspCpuctl.Value & NV_GSP_HALTED) ||
+        (probe->Generation == NvTuring && NvRegisterReadable(probe->GfwBoot) &&
+         probe->GfwBoot.Value == NV_GFW_BOOT_COMPLETED)) return "secured";
+    return "provisioned";
+}
+
+static const char *NvFeatPlmStatus(NV_REGISTER reg)
+{
+    /* ClaimPlm: all ones is OPEN, but only after SS0 corroboration. */
+    if (!reg.Available) return "unknown";
+    if ((reg.Value >> 16) == 0xBADF) return "inaccessible";
+    return reg.Value == UINT32_MAX ? "unlocked" : "locked";
+}
+
+static const char *NvClaimStatus(const NV_PROBE *probe)
+{
+    /* tx.rs claim_guards: open FEAT PLM short-circuits the entry guard.
+       A nonzero raw WPR2_HI means busy on GA10x/Ada; Turing can enter
+       through the already-provisioned firmware window if GFW is done
+       and neither GSP START bit is set. */
+    if (!probe->FeatPlm.Available) return "unknown";
+    if (probe->FeatPlm.Value == UINT32_MAX) return "already unlocked";
+    if (!NvRegisterReadable(probe->Wpr2Hi)) return "unknown";
+    if (probe->Wpr2Hi.Value == 0) return "cold";
+    if (probe->Generation != NvTuring) return "busy";
+    /* BSI handoff[31:29] is logged by upstream, but its value is not gated. */
+    if (!NvRegisterReadable(probe->Wpr2Lo) || !NvRegisterReadable(probe->GfwBoot) ||
+        !NvRegisterReadable(probe->GspCpuctl) || !NvRegisterReadable(probe->BsiScratch15)) return "unknown";
+    if ((probe->GspCpuctl.Value & NV_GSP_STARTED) || probe->GfwBoot.Value != NV_GFW_BOOT_COMPLETED) return "busy";
+    return "firmware window";
+}
+
+static const char *NvMmuPlmStatus(NV_REGISTER reg)
+{
+    if (!NvRegisterReadable(reg)) return "unknown";
+    return (reg.Value & 1) ? "locked" : "unlocked";
+}
+
 /* Probe the first NVIDIA display function without changing PCI or GPU state. */
 static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot, uint8_t gpuMask)
 {
@@ -86,6 +196,7 @@ static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot, uint8_t gpuMask)
 
         result.Device = (uint16_t)(id >> 16);
         NV_FAMILY family = NvFamily(result.Device);
+        result.Generation = family;
         result.Family = NvFamilyName(family);
         result.NotSelected = gpuMask != 0 && (gpuMask & family) == 0;
         if (result.NotSelected) break;
@@ -98,6 +209,19 @@ static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot, uint8_t gpuMask)
             result.Wpr2Lo = NvReadRegister(pci, NV_WPR2_LO);
             result.Wpr2Hi = NvReadRegister(pci, NV_WPR2_HI);
             result.MmuPlm = NvReadRegister(pci, NV_MMU_PLM);
+            if (NvRegisterReadable(result.Pmc)) {
+                result.FwsecResult = NvReadRegister(pci, NV_FWSEC_RESULT);
+                result.GfwBoot = NvReadRegister(pci, NV_GFW_BOOT);
+                result.GspCpuctl = NvReadRegister(pci, NV_GSP_CPUCTL);
+                if (family == NvTuring && NvRegisterReadable(result.Wpr2Hi) && result.Wpr2Hi.Value != 0)
+                    result.BsiScratch15 = NvReadRegister(pci, NV_BSI_SCRATCH15);
+                NvCheckWpr(&result, NvFramebufferSize(pci, family));
+                /* SS0 must answer in the same block before all-ones PLM can
+                   be interpreted as open. BADF is an answered transaction. */
+                NV_REGISTER ss0 = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_SS0 : NV_FEAT_SS0);
+                if (ss0.Available && ss0.Value != UINT32_MAX)
+                    result.FeatPlm = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_PLM : NV_FEAT_PLM);
+            }
         }
         break;
     }

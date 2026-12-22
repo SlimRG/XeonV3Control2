@@ -52,7 +52,7 @@ static int abortUvWrite;
 static size_t stall;
 static const void *eventContext;
 static EFI_EVENT_NOTIFY notify;
-static char output[11][640];
+static char output[12][640];
 static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
 static int useVariables, variablePresent, rejectVariableWrite, useGop;
@@ -66,8 +66,10 @@ typedef struct {
 } TEST_NV_PCI;
 static TEST_NV_PCI nvPci[4];
 static EFI_HANDLE nvHandles[4];
-static size_t nvPciCount, nvLocateCalls, nvFreeCalls, nvMemReads, nvResourceReads;
+static size_t nvPciCount, nvLocateCalls, nvFreeCalls, nvMemReads, nvResourceReads, nvWrites;
 static uint64_t nvFailedOffset;
+static uint32_t nvPmc, nvWprLo, nvWprHi, nvMmuPlm, nvFbMib, nvLmr;
+static uint32_t nvFwsecResult, nvGfwBoot, nvGspCpuctl, nvFeatPlm, nvSs0;
 static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
 static SETUP_SETTINGS savedSettings;
@@ -417,11 +419,13 @@ static size_t ExpectedBootRows(size_t actual)
 {
     size_t rows = 7u + (mUvConfig.Count != 0 || strstr(output[5], "Bug FIVR write failed") != NULL);
     if (mUvConfig.Reserved[0] != 0 || strstr(output[5], "Bug FIVR write failed") != NULL) ++rows;
+    int nvRow = actual > rows && strncmp(output[actual - 1], "NV: ", 4) == 0;
+    if (nvRow) --actual;
     int gpuRow = nvPciCount != 0 && actual > rows && strncmp(output[actual - 1], "GPU: ", 5) == 0;
     if (gpuRow) --actual;
     // The Ring line is optional.
     if (actual > rows && strncmp(output[actual - 1], "Ring: ", 6) == 0) ++rows;
-    return rows + (size_t)gpuRow;
+    return rows + (size_t)gpuRow + (size_t)nvRow;
 }
 
 static EFI_STATUS EFIAPI Stall(size_t microseconds)
@@ -605,13 +609,41 @@ static EFI_STATUS EFIAPI ReadNvMem(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTOCOL
     ++nvMemReads;
     if (offset == nvFailedOffset) return EFI_DEVICE_ERROR;
     switch (offset) {
-        case 0x000000: *(uint32_t *)buffer = 0x192000A1; break;
-        case 0x1FA824: *(uint32_t *)buffer = 0x1234; break;
-        case 0x1FA828: *(uint32_t *)buffer = 0x5678; break;
-        case 0x1FA7C8: *(uint32_t *)buffer = 0xFFFFFFFF; break;
+        case 0x000000: *(uint32_t *)buffer = nvPmc; break;
+        case 0x1FA824: *(uint32_t *)buffer = nvWprLo; break;
+        case 0x1FA828: *(uint32_t *)buffer = nvWprHi; break;
+        case 0x1FA7C8: *(uint32_t *)buffer = nvMmuPlm; break;
+        case 0x001438: *(uint32_t *)buffer = nvFwsecResult; break;
+        case 0x118234: *(uint32_t *)buffer = nvGfwBoot; break;
+        case 0x1180FC: *(uint32_t *)buffer = 0x60000000; break;
+        case 0x110100: *(uint32_t *)buffer = nvGspCpuctl; break;
+        case 0x1183A4: *(uint32_t *)buffer = nvFbMib; break;
+        case 0x100CE0: *(uint32_t *)buffer = nvLmr; break;
+        case 0x823804: case 0x409650:
+            assert((offset == 0x409650) == (NvFamily((uint16_t)(nvPci[3].Id >> 16)) == NvTuring));
+            *(uint32_t *)buffer = nvFeatPlm; break;
+        case 0x82381C: case 0x409664:
+            assert((offset == 0x409664) == (NvFamily((uint16_t)(nvPci[3].Id >> 16)) == NvTuring));
+            *(uint32_t *)buffer = nvSs0; break;
         default: assert(0);
     }
     return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI WriteNvMem(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTOCOL_WIDTH width,
+    uint8_t bar, uint64_t offset, size_t count, void *buffer)
+{
+    (void)pci; (void)width; (void)bar; (void)offset; (void)count; (void)buffer;
+    ++nvWrites;
+    return EFI_DEVICE_ERROR;
+}
+
+static EFI_STATUS EFIAPI WriteNvConfig(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTOCOL_WIDTH width,
+    uint32_t offset, size_t count, void *buffer)
+{
+    (void)pci; (void)width; (void)offset; (void)count; (void)buffer;
+    ++nvWrites;
+    return EFI_DEVICE_ERROR;
 }
 
 static EFI_STATUS EFIAPI NvLocation(EFI_PCI_IO_PROTOCOL *pci, size_t *segment, size_t *bus,
@@ -673,6 +705,7 @@ static void BootWithLock(int display, void (*lockSmm)(void *), void *lockContext
     if (lockSmm != NULL) lockSmm(lockContext);
     notify(&notify, (void *)eventContext);
     assert(notify == NULL && running == bsp);
+    assert(nvWrites == 0);
     if (!useVariables) {
         assert(display ? row == ExpectedBootRows(row) && stall != 0 : row == 0 && stall == 0);
     }
@@ -685,8 +718,19 @@ static void Boot(int display)
 
 static void Reset(size_t count)
 {
-    nvPciCount = nvLocateCalls = nvFreeCalls = nvMemReads = nvResourceReads = 0;
+    nvPciCount = nvLocateCalls = nvFreeCalls = nvMemReads = nvResourceReads = nvWrites = 0;
     nvFailedOffset = UINT64_MAX;
+    nvPmc = 0x192000A1;
+    nvWprLo = 0x1234;
+    nvWprHi = 0x5678;
+    nvMmuPlm = UINT32_MAX;
+    nvFbMib = 8192;
+    nvLmr = 0x208;
+    nvFwsecResult = 0;
+    nvGfwBoot = 0xFF;
+    nvGspCpuctl = 0x10;
+    nvFeatPlm = 0xFFFFFF8F;
+    nvSs0 = 0;
     mTurboPolicy.GpuMask = 0;
     nativeS3 = 0;
     allocatedPages = freedPages = 0;
@@ -1756,7 +1800,8 @@ static void TestNvProbe(void)
     assert(strcmp(NvFamilyName(NvFamily(0x1E02)), "Turing") == 0);
     assert(strcmp(NvFamilyName(NvFamily(0x223F)), "Ampere") == 0);
     /* NVIDIA audio, non-NVIDIA display, NVIDIA secondary function, then AD102. */
-    EFI_PCI_IO_PROTOCOL protocol = {.Mem.Read = ReadNvMem, .Pci.Read = ReadNvConfig, .GetLocation = NvLocation};
+    EFI_PCI_IO_PROTOCOL protocol = {.Mem.Read = ReadNvMem, .Mem.Write = WriteNvMem,
+        .Pci.Read = ReadNvConfig, .Pci.Write = WriteNvConfig, .GetLocation = NvLocation};
     nvPci[0] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x22BA10DE, .ClassCode = 0x04030000};
     nvPci[1] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x744C1002, .ClassCode = 0x03000000};
     nvPci[2] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x268410DE, .ClassCode = 0x03000000, .Function = 1};
@@ -1768,23 +1813,28 @@ static void TestNvProbe(void)
     nvPciCount = 3;
     Boot(1);
     size_t rowsWithoutGpu = row;
-    for (size_t i = 0; i < row; ++i) assert(strncmp(output[i], "GPU: ", 5) != 0);
+    for (size_t i = 0; i < row; ++i) {
+        assert(strncmp(output[i], "GPU: ", 5) != 0);
+        assert(strncmp(output[i], "NV: ", 4) != 0);
+    }
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
 
     Reset(1);
     nvPciCount = 4;
     Boot(1);
-    assert(row == rowsWithoutGpu + 1);
-    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
-    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4);
+    assert(row == rowsWithoutGpu + 2);
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=busy") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10);
 
     Reset(1);
     nvPciCount = 4;
     mTurboPolicy.GpuMask = 1 << 2;
     Boot(1);
-    assert(row == rowsWithoutGpu + 1);
-    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
-    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4 && nvResourceReads == 3);
+    assert(row == rowsWithoutGpu + 2);
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=busy") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10 && nvResourceReads == 3);
 
     Reset(1);
     nvPciCount = 4;
@@ -1799,22 +1849,107 @@ static void TestNvProbe(void)
     nvPci[3].BarLow = 0xC0000000;
     nvFailedOffset = 0x1FA828;
     Boot(1);
-    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=0x192000A1 WPR2=0x00001234/n/a MMU_PLM=0xFFFFFFFF") == 0);
-    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4);
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=0x192000A1 WPR2=0x00001234/n/a MMU_PLM=0xFFFFFFFF") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=unknown") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10);
 
     Reset(1);
     nvPciCount = 4;
     nvPci[3].Command = 0;
     Boot(1);
-    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=n/a (unknown) MMU=unknown CLAIM=unknown") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
 
     Reset(1);
     nvPciCount = 4;
     nvPci[3].Command = UINT16_MAX;
     Boot(1);
-    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=n/a (unknown) MMU=unknown CLAIM=unknown") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].Command = 2;
+    nvWprLo = nvWprHi = nvGspCpuctl = nvMmuPlm = 0;
+    nvFeatPlm = UINT32_MAX;
+    Boot(1);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unsecured WPR2=0x0000000000-0x0000000000 (empty) BOOTER=n/a PLM=0xFFFFFFFF (unlocked) MMU=unlocked CLAIM=already unlocked") == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvWprLo = nvWprHi = nvGspCpuctl = 0;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=unsecured") && strstr(output[row - 1], "CLAIM=cold"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvMmuPlm = 1;
+    nvWprLo = 0x2000000;
+    nvWprHi = 0x2001000; /* Above 8192 MiB. */
+    Boot(1);
+    assert(strcmp(output[row - 1], "NV: FWSEC=invalid WPR2=0x0200000000-0x0200100000 (invalid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=locked CLAIM=busy") == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvWprHi = 0x1000;
+    nvSs0 = nvFeatPlm = UINT32_MAX;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=invalid") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+    assert(nvMemReads == 9); /* Dead FEAT block: do not interpret all ones. */
+
+    Reset(1);
+    nvPciCount = 4;
+    nvFwsecResult = 1 << 16;
+    nvFeatPlm = 0xBADF5040;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=error") && strstr(output[row - 1], "PLM=0xBADF5040 (inaccessible)"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvGspCpuctl = 2;
+    nvFailedOffset = 0x82381C;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=busy") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPmc = UINT32_MAX;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=unknown") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].Id = 0x1F0710DE;
+    mTurboPolicy.GpuMask = 1 << 0;
+    nvFbMib = 0xBADF5040;
+    nvGspCpuctl = 0;
+    nvSs0 = 0xBADF5040;
+    nvFeatPlm = UINT32_MAX;
+    Boot(1);
+    assert(strstr(output[row - 2], "Turing") && strstr(output[row - 1], "FWSEC=secured") && strstr(output[row - 1], "PLM=0xFFFFFFFF (unlocked)"));
+    assert(nvMemReads == 12 && strstr(output[row - 1], "CLAIM=already unlocked"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvGspCpuctl = 0;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=secured") && strstr(output[row - 1], "CLAIM=firmware window"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvGfwBoot = 0x101;
+    nvGspCpuctl = 0;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=provisioned") && strstr(output[row - 1], "CLAIM=busy"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].Id = 0x1F0710DE;
+    nvFbMib = nvLmr = 0xBADF5040;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=unknown") && strstr(output[row - 1], "(size unknown)"));
 }
 
 int main(void)

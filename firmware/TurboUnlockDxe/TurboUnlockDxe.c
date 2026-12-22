@@ -976,6 +976,24 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV
         }
         *Append(out, "\r\n") = 0;
         displayed |= !EFI_ERROR(console->OutputString(console, line));
+        if (!gpu->NotSelected) {
+            out = Append(Append(line, "NV: FWSEC="), NvFwsecStatus(gpu));
+            out = Append(out, " WPR2=");
+            if (gpu->WprState == NvWprUnknown) out = Append(out, "n/a");
+            else {
+                out = AppendHex(Append(out, "0x"), gpu->WprStart, 10);
+                out = AppendHex(Append(out, "-0x"), gpu->WprEnd, 10);
+            }
+            out = Append(Append(Append(out, " ("), NvWprStatus(gpu->WprState)), ")");
+            /* Upstream loads the booter from an asset; there is no register
+               that identifies its presence or version without loading it. */
+            out = AppendNvRegister(Append(out, " BOOTER=n/a PLM="), gpu->FeatPlm);
+            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu->FeatPlm)), ")");
+            out = Append(Append(out, " MMU="), NvMmuPlmStatus(gpu->MmuPlm));
+            out = Append(Append(out, " CLAIM="), NvClaimStatus(gpu));
+            *Append(out, "\r\n") = 0;
+            displayed |= !EFI_ERROR(console->OutputString(console, line));
+        }
     }
     if (displayed && pause != 0) system->BootServices->Stall((size_t)pause * 1000000);
 }
