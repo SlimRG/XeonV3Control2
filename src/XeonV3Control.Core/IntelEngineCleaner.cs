@@ -32,6 +32,31 @@ public static class IntelEngineCleaner
     }
 
     /// <summary>
+    /// Removes the non-essential uncompressed modules (filled with 0xFF) and
+    /// corrects the $FPT checksum. Huffman/LZMA modules are left untouched.
+    /// </summary>
+    public static byte[] Clean(ReadOnlySpan<byte> engineRegion, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engineRegion, 0);
+        if (!report.RegionPresent || report.Modules.Count == 0)
+            throw new InvalidDataException("The Engine region has no ME module directory.");
+        if (report.Family != IntelEngineFirmwareFamily.ManagementEngine)
+            throw new InvalidDataException("Only ME 9.x images are supported; SPS is not.");
+        byte[] output = engineRegion.ToArray();
+        foreach (IntelEngineModule module in report.Modules)
+        {
+            if (EssentialModules.Contains(module.Name, StringComparer.Ordinal) || module.Compression != 0) continue;
+            long end = module.Offset + module.Size;
+            if (module.Offset < 0 || module.Size <= 0 || end > output.Length)
+                throw new InvalidDataException($"The module {module.Name} is outside the Engine region.");
+            Array.Fill(output, byte.MaxValue, (int)module.Offset, (int)module.Size);
+        }
+        CorrectFptChecksum(output);
+        return output;
+    }
+
+    /// <summary>
     /// $FPT header checksum: two's complement of bytes 0x00-0x2F with byte 0x1B
     /// (the checksum itself) excluded, so their sum is zero modulo 256.
     /// </summary>

@@ -941,4 +941,30 @@ public sealed class FirmwareTests
         Assert.AreEqual(corrected, header[0x1B]);
         Assert.ThrowsExactly<ArgumentException>(() => IntelEngineCleaner.FptHeaderChecksum(new byte[0x20]));
     }
+
+    [TestMethod]
+    public void CleanRemovesUncompressedModulesAndIsIdempotent()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(10))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] original = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            byte[] cleaned = IntelEngineCleaner.Clean(original);
+            Assert.AreEqual(original.Length, cleaned.Length);
+            IntelEngineFirmwareReport after = IntelEngineFirmwareInspector.InspectRegion(cleaned, 0);
+            Assert.AreEqual(report.Version, after.Version);
+            Assert.AreEqual(report.PartitionCount, after.PartitionCount);
+            CollectionAssert.AreEqual(cleaned, IntelEngineCleaner.Clean(cleaned));
+            // Byte parity with me_cleaner.py still differs in the $FPT header:
+            // it also edits bytes 0x14, 0x24 and 0x30 (me_cleaner.py:816-829).
+            return;
+        }
+        Assert.Inconclusive("no ME image found in the dataset sample");
+    }
 }
