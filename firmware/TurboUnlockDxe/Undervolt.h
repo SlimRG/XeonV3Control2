@@ -18,7 +18,10 @@ static const volatile UV_CONFIG mUvConfig = {"SLIMRG_UV_CFG03", 0, {{0,{0,0},0}}
 static int UvProbe(SOCKET *socket)
 {
     uint32_t flags = 0, setpoint = SetupWord(mSetupBoot.Vccin);
-    if (mSetupBoot.BugFivr == 1) {
+    // The prepared FFS carries its own Bug FIVR flag and setpoint; Setup wins when set.
+    if (setpoint == 0) setpoint = mUvConfig.Reserved[1];
+    uint8_t bugFivr = mSetupBoot.BugFivr != 0 ? mSetupBoot.BugFivr : mUvConfig.Reserved[0] != 0;
+    if (bugFivr == 1) {
         if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;
         flags = 1;
     } else {

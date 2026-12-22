@@ -395,7 +395,7 @@ public sealed partial class MainWindow
     {
         uint? existingSetpoint = TurboBoostUnlockImageUpdater.InstalledVccin(image);
         bool powerCut = applyManualSettings ? manualPowerCut : existingSetpoint.HasValue;
-        uint vccin = powerCut ? existingSetpoint ?? UndervoltVccin.ManualSetpoint : 0;
+        uint vccin = powerCut ? existingSetpoint ?? UndervoltVccin.Default : 0;
         TurboBootAppearance? display = applyManualSettings ? bootAppearance : null;
         string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TurboBoostUnlock);
         BiosImage updated;

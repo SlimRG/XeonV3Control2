@@ -1800,6 +1800,17 @@ int main(void)
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    /* The image policy can enable Bug FIVR when Setup leaves it disabled. */
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 0;
+    savedSettings.Vccin[0] = savedSettings.Vccin[1] = 0;
+    useVariables = variablePresent = 1;
+    mUvConfig.Reserved[0] = 1;
+    mUvConfig.Reserved[1] = 0x74D;
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 1);
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
     /* Bug FIVR is a two-state Setup setting; its VCCIN setpoint comes from Setup. */
     Reset(2);
     savedSettings = mSetupDefaults;
