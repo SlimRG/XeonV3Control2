@@ -58,4 +58,22 @@ public sealed class AmiSetupPackageScannerTests
         Assert.AreEqual(expected, plan.SetupState);
         Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate, plan.UpdatesSetup);
     }
+
+    [TestMethod]
+    public void PlanWithOnlySetupPendingCanExecute()
+    {
+        var driverPlan = new TurboCheckDriverPlan(TurboCheckDriverDisposition.Current,
+            TurboCheckDriverMutation.None, TurboCheckDriverReason.AlreadyCurrent,
+            "sha", null, null, 0, null, 0);
+        var plan = new TurboBoostSetupPlan("sha", 0, 0, driverPlan,
+            TurboBoostCStateDefaults.Configured, TurboCheckDriverReason.None)
+        {
+            SetupState = AmiSetupEditState.NeedsUpdate
+        };
+        Assert.IsTrue(plan.UpdatesSetup);
+        Assert.IsTrue(plan.CanExecute);
+        TurboBoostSetupPlan configured = plan with { SetupState = AmiSetupEditState.Configured };
+        Assert.IsFalse(configured.UpdatesSetup);
+        Assert.IsFalse(configured.CanExecute);
+    }
 }
