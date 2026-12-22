@@ -161,9 +161,11 @@ public static class IntelEngineCleaner
     public static byte FptHeaderChecksum(ReadOnlySpan<byte> header)
     {
         if (header.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(header));
+        // The checksum byte is $FPT + 0xB: 0x0B without a pre-header, 0x1B with it.
+        int checksum = header.StartsWith("$FPT"u8) ? 0x0B : 0x1B;
         int sum = 0;
         for (int index = 0; index < 0x30; ++index)
-            if (index != 0x1B) sum += header[index];
+            if (index != checksum) sum += header[index];
         return (byte)((0x100 - (sum & 0xFF)) & 0xFF);
     }
 
@@ -171,7 +173,8 @@ public static class IntelEngineCleaner
     public static void CorrectFptChecksum(Span<byte> region)
     {
         if (region.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(region));
-        region[0x1B] = 0;
-        region[0x1B] = FptHeaderChecksum(region);
+        int checksum = region.StartsWith("$FPT"u8) ? 0x0B : 0x1B;
+        region[checksum] = 0;
+        region[checksum] = FptHeaderChecksum(region);
     }
 }

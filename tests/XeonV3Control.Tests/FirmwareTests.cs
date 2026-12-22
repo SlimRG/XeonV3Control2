@@ -933,12 +933,12 @@ public sealed class FirmwareTests
         byte[] header = new byte[0x30];
         "$FPT"u8.CopyTo(header);
         header[0x10] = 0x12;
-        header[0x1B] = 0xAB; // stale value must be replaced
+        header[0x0B] = 0xAB; // stale value must be replaced ($FPT is at 0 here)
         IntelEngineCleaner.CorrectFptChecksum(header);
         Assert.AreEqual(0, header.Aggregate(0, (sum, value) => (sum + value) & 0xFF));
-        byte corrected = header[0x1B];
+        byte corrected = header[0x0B];
         IntelEngineCleaner.CorrectFptChecksum(header);
-        Assert.AreEqual(corrected, header[0x1B]);
+        Assert.AreEqual(corrected, header[0x0B]);
         Assert.ThrowsExactly<ArgumentException>(() => IntelEngineCleaner.FptHeaderChecksum(new byte[0x20]));
     }
 
