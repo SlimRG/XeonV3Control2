@@ -1493,4 +1493,22 @@ public sealed class SpiTests
             }
         }
     }
+
+    [TestMethod]
+    public void ProtectionSnapshotReportsRawSpiRegisters()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        var registers = new WritableRegisters(source);
+        X99SpiFlasher.SpiProtectionSnapshot snapshot = new X99SpiFlasher(registers).ReadProtectionSnapshot();
+        Assert.AreEqual(
+            registers.Read(X99Platform.Spi.FlashRegionAccessPermissionsRegister, X99Platform.Spi.DwordWidth),
+            snapshot.Permissions);
+        Assert.AreEqual(X99Platform.Spi.ProtectedRangeCount, snapshot.ProtectedRanges.Length);
+        for (int index = 0; index < snapshot.ProtectedRanges.Length; ++index)
+        {
+            Assert.AreEqual(registers.Read(
+                X99Platform.Spi.ProtectedRange0Register + index * X99Platform.Spi.ProtectedRangeRegisterStride,
+                X99Platform.Spi.DwordWidth), snapshot.ProtectedRanges[index]);
+        }
+    }
 }
