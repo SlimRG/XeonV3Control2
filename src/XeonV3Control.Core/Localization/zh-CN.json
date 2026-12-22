@@ -902,5 +902,7 @@
   "IntelMeCleanTitle": "ME 清理",
   "IntelMeCleanPrepare": "准备已清理的 ME",
   "IntelMeCleanCanWrite": "可写入",
-  "IntelMeCleanNoRegion": "镜像中没有可读取的 Engine 区域。"
+  "IntelMeCleanNoRegion": "镜像中没有可读取的 Engine 区域。",
+  "IntelMeCleanExport": "导出已清理的 ME",
+  "IntelMeCleanSaved": "已保存到"
 }

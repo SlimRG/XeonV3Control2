@@ -902,5 +902,7 @@
   "IntelMeCleanTitle": "ME cleanup",
   "IntelMeCleanPrepare": "Prepare cleaned ME",
   "IntelMeCleanCanWrite": "Can be written",
-  "IntelMeCleanNoRegion": "No readable Engine region in this image."
+  "IntelMeCleanNoRegion": "No readable Engine region in this image.",
+  "IntelMeCleanExport": "Export cleaned ME",
+  "IntelMeCleanSaved": "Saved to"
 }

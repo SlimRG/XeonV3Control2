@@ -902,5 +902,7 @@
   "IntelMeCleanTitle": "Очистка ME",
   "IntelMeCleanPrepare": "Подготовить очищенный ME",
   "IntelMeCleanCanWrite": "Можно записать",
-  "IntelMeCleanNoRegion": "В образе нет читаемого Engine-региона."
+  "IntelMeCleanNoRegion": "В образе нет читаемого Engine-региона.",
+  "IntelMeCleanExport": "Экспортировать очищенный ME",
+  "IntelMeCleanSaved": "Сохранено в"
 }

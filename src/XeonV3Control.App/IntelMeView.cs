@@ -102,6 +102,13 @@ public sealed partial class MainWindow
         StackPanel card = Card(parent, text["IntelMeCleanTitle"]);
         var values = new StackPanel { Spacing = 4 };
         card.Children.Add(values);
+        byte[]? cleaned = null;
+        var export = new Button
+        {
+            Content = text["IntelMeCleanExport"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsEnabled = false
+        };
         var prepare = new Button
         {
             Content = text["IntelMeCleanPrepare"],
@@ -124,13 +131,24 @@ public sealed partial class MainWindow
                     source.AsSpan((int)region.Offset, (int)region.Length));
                 AddRow(values, text["IntelMeCleanCanWrite"], plan.CanWrite.ToString(text.Culture));
                 foreach (string issue in plan.Issues) values.Children.Add(Label(issue));
+                cleaned = plan.CanWrite ? plan.Target : null;
+                export.IsEnabled = cleaned is not null;
             }
             catch (Exception error)
             {
                 values.Children.Add(Label(error.Message));
             }
         };
+        export.Click += (_, _) =>
+        {
+            if (cleaned is null) return;
+            string path = Path.Combine(Path.GetTempPath(),
+                $"me-cleaned-{Convert.ToHexString(cleaned.AsSpan(0, 4))}.bin");
+            File.WriteAllBytes(path, cleaned);
+            AddRow(values, text["IntelMeCleanSaved"], path);
+        };
         card.Children.Add(prepare);
+        card.Children.Add(export);
     }
 
     private void ShowSpiProtection(StackPanel parent)
