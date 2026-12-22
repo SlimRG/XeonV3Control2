@@ -153,4 +153,28 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsTrue(matched > 4000, $"matched: {matched}");
         Assert.IsTrue(issues.Count < 200, string.Join(" | ", issues.Take(3)));
     }
+
+    [TestMethod]
+    public void StringPackageReaderRejectsMalformedBlocks()
+    {
+        static byte[] Package(uint header, uint blocks, params byte[] tail)
+        {
+            byte[] data = new byte[52 + tail.Length];
+            BitConverter.GetBytes(header).CopyTo(data, 4);
+            BitConverter.GetBytes(blocks).CopyTo(data, 8);
+            tail.CopyTo(data, 52);
+            return data;
+        }
+        // The block area must start inside the package.
+        Assert.IsFalse(AmiHii.TryReadStrings(Package(52, 60), out _));
+        // An unknown block type is rejected.
+        Assert.IsFalse(AmiHii.TryReadStrings(Package(52, 52, 0x99, 0x00), out _));
+        // A UCS-2 string without a terminator is rejected.
+        Assert.IsFalse(AmiHii.TryReadStrings(Package(52, 52, 0x14, 0x41, 0x00, 0x42), out _));
+        // One string block followed by the end marker is accepted.
+        Assert.IsTrue(AmiHii.TryReadStrings(
+            Package(52, 52, 0x14, 0x41, 0x00, 0x00, 0x00, 0x00), out List<string?> strings));
+        Assert.AreEqual(2, strings.Count);
+        Assert.AreEqual("A", strings[1]);
+    }
 }
