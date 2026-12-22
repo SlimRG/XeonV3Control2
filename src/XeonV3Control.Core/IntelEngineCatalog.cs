@@ -11,7 +11,15 @@ public static class IntelEngineCatalog
         [
             new("SPS", "3.1.3.23", 8384512,
                 "89912EF37AA1E4F00158DA3901432641919AE8521799946A8820F8A46DD9BE45",
-                "Firmware/TpmRepair/X10X99/engine-region.bin", 6, 0)
+                "Firmware/TpmRepair/X10X99/engine-region.bin", 6, 0),
+            // Known identities from the public BIOS dataset: hashes only, no ME binary
+            // is shipped with this application.
+            new("ME", "9.1.37.1002", 8384512,
+                "1D2DD3B301AA7D8EBC2A3CAF023A2754B5F7174BAA1842DAD58402FF5EBA0AA6", "dataset", 9, 11),
+            new("ME", "9.1.30.1008", 8384512,
+                "56D16E4A51783C0A65ACBF0A15C55A005531AB3C4021C8AD1CFF9C8AB29DC83E", "dataset", 9, 10),
+            new("ME", "9.1.40.1000", 8376320,
+                "643A6518647FD3238B7E8E268AD8A2F6411059BE2178949D3ECC1F123835CB00", "dataset", 9, 11)
         ]);
 
     public static IntelEngineCatalogEntry? FromImage(ReadOnlySpan<byte> image, BiosImage bios)
