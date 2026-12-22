@@ -27,6 +27,9 @@ for name, catalog in locales.items():
     require(set(catalog) == base_keys, f"localization keys differ for {name}")
     for key in ("TpmAh52Title", "TpmAh52Prerequisite", "TpmAh52Instructions", "TpmBiosRepairTitle"):
         require(bool(catalog.get(key)), f"missing TPM information in {name}:{key}")
+    for key in ("IntelMeUnavailableTitle", "IntelMeUnavailableMissingRegion",
+                "IntelMeUnavailableUnreadableRegion", "IntelMeUnavailablePlaceholder", "IntelMeUnavailableNotIntelSpi"):
+        require(bool(catalog.get(key)), f"missing Intel ME notice in {name}:{key}")
 
 
 # Main XAML must remain structurally valid and expose the integrated page set.
@@ -154,19 +157,32 @@ intel_me_view = read("src/XeonV3Control.App/IntelMeView.cs")
 tpm_view = read("src/XeonV3Control.App/TpmView.cs")
 require('SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"])' in main_window,
         "Intel ME navigation localization missing")
-require("IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()" in main_window,
-        "Intel ME navigation is not conditional")
+require("IntelMeNavigationItem.Visibility = imageNavigationVisibility;" in main_window and
+        "IntelMeNavigationItem.IsEnabled = idle && imageAvailable;" in main_window and
+        "page == WorkspacePage.IntelMe && !HasUsableIntelEngineRegion()" not in main_window,
+        "Intel ME navigation must be available for every loaded image")
 require("activeDumpRegions = source == ImageSourceKind.UpdatedImage" in main_window and
         "? previousDumpRegions" in main_window,
         "UpdatedImage no longer preserves hardware dump provenance")
-require("engine is null || !image.IntelEngineFirmware.RegionPresent" in intel_me_view,
+require("GetIntelEngineAvailability() == IntelEngineAvailability.Available" in intel_me_view and
+        re.search(r"return image\.IntelEngineFirmware\.RegionPresent\s*\? IntelEngineAvailability\.Available\s*: IntelEngineAvailability\.Placeholder", intel_me_view),
         "Intel ME page does not reject erased/non-present Engine payloads")
-require("activeDumpRegions.Count > 0" in intel_me_view and
-        "status is not null && status.Readable" in intel_me_view and
+require("status is { Readable: false }" in intel_me_view and
+        "activeDumpRegions.Count > 0 && status is null" in intel_me_view and
+        intel_me_view.index("status is { Readable: false }") < intel_me_view.index("image.IntelEngineFirmware.RegionPresent") and
         "activeSource == ImageSourceKind.PartialSpi" not in intel_me_view,
-        "preserved dump-provenance unreadable-ME hide gate missing")
-require("activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage" in intel_me_view,
+        "preserved dump-provenance unreadable-ME gate missing")
+require("activeDumpRegions.Count == 0 && activeSource is not (ImageSourceKind.File or ImageSourceKind.UpdatedImage)" in intel_me_view,
         "Intel ME direct-file/update fallback gate missing")
+intel_me_page = xaml[xaml.index('x:Name="IntelMePage"'):xaml.index('x:Name="TpmPage"')]
+require('x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="False"' in intel_me_page and
+        "IntelMeNoticeBar.IsOpen = false;" in main_window and
+        "IntelMeNoticeBar.IsOpen = false;" in intel_me_view and
+        'SetNotice(IntelMeNoticeBar, text["IntelMeUnavailableTitle"], text[reasonKey], InfoBarSeverity.Warning);' in intel_me_view,
+        "Intel ME availability notice or reset missing")
+for reason in ("MissingRegion", "UnreadableRegion", "Placeholder", "NotIntelSpi"):
+    require(f'IntelEngineAvailability.{reason} => "IntelMeUnavailable{reason}"' in intel_me_view,
+            f"Intel ME notice reason missing: {reason}")
 for token in ("ShowIntelEngineRepairCard", "FlashEngine", "LoadConfiguredMe9FullImage"):
     require(token in tpm_view, f"TPM page lost Engine operation: {token}")
     require(token not in intel_me_view, f"Intel ME page still owns Engine operation: {token}")

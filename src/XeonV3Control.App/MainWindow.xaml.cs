@@ -366,10 +366,9 @@ public sealed partial class MainWindow : Window
                 throw new IOException("Image workflow failed: " + NoticeMessage(StatusBar));
             }
             bool smokeHasIntelEngine = HasUsableIntelEngineRegion();
-            if (IntelMeNavigationItem.Visibility != (smokeHasIntelEngine ? Visibility.Visible : Visibility.Collapsed) ||
-                IntelMeNavigationItem.IsEnabled != smokeHasIntelEngine)
+            if (IntelMeNavigationItem.Visibility != Visibility.Visible || !IntelMeNavigationItem.IsEnabled)
             {
-                throw new IOException("Conditional Intel ME navigation state is invalid.");
+                throw new IOException("Intel ME navigation state is invalid.");
             }
 
             NavigateTo(WorkspacePage.SecureBoot);
@@ -473,14 +472,14 @@ public sealed partial class MainWindow : Window
             File.WriteAllBytes(personalization, []);
             await UiSmoke.CaptureAsync(Root, personalization);
 
-            if (smokeHasIntelEngine)
+            NavigateTo(WorkspacePage.IntelMe);
+            if (IntelMePage.Visibility != Visibility.Visible ||
+                !ReferenceEquals(ShellNavigation.SelectedItem, IntelMeNavigationItem) ||
+                IntelMeNoticeBar.IsOpen == smokeHasIntelEngine ||
+                (IntelMeResults.Children.Count > 0) != smokeHasIntelEngine ||
+                (!smokeHasIntelEngine && string.IsNullOrWhiteSpace(NoticeMessage(IntelMeNoticeBar))))
             {
-                NavigateTo(WorkspacePage.IntelMe);
-                if (IntelMePage.Visibility != Visibility.Visible || IntelMeResults.Children.Count == 0 ||
-                    !ReferenceEquals(ShellNavigation.SelectedItem, IntelMeNavigationItem))
-                {
-                    throw new IOException("Intel ME page failed.");
-                }
+                throw new IOException("Intel ME page failed.");
             }
 
             NavigateTo(WorkspacePage.Tpm);
@@ -815,11 +814,6 @@ public sealed partial class MainWindow : Window
             page = WorkspacePage.Source;
         }
 
-        if (page == WorkspacePage.IntelMe && !HasUsableIntelEngineRegion())
-        {
-            page = activeImage is null ? WorkspacePage.Source : WorkspacePage.Analysis;
-        }
-
         if (page == WorkspacePage.Settings && currentPage != WorkspacePage.Settings)
         {
             pageBeforeSettings = currentPage;
@@ -915,9 +909,7 @@ public sealed partial class MainWindow : Window
         ReBarNavigationItem.Visibility = imageNavigationVisibility;
         TurboBoostNavigationItem.Visibility = imageNavigationVisibility;
         PersonalizationNavigationItem.Visibility = imageNavigationVisibility;
-        IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        IntelMeNavigationItem.Visibility = imageNavigationVisibility;
         TpmNavigationItem.Visibility = TpmUiEnabled ? imageNavigationVisibility : Visibility.Collapsed;
         SaveNavigationItem.Visibility = imageNavigationVisibility;
         EmptyPanel.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
@@ -957,7 +949,7 @@ public sealed partial class MainWindow : Window
         ReBarNavigationItem.IsEnabled = idle && imageAvailable;
         TurboBoostNavigationItem.IsEnabled = idle && imageAvailable;
         PersonalizationNavigationItem.IsEnabled = idle && imageAvailable;
-        IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion();
+        IntelMeNavigationItem.IsEnabled = idle && imageAvailable;
         TpmNavigationItem.IsEnabled = TpmUiEnabled && idle && imageAvailable;
         SaveNavigationItem.IsEnabled = idle && imageAvailable;
         if (ShellNavigation.SettingsItem is NavigationViewItem settingsItem)
@@ -993,6 +985,7 @@ public sealed partial class MainWindow : Window
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
+        IntelMeNoticeBar.IsOpen = false;
         TpmNoticeBar.IsOpen = false;
         NavigateTo(WorkspacePage.Source);
         ApplyImageAvailabilityState();
@@ -1926,9 +1919,8 @@ public sealed partial class MainWindow : Window
                 .Where(region => region.Kind != FlashRegionKind.ME)
                 .ToArray();
 
-            // An unreadable Engine region is not fatal for a BIOS dump. Keep PartialSpi
-            // metadata truthful, hide the Intel ME page for that dump, and surface only
-            // unreadable regions that prevent normal BIOS analysis/modification.
+            // Keep PartialSpi metadata truthful. Explain unreadable Engine on its own page
+            // and surface other unreadable regions here when they affect BIOS analysis/modification.
             bool managementEngineIsTheOnlyUnreadableRegion =
                 unreadableRegions.Length > 0 && relevantUnreadableRegions.Length == 0;
             if (!managementEngineIsTheOnlyUnreadableRegion)

@@ -167,7 +167,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void IntelMePageIsConditionalAndTpmOwnsRepairActions()
+    public void IntelMePageExplainsUnavailableEngineAndTpmOwnsRepairActions()
     {
         string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
         string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
@@ -176,15 +176,30 @@ public sealed class UiSourceContractTests
 
         StringAssert.Contains(xaml, "x:Name=\"IntelMeNavigationItem\"");
         StringAssert.Contains(xaml, "x:Name=\"IntelMePage\"");
-        StringAssert.Contains(main, "IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()");
-        StringAssert.Contains(main, "IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion()");
+        StringAssert.Contains(main, "IntelMeNavigationItem.Visibility = imageNavigationVisibility;");
+        StringAssert.Contains(main, "IntelMeNavigationItem.IsEnabled = idle && imageAvailable;");
+        Assert.IsFalse(main.Contains("page == WorkspacePage.IntelMe && !HasUsableIntelEngineRegion()", StringComparison.Ordinal));
         StringAssert.Contains(main, "WorkspacePage.IntelMe");
         StringAssert.Contains(main, "activeDumpRegions = source == ImageSourceKind.UpdatedImage");
         StringAssert.Contains(main, "? previousDumpRegions");
-        StringAssert.Contains(view, "engine is null || !image.IntelEngineFirmware.RegionPresent");
-        StringAssert.Contains(view, "activeDumpRegions.Count > 0");
-        StringAssert.Contains(view, "status is not null && status.Readable");
-        StringAssert.Contains(view, "activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage");
+        StringAssert.Contains(view, "GetIntelEngineAvailability() == IntelEngineAvailability.Available");
+        StringAssert.Contains(view, "status is { Readable: false }");
+        StringAssert.Contains(view, "activeDumpRegions.Count > 0 && status is null");
+        StringAssert.Contains(view, "activeDumpRegions.Count == 0 && activeSource is not (ImageSourceKind.File or ImageSourceKind.UpdatedImage)");
+        StringAssert.Contains(view, "image.IntelEngineFirmware.RegionPresent");
+        Assert.IsTrue(view.IndexOf("status is { Readable: false }", StringComparison.Ordinal) <
+            view.IndexOf("image.IntelEngineFirmware.RegionPresent", StringComparison.Ordinal),
+            "Hardware read failure must take precedence over placeholder detection.");
+        foreach (string reason in new[] { "MissingRegion", "UnreadableRegion", "Placeholder", "NotIntelSpi" })
+        {
+            StringAssert.Contains(view, $"IntelEngineAvailability.{reason} => \"IntelMeUnavailable{reason}\"");
+        }
+        int mePage = xaml.IndexOf("x:Name=\"IntelMePage\"", StringComparison.Ordinal);
+        int tpmPage = xaml.IndexOf("x:Name=\"TpmPage\"", StringComparison.Ordinal);
+        StringAssert.Contains(xaml[mePage..tpmPage], "x:Name=\"IntelMeNoticeBar\" IsOpen=\"False\" IsClosable=\"False\"");
+        StringAssert.Contains(view, "IntelMeNoticeBar.IsOpen = false;");
+        StringAssert.Contains(main, "IntelMeNoticeBar.IsOpen = false;");
+        StringAssert.Contains(view, "SetNotice(IntelMeNoticeBar, text[\"IntelMeUnavailableTitle\"], text[reasonKey], InfoBarSeverity.Warning);");
         Assert.IsFalse(view.Contains("activeSource == ImageSourceKind.PartialSpi", StringComparison.Ordinal),
             "ME usability must follow preserved dump-region provenance, not the transient source enum.");
         StringAssert.Contains(view, "EngineFamilyText(image.IntelEngineFirmware.Family)");
@@ -197,7 +212,6 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(tpm, "if (!HasUsableIntelEngineRegion())");
         Assert.IsFalse(tpm.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
         Assert.IsFalse(tpm.Contains("IntelMeNoticeBar", StringComparison.Ordinal));
-        int tpmPage = xaml.IndexOf("x:Name=\"TpmPage\"", StringComparison.Ordinal);
         int savePage = xaml.IndexOf("x:Name=\"SavePage\"", StringComparison.Ordinal);
         StringAssert.Contains(xaml[tpmPage..savePage], "x:Name=\"TpmNoticeBar\"");
         StringAssert.Contains(main, "SetNotice(TpmNoticeBar, title, message, severity);");
@@ -496,7 +510,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void ManagementEngineOnlyReadRestrictionIsNotPresentedAsAUserFacingProblem()
+    public void ManagementEngineOnlyReadRestrictionIsExplainedOnIntelMePage()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
@@ -504,6 +518,8 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, ".Where(region => region.Kind != FlashRegionKind.ME)");
         StringAssert.Contains(source, "managementEngineIsTheOnlyUnreadableRegion");
         StringAssert.Contains(source, "if (!managementEngineIsTheOnlyUnreadableRegion)");
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
+        StringAssert.Contains(view, "IntelEngineAvailability.UnreadableRegion => \"IntelMeUnavailableUnreadableRegion\"");
     }
 
     [TestMethod]

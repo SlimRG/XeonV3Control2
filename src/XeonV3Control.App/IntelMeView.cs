@@ -5,41 +5,77 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private bool HasUsableIntelEngineRegion()
+    private enum IntelEngineAvailability
+    {
+        NoImage,
+        Available,
+        MissingRegion,
+        UnreadableRegion,
+        Placeholder,
+        NotIntelSpi
+    }
+
+    private bool HasUsableIntelEngineRegion() =>
+        GetIntelEngineAvailability() == IntelEngineAvailability.Available;
+
+    private IntelEngineAvailability GetIntelEngineAvailability()
     {
         if (activeImage is not BiosImage image || activeSource is null)
         {
-            return false;
+            return IntelEngineAvailability.NoImage;
+        }
+
+        // ShowImage preserves hardware read status across UpdatedImage mutations.
+        // Check it first because an unreadable region is filled with FF by the reader.
+        FirmwareRegionReadStatus? status = activeDumpRegions.LastOrDefault(region => region.Kind == FlashRegionKind.ME);
+        if (status is { Readable: false })
+        {
+            return IntelEngineAvailability.UnreadableRegion;
         }
 
         FlashRegion? engine = image.Regions.SingleOrDefault(region =>
             region.Kind == FlashRegionKind.ME && region.WithinImage && region.Offset >= 0 && region.Length > 0);
-        if (engine is null || !image.IntelEngineFirmware.RegionPresent)
+        if (engine is null)
         {
-            return false;
+            return activeOriginalSource is ImageSourceKind.BiosRegion or ImageSourceKind.PartialSpi ||
+                image.Kind == ImageKind.IntelSpiImage || image.Regions.Count > 0
+                ? IntelEngineAvailability.MissingRegion
+                : IntelEngineAvailability.NotIntelSpi;
         }
 
-        // Preserve the hardware-dump provenance across UpdatedImage mutations.  ShowImage()
-        // intentionally carries activeDumpRegions forward when an in-memory BIOS edit is
-        // produced, so an unreadable ME region must stay unusable even after the source enum
-        // changes from PartialSpi to UpdatedImage.  Otherwise the all-FF placeholder could
-        // accidentally be exposed as a real Engine payload.
-        if (activeDumpRegions.Count > 0)
+        // A mapped region in a hardware dump must have positive read provenance.
+        if (activeDumpRegions.Count > 0 && status is null ||
+            activeDumpRegions.Count == 0 && activeSource is not (ImageSourceKind.File or ImageSourceKind.UpdatedImage))
         {
-            FirmwareRegionReadStatus? status = activeDumpRegions.LastOrDefault(region => region.Kind == FlashRegionKind.ME);
-            return status is not null && status.Readable;
+            return IntelEngineAvailability.UnreadableRegion;
         }
 
-        // A direct file has no live-read provenance.  Its Engine region is usable only because
-        // BiosImageLoader proved that the mapped region is actually contained in the file.
-        return activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage;
+        return image.IntelEngineFirmware.RegionPresent
+            ? IntelEngineAvailability.Available
+            : IntelEngineAvailability.Placeholder;
     }
 
     private void RenderIntelMePage()
     {
         IntelMeResults.Children.Clear();
-        if (!HasUsableIntelEngineRegion() || activeImage is not BiosImage image)
+        IntelMeNoticeBar.IsOpen = false;
+        if (activeImage is not BiosImage image)
         {
+            return;
+        }
+
+        IntelEngineAvailability availability = GetIntelEngineAvailability();
+        if (availability != IntelEngineAvailability.Available)
+        {
+            string reasonKey = availability switch
+            {
+                IntelEngineAvailability.MissingRegion => "IntelMeUnavailableMissingRegion",
+                IntelEngineAvailability.UnreadableRegion => "IntelMeUnavailableUnreadableRegion",
+                IntelEngineAvailability.Placeholder => "IntelMeUnavailablePlaceholder",
+                IntelEngineAvailability.NotIntelSpi => "IntelMeUnavailableNotIntelSpi",
+                _ => "IntelMeUnavailableMissingRegion"
+            };
+            SetNotice(IntelMeNoticeBar, text["IntelMeUnavailableTitle"], text[reasonKey], InfoBarSeverity.Warning);
             return;
         }
 

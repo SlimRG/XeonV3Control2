@@ -410,6 +410,7 @@
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         IsTextSelectionEnabled="True" />
                                 </StackPanel>
+                                <InfoBar x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="False" />
                                 <StackPanel x:Name="IntelMeResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
