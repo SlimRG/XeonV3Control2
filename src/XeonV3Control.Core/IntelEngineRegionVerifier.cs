@@ -20,6 +20,8 @@ public static class IntelEngineRegionVerifier
             issues.Add("The region is empty, erased or not an Intel Engine image.");
             return new IntelEngineVerification(false, report, issues);
         }
+        if (report.Family == IntelEngineFirmwareFamily.Unknown)
+            issues.Add("The Engine family is unknown.");
         if (report.PartitionTable is null || report.PartitionCount == 0)
             issues.Add("The $FPT partition table is missing.");
         long end = 0;
