@@ -61,6 +61,11 @@ public sealed record SecureBootReport(
     int InvalidCertificateCount)
 {
     public static SecureBootReport Empty { get; } = new([], [], false, 0);
+    public bool DbxFound { get; init; }
+    public int DbxX509Count { get; init; }
+    public int DbxSha256Count { get; init; }
+    public int DbxSha1Count { get; init; }
+    public int DbxUnknownCount { get; init; }
     public bool HasLegacy => Certificates.Any(certificate => certificate.OfficialMicrosoft && !certificate.Modern);
     public bool HasTestKey => Certificates.Any(certificate => certificate.TestKey);
     public bool HasDangerousCertificate => Certificates.Any(certificate => certificate.Dangerous);
@@ -72,11 +77,12 @@ public sealed record SecureBootReport(
         certificate.SignatureAlgorithmStatus != CertificateSignatureAlgorithmStatus.Strong);
 }
 
-/// <summary>Inspects stored EFI X.509 signature lists, not the running machine's trust state.</summary>
+/// <summary>Inspects stored EFI signature lists, not the running machine's trust state.</summary>
 public static class SecureBootInspector
 {
     private static readonly byte[] X509Type = EfiSignatureDatabaseSpecification.X509SignatureType.ToByteArray();
     private static readonly byte[] LzmaType = AmiSecureBootSpecification.LzmaGuidedSectionDefinition.ToByteArray();
+    private static readonly byte[] DbxFileName = AmiSecureBootSpecification.DbxFile.ToByteArray();
     private static readonly IReadOnlyList<BundledCertificate> CatalogValue = LoadCatalog();
     private static readonly IReadOnlyDictionary<string, BundledCertificate> CatalogByHash =
         CatalogValue.ToDictionary(certificate => certificate.Sha256, StringComparer.Ordinal);
@@ -119,6 +125,11 @@ public static class SecureBootInspector
         int sections = 0;
         int lists = 0;
         int certificateEntries = 0;
+        bool dbxFound = false;
+        int dbxX509 = 0;
+        int dbxSha256 = 0;
+        int dbxSha1 = 0;
+        int dbxUnknown = 0;
 
         Scan(image, SecureBootCertificateResources.RootLocation, 0);
 
@@ -129,15 +140,166 @@ public static class SecureBootInspector
                 .ToArray(),
             CatalogValue.Where(certificate => certificate.Modern && !found.ContainsKey(certificate.Sha256)).ToArray(),
             incomplete,
-            invalidCertificates);
+            invalidCertificates)
+        {
+            DbxFound = dbxFound,
+            DbxX509Count = dbxX509,
+            DbxSha256Count = dbxSha256,
+            DbxSha1Count = dbxSha1,
+            DbxUnknownCount = dbxUnknown
+        };
 
         void Scan(ReadOnlySpan<byte> data, string location, int depth)
         {
-            ScanSignatureLists(data, location);
-            ScanCompressedSections(data, location, depth);
+            int start = 0;
+            int search = 0;
+            while (search <= data.Length - DbxFileName.Length)
+            {
+                token.ThrowIfCancellationRequested();
+                int match = data[search..].IndexOf(DbxFileName);
+                if (match < 0)
+                {
+                    break;
+                }
+
+                int offset = search + match;
+                search = offset + DbxFileName.Length;
+                if ((!UefiFfsFileParser.TryRead(data, offset, data.Length, byte.MaxValue, out FfsFileHeaderInfo file) &&
+                     !UefiFfsFileParser.TryRead(data, offset, data.Length, byte.MinValue, out file)) ||
+                    file.Type != AmiSecureBootSpecification.FfsFreeformFileType)
+                {
+                    continue;
+                }
+
+                // Revoked X.509 entries must never satisfy the trusted certificate inventory.
+                ScanOrdinaryData(data[start..offset], location, depth, start);
+                if (file.State == FfsFileState.DataValid)
+                {
+                    dbxFound = true;
+                    ScanDbxSection(data.Slice(offset + file.HeaderSize, file.Size - file.HeaderSize), depth);
+                }
+                else if (file.State != FfsFileState.Deleted)
+                {
+                    incomplete = true;
+                }
+                start = search = offset + file.Size;
+            }
+
+            ScanOrdinaryData(data[start..], location, depth, start);
         }
 
-        void ScanSignatureLists(ReadOnlySpan<byte> data, string location)
+        void ScanOrdinaryData(ReadOnlySpan<byte> data, string location, int depth, int baseOffset)
+        {
+            ScanSignatureLists(data, location, baseOffset);
+            ScanCompressedSections(data, location, depth, baseOffset);
+        }
+
+        void ScanDbxSection(ReadOnlySpan<byte> section, int depth)
+        {
+            if (section.Length < AmiSecureBootSpecification.SectionHeaderBytes ||
+                section.Length == AmiSecureBootSpecification.U24ExtendedSizeMarker ||
+                ReadU24(section, 0) != section.Length)
+            {
+                incomplete = true;
+                return;
+            }
+
+            switch (section[AmiSecureBootSpecification.SectionTypeOffset])
+            {
+                case AmiSecureBootSpecification.RawSectionType:
+                    ScanDbxLists(section[AmiSecureBootSpecification.SectionHeaderBytes..]);
+                    break;
+                case AmiSecureBootSpecification.GuidedSectionType when
+                    section.Length >= AmiSecureBootSpecification.GuidedSectionHeaderBytes &&
+                    section.Slice(AmiSecureBootSpecification.GuidedSectionDefinitionOffset, LzmaType.Length).SequenceEqual(LzmaType):
+                    byte[]? expanded = ExpandSection(section, depth);
+                    if (expanded is not null)
+                    {
+                        ScanDbxSection(expanded, depth + 1);
+                    }
+                    break;
+                default:
+                    incomplete = true;
+                    break;
+            }
+        }
+
+        void ScanDbxLists(ReadOnlySpan<byte> data)
+        {
+            // AMI stores authenticated dbx updates as well as plain signature databases.
+            if (data.Length >= EfiSignatureDatabaseSpecification.AuthenticationHeaderBytes &&
+                new Guid(data.Slice(EfiSignatureDatabaseSpecification.AuthenticationCertificateTypeOffset,
+                    EfiSignatureDatabaseSpecification.SignatureOwnerBytes)) == EfiSignatureDatabaseSpecification.Pkcs7CertificateType)
+            {
+                const int timeBytes = EfiSignatureDatabaseSpecification.AuthenticationTimeBytes;
+                uint certificateLength = ReadUInt32(data, timeBytes);
+                if (certificateLength < EfiSignatureDatabaseSpecification.AuthenticationCertificateHeaderBytes ||
+                    certificateLength > data.Length - timeBytes ||
+                    BinaryPrimitives.ReadUInt16LittleEndian(data[EfiSignatureDatabaseSpecification.AuthenticationCertificateRevisionOffset..]) !=
+                        EfiSignatureDatabaseSpecification.AuthenticationCertificateRevision ||
+                    BinaryPrimitives.ReadUInt16LittleEndian(data[EfiSignatureDatabaseSpecification.AuthenticationCertificateKindOffset..]) !=
+                        EfiSignatureDatabaseSpecification.AuthenticationCertificateKind)
+                {
+                    incomplete = true;
+                    return;
+                }
+                data = data[(timeBytes + (int)certificateLength)..];
+            }
+
+            while (!data.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                if (data.Length < EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes)
+                {
+                    incomplete = true;
+                    return;
+                }
+
+                var type = new Guid(data[..EfiSignatureDatabaseSpecification.SignatureOwnerBytes]);
+                uint listSize = ReadUInt32(data, EfiSignatureDatabaseSpecification.SignatureListSizeOffset);
+                uint headerSize = ReadUInt32(data, EfiSignatureDatabaseSpecification.SignatureHeaderSizeOffset);
+                uint signatureSize = ReadUInt32(data, EfiSignatureDatabaseSpecification.SignatureSizeOffset);
+                if (!EfiSignatureListValidation.IsValidList(data.Length, listSize, headerSize, signatureSize) ||
+                    (type == EfiSignatureDatabaseSpecification.Sha256SignatureType &&
+                        signatureSize != EfiSignatureDatabaseSpecification.SignatureOwnerBytes + SHA256.HashSizeInBytes) ||
+                    (type == EfiSignatureDatabaseSpecification.Sha1SignatureType &&
+                        signatureSize != EfiSignatureDatabaseSpecification.SignatureOwnerBytes + SHA1.HashSizeInBytes))
+                {
+                    incomplete = true;
+                    return;
+                }
+
+                int count = (int)((listSize - EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes - headerSize) / signatureSize);
+                if (++lists > SecureBootInspectionPolicy.MaximumSignatureLists ||
+                    count > SecureBootInspectionPolicy.MaximumCertificateEntries - certificateEntries)
+                {
+                    incomplete = true;
+                    return;
+                }
+
+                certificateEntries += count;
+                if (type == EfiSignatureDatabaseSpecification.X509SignatureType)
+                {
+                    dbxX509 += count;
+                }
+                else if (type == EfiSignatureDatabaseSpecification.Sha256SignatureType)
+                {
+                    dbxSha256 += count;
+                }
+                else if (type == EfiSignatureDatabaseSpecification.Sha1SignatureType)
+                {
+                    dbxSha1 += count;
+                }
+                else
+                {
+                    dbxUnknown += count;
+                }
+
+                data = data[(int)listSize..];
+            }
+        }
+
+        void ScanSignatureLists(ReadOnlySpan<byte> data, string location, int baseOffset)
         {
             int position = 0;
             while (position <= data.Length - EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes)
@@ -211,7 +373,7 @@ public static class SecureBootInspector
                             bundled?.Modern ?? known?.Modern ?? false,
                             testKey,
                             dangerous,
-                            FormatLocation(location, start + entryOffset + EfiSignatureDatabaseSpecification.SignatureOwnerBytes),
+                            FormatLocation(location, baseOffset + start + entryOffset + EfiSignatureDatabaseSpecification.SignatureOwnerBytes),
                             certificate.SignatureAlgorithm.FriendlyName ?? signatureOid,
                             keyAlgorithm,
                             keyBits,
@@ -230,7 +392,7 @@ public static class SecureBootInspector
             }
         }
 
-        void ScanCompressedSections(ReadOnlySpan<byte> data, string location, int depth)
+        void ScanCompressedSections(ReadOnlySpan<byte> data, string location, int depth, int baseOffset)
         {
             int position = 0;
             while (position <= data.Length - AmiSecureBootSpecification.GuidedSectionDefinitionBytes)
@@ -253,51 +415,67 @@ public static class SecureBootInspector
                 }
 
                 int sectionSize = ReadU24(data, sectionStart);
-                int dataOffset = BinaryPrimitives.ReadUInt16LittleEndian(
-                    data[(sectionStart + AmiSecureBootSpecification.GuidedSectionDataOffsetOffset)..]);
                 if (sectionSize == AmiSecureBootSpecification.U24ExtendedSizeMarker ||
                     sectionSize > data.Length - sectionStart ||
-                    dataOffset < AmiSecureBootSpecification.GuidedSectionHeaderBytes ||
-                    dataOffset > sectionSize - AmiSecureBootSpecification.LzmaHeaderBytes)
+                    sectionSize < AmiSecureBootSpecification.GuidedSectionHeaderBytes)
                 {
                     incomplete = true;
                     continue;
                 }
 
-                ReadOnlySpan<byte> payload = data.Slice(sectionStart + dataOffset, sectionSize - dataOffset);
-                long expandedLength = BinaryPrimitives.ReadInt64LittleEndian(
-                    payload[AmiSecureBootSpecification.LzmaUncompressedSizeOffset..]);
-                uint dictionarySize = ReadUInt32(payload, AmiSecureBootSpecification.LzmaDictionarySizeOffset);
+                byte[]? expanded = ExpandSection(data.Slice(sectionStart, sectionSize), depth);
+                if (expanded is not null)
+                {
+                    Scan(expanded, FormatCompressedLocation(location, baseOffset + sectionStart), depth + 1);
+                }
+            }
+        }
 
-                if (depth >= SecureBootInspectionPolicy.MaximumCompressionDepth ||
-                    ++sections > SecureBootInspectionPolicy.MaximumCompressedSections ||
-                    expandedLength < 1 ||
-                    expandedLength > SecureBootInspectionPolicy.MaximumExpandedSectionBytes ||
-                    expandedLength > expansionBudget ||
-                    dictionarySize > SecureBootInspectionPolicy.MaximumExpandedSectionBytes ||
-                    payload[0] > AmiSecureBootSpecification.MaximumValidLzmaPropertiesByte)
-                {
-                    incomplete = true;
-                    continue;
-                }
+        byte[]? ExpandSection(ReadOnlySpan<byte> section, int depth)
+        {
+            int dataOffset = BinaryPrimitives.ReadUInt16LittleEndian(
+                section[AmiSecureBootSpecification.GuidedSectionDataOffsetOffset..]);
+            if (dataOffset < AmiSecureBootSpecification.GuidedSectionHeaderBytes ||
+                dataOffset > section.Length - AmiSecureBootSpecification.LzmaHeaderBytes)
+            {
+                incomplete = true;
+                return null;
+            }
 
-                expansionBudget -= checked((int)expandedLength);
-                try
-                {
-                    using var input = new MemoryStream(payload[AmiSecureBootSpecification.LzmaHeaderBytes..].ToArray(), writable: false);
-                    using var decoder = LzmaStream.Create(
-                        payload[..AmiSecureBootSpecification.LzmaPropertiesBytes].ToArray(),
-                        input,
-                        input.Length,
-                        expandedLength);
-                    var expanded = new byte[checked((int)expandedLength)];
-                    ReadExactly(decoder, expanded, token);
-                    Scan(expanded, FormatCompressedLocation(location, sectionStart), depth + 1);
-                }
-                catch (Exception error) when (IsExpectedCompressionFailure(error))
-                {
-                    incomplete = true;
-                }
+            ReadOnlySpan<byte> payload = section[dataOffset..];
+            long expandedLength = BinaryPrimitives.ReadInt64LittleEndian(
+                payload[AmiSecureBootSpecification.LzmaUncompressedSizeOffset..]);
+            uint dictionarySize = ReadUInt32(payload, AmiSecureBootSpecification.LzmaDictionarySizeOffset);
+
+            if (depth >= SecureBootInspectionPolicy.MaximumCompressionDepth ||
+                ++sections > SecureBootInspectionPolicy.MaximumCompressedSections ||
+                expandedLength < 1 ||
+                expandedLength > SecureBootInspectionPolicy.MaximumExpandedSectionBytes ||
+                expandedLength > expansionBudget ||
+                dictionarySize > SecureBootInspectionPolicy.MaximumExpandedSectionBytes ||
+                payload[0] > AmiSecureBootSpecification.MaximumValidLzmaPropertiesByte)
+            {
+                incomplete = true;
+                return null;
+            }
+
+            expansionBudget -= checked((int)expandedLength);
+            try
+            {
+                using var input = new MemoryStream(payload[AmiSecureBootSpecification.LzmaHeaderBytes..].ToArray(), writable: false);
+                using var decoder = LzmaStream.Create(
+                    payload[..AmiSecureBootSpecification.LzmaPropertiesBytes].ToArray(),
+                    input,
+                    input.Length,
+                    expandedLength);
+                var expanded = new byte[checked((int)expandedLength)];
+                ReadExactly(decoder, expanded, token);
+                return expanded;
+            }
+            catch (Exception error) when (IsExpectedCompressionFailure(error))
+            {
+                incomplete = true;
+                return null;
             }
         }
     }

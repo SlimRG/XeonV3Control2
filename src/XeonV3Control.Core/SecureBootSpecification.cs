@@ -6,6 +6,9 @@ namespace XeonV3Control.Core;
 internal static class EfiSignatureDatabaseSpecification
 {
     internal static readonly Guid X509SignatureType = new("a5c059a1-94e4-4aa7-87b5-ab155c2bf072");
+    internal static readonly Guid Sha256SignatureType = new("c1c41626-504c-4092-aca9-41f936934328");
+    internal static readonly Guid Sha1SignatureType = new("826ca512-cf10-4ac9-b187-be01496631bd");
+    internal static readonly Guid Pkcs7CertificateType = new("4aafd29d-68df-49ee-8aa9-347d375665a7");
     internal static readonly Guid MicrosoftCertificateOwner = new("77fa9abd-0359-4d32-bd60-28f4e78f784b");
     internal static Guid XeonV3ControlCertificateOwner { get; } = new("a5c7eb95-d7c9-4644-9dde-2ff3505988b1");
 
@@ -16,6 +19,16 @@ internal static class EfiSignatureDatabaseSpecification
     internal const int SignatureListFixedHeaderBytes = 28;
     internal const int SignatureOwnerBytes = 16;
     internal const int MinimumX509SignatureBytes = SignatureOwnerBytes + 1;
+
+    // EFI_VARIABLE_AUTHENTICATION_2: EFI_TIME followed by WIN_CERTIFICATE_UEFI_GUID.
+    internal const int AuthenticationTimeBytes = 16;
+    internal const int AuthenticationCertificateHeaderBytes = 24;
+    internal const int AuthenticationCertificateRevisionOffset = AuthenticationTimeBytes + 4;
+    internal const int AuthenticationCertificateKindOffset = AuthenticationTimeBytes + 6;
+    internal const int AuthenticationCertificateTypeOffset = AuthenticationTimeBytes + 8;
+    internal const int AuthenticationHeaderBytes = AuthenticationTimeBytes + AuthenticationCertificateHeaderBytes;
+    internal const ushort AuthenticationCertificateRevision = 0x0200;
+    internal const ushort AuthenticationCertificateKind = 0x0EF1;
 }
 
 /// <summary>AMI/UEFI FFS layout used by the narrowly-scoped X99 Secure Boot image editor.</summary>
@@ -24,6 +37,7 @@ internal static class AmiSecureBootSpecification
     internal static readonly Guid PlatformKeyFile = new("cc0f8a3f-3dea-4376-9679-5426ba0a907e");
     internal static readonly Guid KekFile = new("9fe7de69-0aea-470a-b50a-139813649189");
     internal static readonly Guid DbFile = new("fbf95065-427f-47b3-8077-d13c60710998");
+    internal static readonly Guid DbxFile = new("9d7a05e9-f740-44c3-858b-75586a8f9c8e");
     internal static readonly Guid LzmaGuidedSectionDefinition = new("ee4e5898-3914-4259-9d6e-dc7bd79403cf");
 
     internal const int FfsFileHeaderBytes = 24;
@@ -151,7 +165,10 @@ internal static class SecureBootInspectionPolicy
 
 internal static class EfiSignatureListValidation
 {
-    internal static bool IsValidX509List(int availableBytes, uint listSize, uint headerSize, uint signatureSize)
+    internal static bool IsValidX509List(int availableBytes, uint listSize, uint headerSize, uint signatureSize) =>
+        IsValidList(availableBytes, listSize, headerSize, signatureSize);
+
+    internal static bool IsValidList(int availableBytes, uint listSize, uint headerSize, uint signatureSize)
     {
         if (availableBytes < EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes)
         {
@@ -192,6 +209,7 @@ internal static class SecureBootCertificateRoles
 {
     internal const string Kek = "KEK";
     internal const string Db = "db";
+    internal const string Dbx = "dbx"; // Read-only revocation database; excluded from bundled repair roles.
 
     internal static bool IsSupported(string? role) =>
         string.Equals(role, Kek, StringComparison.Ordinal) ||

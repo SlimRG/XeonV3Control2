@@ -11,6 +11,62 @@ public sealed class SecureBootTests
     private const string LegacyX99Fixture = "8DPV11.bin";
 
     [TestMethod]
+    public void InspectorCountsDbxEntriesInLegacyX99Image()
+    {
+        byte[] image = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
+
+        SecureBootReport report = SecureBootInspector.Inspect(image);
+
+        Assert.IsTrue(report.DbxFound);
+        Assert.AreEqual(77, report.DbxSha256Count);
+        Assert.AreEqual(0, report.DbxX509Count);
+        Assert.AreEqual(0, report.DbxSha1Count);
+        Assert.AreEqual(0, report.DbxUnknownCount);
+        Assert.IsFalse(report.Incomplete);
+    }
+
+    [TestMethod]
+    public void InspectorCountsMixedDbxEntriesWithoutTrustingRevokedCertificates()
+    {
+        BundledCertificate revoked = SecureBootInspector.Catalog.First(certificate => certificate.Modern);
+        byte[] image = BuildDbxFile(
+            BuildX509SignatureList(SecureBootInspector.CertificateBytes(revoked)),
+            BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA256.HashSizeInBytes, 2),
+            BuildSignatureList(EfiSignatureDatabaseSpecification.Sha1SignatureType, SHA1.HashSizeInBytes, 3),
+            BuildSignatureList(new Guid("11111111-2222-3333-4444-555555555555"), 12, 4));
+
+        SecureBootReport report = SecureBootInspector.Inspect(image);
+
+        Assert.IsTrue(report.DbxFound);
+        Assert.AreEqual(1, report.DbxX509Count);
+        Assert.AreEqual(2, report.DbxSha256Count);
+        Assert.AreEqual(3, report.DbxSha1Count);
+        Assert.AreEqual(4, report.DbxUnknownCount);
+        Assert.HasCount(0, report.Certificates);
+        CollectionAssert.Contains(report.Missing2023.ToArray(), revoked);
+        Assert.IsFalse(report.Incomplete);
+    }
+
+    [TestMethod]
+    public void InspectorRejectsMalformedDbxHashListAndEntryBudgetOverflow()
+    {
+        byte[] wrongSize = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA1.HashSizeInBytes, 1);
+        byte[] truncated = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha1SignatureType, SHA1.HashSizeInBytes, 1)[..^1];
+        byte[] oversized = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType,
+            SHA256.HashSizeInBytes, SecureBootInspectionPolicy.MaximumCertificateEntries + 1);
+
+        foreach (byte[] list in new[] { wrongSize, truncated, oversized })
+        {
+            SecureBootReport report = SecureBootInspector.Inspect(BuildDbxFile(list));
+
+            Assert.IsTrue(report.DbxFound);
+            Assert.IsTrue(report.Incomplete);
+            Assert.AreEqual(0, report.DbxSha256Count);
+            Assert.AreEqual(0, report.DbxSha1Count);
+        }
+    }
+
+    [TestMethod]
     public async Task FileUpdateRejectsAChangedSourceBeforeWritingOutput()
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory();
@@ -61,6 +117,8 @@ public sealed class SecureBootTests
         Assert.AreEqual(original.Length, updated.Length);
         Assert.AreEqual(0, after.Missing2023.Count);
         Assert.AreEqual(0, after.InvalidCertificateCount);
+        Assert.IsTrue(after.DbxFound);
+        Assert.AreEqual(before.DbxSha256Count, after.DbxSha256Count);
         Assert.IsFalse(after.HasLegacy);
         Assert.IsFalse(after.HasTestKey);
         Assert.IsFalse(after.HasDangerousCertificate);
@@ -764,6 +822,39 @@ public sealed class SecureBootTests
             EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes +
                 EfiSignatureDatabaseSpecification.SignatureOwnerBytes);
         return data;
+    }
+
+    private static byte[] BuildSignatureList(Guid type, int payloadSize, int count)
+    {
+        int entrySize = EfiSignatureDatabaseSpecification.SignatureOwnerBytes + payloadSize;
+        byte[] list = new byte[EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes + entrySize * count];
+        type.ToByteArray().CopyTo(list, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(EfiSignatureDatabaseSpecification.SignatureListSizeOffset), (uint)list.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(EfiSignatureDatabaseSpecification.SignatureSizeOffset), (uint)entrySize);
+        return list;
+    }
+
+    private static byte[] BuildDbxFile(params byte[][] lists)
+    {
+        int headerSize = AmiSecureBootSpecification.FfsFileHeaderBytes;
+        int sectionSize = AmiSecureBootSpecification.SectionHeaderBytes + lists.Sum(list => list.Length);
+        byte[] file = new byte[headerSize + sectionSize];
+        AmiSecureBootSpecification.DbxFile.ToByteArray().CopyTo(file, 0);
+        file[AmiSecureBootSpecification.FfsTypeOffset] = AmiSecureBootSpecification.FfsFreeformFileType;
+        file[AmiSecureBootSpecification.FfsFileChecksumOffset] = AmiSecureBootSpecification.FfsFixedFileChecksum;
+        file[AmiSecureBootSpecification.FfsStateOffset] = EncodeFfsState(
+            AmiSecureBootSpecification.FfsDataValidPrerequisiteMask, AmiSecureBootSpecification.ErasedFlashByte);
+        WriteU24(file, AmiSecureBootSpecification.FfsSizeOffset, file.Length);
+        WriteU24(file, headerSize, sectionSize);
+        file[headerSize + AmiSecureBootSpecification.SectionTypeOffset] = AmiSecureBootSpecification.RawSectionType;
+        int position = headerSize + AmiSecureBootSpecification.SectionHeaderBytes;
+        foreach (byte[] list in lists)
+        {
+            list.CopyTo(file, position);
+            position += list.Length;
+        }
+        FixSyntheticHeaderChecksum(file, headerSize);
+        return file;
     }
 
     private static string FindDangerousCertificateFixture(string name)
