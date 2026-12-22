@@ -22,7 +22,8 @@ public static class IfrAuditor
     {
         BiosImage bios = BiosImageLoader.Analyze(image, cancellationToken: token);
         var issues = new List<string>();
-        IReadOnlyList<HiiSetupQuestion> questions = AmiSetupPackageScanner.FindAll(image, bios, token, issues);
+        var varStores = new List<HiiSetupVarStore>();
+        IReadOnlyList<HiiSetupQuestion> questions = AmiSetupPackageScanner.FindAll(image, bios, token, issues, varStores);
         // A question occupies [Offset, Offset + Width): overlapping ranges in the
         // same varstore are a real conflict, not only equal offsets.
         foreach (var store in questions.GroupBy(item => item.StoreGuid))
@@ -47,7 +48,7 @@ public static class IfrAuditor
             if (group.Key.QuestionId != 0 && group.Count() > 1)
                 issues.Add($"question id 0x{group.Key.QuestionId:X} repeats in formset {group.Key.FormSetGuid}");
         return new IfrAuditReport(questions.Count,
-            questions.Select(item => item.StoreGuid).Distinct().Count(),
+            varStores.Select(item => item.Guid).Distinct().Count(),
             questions.Select(item => new IfrQuestionAudit(item.FormSetGuid, item.FormId, item.QuestionId,
                 item.Prompt, item.StoreName, item.Offset, item.Width, item.Options.Count,
                 item.PackageOffset, item.QuestionOffset)).ToArray(),

@@ -6,6 +6,9 @@ namespace XeonV3Control.Core;
 /// <summary>One choice of a HII one-of question with its IFR default flag position.</summary>
 internal sealed record HiiSetupOption(string Label, byte Value, int FlagsOffset, bool IsDefault);
 
+/// <summary>A HII varstore declared in a forms package.</summary>
+internal sealed record HiiSetupVarStore(ushort Id, Guid Guid, ushort Size, string Name);
+
 /// <summary>A HII one-of question located in an expanded firmware module.</summary>
 internal sealed record HiiSetupQuestion(
     Guid FileGuid,
@@ -37,7 +40,7 @@ internal static class AmiSetupPackageScanner
         var matches = new List<HiiSetupQuestion>();
         foreach (FirmwareVolume volume in bios.Volumes)
         {
-            ScanVolume(image, volume, token, prompts, matches, nestedVolume: false, issues: null);
+            ScanVolume(image, volume, token, prompts, matches, nestedVolume: false, issues: null, varStores: null);
             if (matches.Count != 0) return Deduplicate(matches);
         }
 
@@ -49,7 +52,7 @@ internal static class AmiSetupPackageScanner
             {
                 var volume = new FirmwareVolume(0, expanded.Length,
                     new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
-                ScanVolume(expanded, volume, token, prompts, matches, nestedVolume: true, issues: null);
+                ScanVolume(expanded, volume, token, prompts, matches, nestedVolume: true, issues: null, varStores: null);
             }
         }
         return Deduplicate(matches);
@@ -57,11 +60,12 @@ internal static class AmiSetupPackageScanner
 
     /// <summary>Every one-of question, without deduplication (for the audit).</summary>
     internal static IReadOnlyList<HiiSetupQuestion> FindAll(
-        ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token, List<string>? issues = null)
+        ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token, List<string>? issues = null,
+        List<HiiSetupVarStore>? varStores = null)
     {
         var matches = new List<HiiSetupQuestion>();
         foreach (FirmwareVolume volume in bios.Volumes)
-            ScanVolume(image, volume, token, null, matches, nestedVolume: false, issues);
+            ScanVolume(image, volume, token, null, matches, nestedVolume: false, issues, varStores);
         if (LzmaFirmwareVolume.TryOpen(image, bios, token, out LzmaFirmwareVolume? nested))
         {
             ReadOnlySpan<byte> expanded = nested.Expanded;
@@ -69,7 +73,7 @@ internal static class AmiSetupPackageScanner
             {
                 var volume = new FirmwareVolume(0, expanded.Length,
                     new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
-                ScanVolume(expanded, volume, token, null, matches, nestedVolume: true, issues);
+                ScanVolume(expanded, volume, token, null, matches, nestedVolume: true, issues, varStores);
             }
         }
         return matches;
@@ -80,7 +84,8 @@ internal static class AmiSetupPackageScanner
             .Select(group => group.First()).ToArray();
 
     private static void ScanVolume(ReadOnlySpan<byte> source, FirmwareVolume volume, CancellationToken token,
-        string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume, List<string>? issues)
+        string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume, List<string>? issues,
+        List<HiiSetupVarStore>? varStores)
     {
         if (!volume.HeaderChecksumValid || volume.Offset < 0 || volume.Length <= 0 ||
             volume.Offset > source.Length - volume.Length ||
@@ -115,7 +120,7 @@ internal static class AmiSetupPackageScanner
             while (AmiHii.TryFindForms(expanded, ref cursor, token, out ReadOnlySpan<byte> forms,
                        out int packageOffset, out List<string?> strings))
             {
-                ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume, issues);
+                ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume, issues, varStores);
             }
         }
     }
@@ -130,7 +135,7 @@ internal static class AmiSetupPackageScanner
 
     private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
         UefiFfsFileLocation file, string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume,
-        List<string>? issues)
+        List<string>? issues, List<HiiSetupVarStore>? varStores)
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
@@ -163,9 +168,11 @@ internal static class AmiSetupPackageScanner
             if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
             {
                 ushort id = AmiHii.ReadUInt16(op[18..]);
+                var declared = (Guid: new Guid(op.Slice(2, 16)), Size: AmiHii.ReadUInt16(op[20..]),
+                    Name: Encoding.ASCII.GetString(op[22..^1]));
+                varStores?.Add(new HiiSetupVarStore(id, declared.Guid, declared.Size, declared.Name));
                 // A repeated store id makes every later reference ambiguous.
-                if (!stores.TryAdd(id, (new Guid(op.Slice(2, 16)), AmiHii.ReadUInt16(op[20..]),
-                    Encoding.ASCII.GetString(op[22..^1]))))
+                if (!stores.TryAdd(id, declared))
                 {
                     issues?.Add($"duplicate varstore id {id}");
                     return;
