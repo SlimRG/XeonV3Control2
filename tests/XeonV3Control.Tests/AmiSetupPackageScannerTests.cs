@@ -76,4 +76,17 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsFalse(configured.UpdatesSetup);
         Assert.IsFalse(configured.CanExecute);
     }
+
+    [TestMethod]
+    public async Task PublicReaderReturnsTheSetupValues()
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        SetupOptionValue[] values = SetupOptionReader.Read(source);
+        Assert.AreEqual(2, values.Length);
+        Assert.IsTrue(values.All(item => item.Supported));
+        CollectionAssert.AreEquivalent(new[] { "Above 4G Decoding", "CSM Support" },
+            values.Select(item => item.Prompt).ToArray());
+        Assert.IsTrue(values.All(item => item.Label.Length != 0));
+    }
 }
