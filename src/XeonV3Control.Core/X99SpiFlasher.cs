@@ -1232,7 +1232,8 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private SpiProtectionSnapshot ReadProtectionSnapshot()
+    /// <summary>Read-only snapshot of the SPI descriptor permissions and protected ranges.</summary>
+    public SpiProtectionSnapshot ReadProtectionSnapshot()
     {
         uint permissions = registers.Read(
             X99Platform.Spi.FlashRegionAccessPermissionsRegister,
@@ -1426,6 +1427,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private sealed record SpiProtectionSnapshot(uint Permissions, uint[] ProtectedRanges);
+    /// <summary>Raw FRAP value and PR0-PR4 registers; no register is modified to read them.</summary>
+    public sealed record SpiProtectionSnapshot(uint Permissions, uint[] ProtectedRanges);
 
 }
