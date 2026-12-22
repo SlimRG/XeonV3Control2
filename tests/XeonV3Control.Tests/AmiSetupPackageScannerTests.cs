@@ -91,6 +91,84 @@ public sealed class AmiSetupPackageScannerTests
     }
 
     [TestMethod]
+    [DataRow("ACPI T-States", "IntelSetup")]
+    [DataRow("Above 4G Decoding", "Setup")]
+    public void GenericReaderReturnsTheQuestionValue(string prompt, string storeName)
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        SetupQuestionValue? result = SetupQuestionAccess.Read(source, prompt);
+
+        Assert.IsNotNull(result);
+        Assert.AreEqual(prompt, result.Prompt);
+        Assert.AreEqual(storeName, result.StoreName);
+        Assert.AreNotEqual(Guid.Empty, result.FormSet);
+        Assert.AreNotEqual(0, result.FormId);
+        Assert.AreNotEqual(0, result.QuestionId);
+        Assert.IsTrue(result.Offset > 0);
+        Assert.AreEqual(1, result.Width);
+        Assert.IsTrue(result.Options.Count > 0);
+        Assert.IsTrue(result.Options.All(option => !string.IsNullOrWhiteSpace(option.Label)));
+        Assert.IsTrue(result.Options.Any(option => option.Value == result.Value));
+        if (prompt == "Above 4G Decoding") Assert.AreEqual(0x48, result.Offset);
+    }
+
+    [TestMethod]
+    public void GenericReaderUsesDirectIntelSetupWhenStdDefaultsIsMissing()
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        SetupQuestionValue? original = SetupQuestionAccess.Read(source, "ACPI T-States");
+        Assert.IsNotNull(original);
+
+        // The reference image has its NVAR file at 0x800048, with a 24-byte FFS header.
+        Span<byte> file = source.AsSpan(0x800048, 0x840000 - 0x800048);
+        Assert.AreEqual(new Guid("cef5b9a3-476d-497f-9fdc-e98143e0422c"), new Guid(file[..16]));
+        Span<byte> raw = file[24..];
+        var storeGuid = new Guid("ec87d643-eba4-4bb5-a1e5-3f3e36b20da9");
+        Assert.IsTrue(AmiCStateDefaultsEditor.TryFindNvar(raw, "StdDefaults",
+            new Guid("4599d26f-1a11-49b8-b91f-858745cff824"), out int defaultsOffset, out int defaultsSize));
+        ReadOnlySpan<byte> defaults = raw.Slice(defaultsOffset, defaultsSize);
+        Assert.IsTrue(AmiCStateDefaultsEditor.TryFindNvar(defaults, "IntelSetup", storeGuid,
+            out int variableOffset, out int variableSize));
+        byte[] variable = defaults.Slice(variableOffset, variableSize).ToArray();
+        byte changed = original.Options.First(option => option.Value != original.Value).Value;
+        variable[original.Offset] = changed;
+
+        // Replace the nested store with a valid direct NVAR record using an inline GUID.
+        raw.Fill(byte.MaxValue);
+        "NVAR"u8.CopyTo(raw);
+        const int dataOffset = 10 + 16 + 11;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(raw[4..], (ushort)(dataOffset + variable.Length));
+        raw[9] = 0x86; // Valid, InlineGuid, AsciiName
+        Assert.IsTrue(storeGuid.TryWriteBytes(raw[10..26]));
+        "IntelSetup\0"u8.CopyTo(raw[26..]);
+        variable.CopyTo(raw[dataOffset..]);
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(file, 24));
+
+        SetupQuestionValue? direct = SetupQuestionAccess.Read(source, original.Prompt);
+        Assert.IsNotNull(direct);
+        Assert.AreEqual(original.Offset, direct.Offset);
+        Assert.AreEqual(changed, direct.Value);
+        Assert.IsNull(SetupQuestionAccess.Read(source, "Above 4G Decoding"));
+    }
+
+    [TestMethod]
+    [DataRow("Nonexistent")]
+    [DataRow("Above 4G")]
+    public void GenericReaderReturnsNullForUnknownPrompt(string prompt)
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        Assert.IsNull(SetupQuestionAccess.Read(source, prompt));
+    }
+
+    [TestMethod]
+    public void GenericReaderRejectsEmptyImageAndHonorsCancellation()
+    {
+        Assert.IsNull(SetupQuestionAccess.Read([], "ACPI T-States"));
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            SetupQuestionAccess.Read([], "ACPI T-States", new CancellationToken(canceled: true)));
+    }
+
+    [TestMethod]
     public async Task AuditorInventoriesTheReferenceSetup()
     {
         byte[] source = await File.ReadAllBytesAsync(
