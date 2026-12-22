@@ -1060,4 +1060,29 @@ public sealed class FirmwareTests
         }
         Assert.Inconclusive("no ME image found in the dataset sample");
     }
+
+    [TestMethod]
+    public void CleanRejectsACorruptedHuffmanChunkRange()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(10))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] original = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            IntelEngineModule? huffman = report.Modules.FirstOrDefault(module => module.Compression == 1);
+            if (huffman is null) { return; }
+            int llut = (int)huffman.Offset;
+            byte[] corrupted = original.ToArray();
+            // A bogus address base pushes the essential module ranges out of bounds.
+            corrupted.AsSpan(llut + 8, 4).Clear();
+            Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(corrupted));
+            return;
+        }
+        Assert.Inconclusive("no ME image found in the dataset sample");
+    }
 }

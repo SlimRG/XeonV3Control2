@@ -109,8 +109,11 @@ public static class IntelEngineCleaner
             if (moduleBase < addressBase) continue;
             int firstChunk = (int)((moduleBase - addressBase) / chunkSize);
             int lastChunk = firstChunk + (int)(moduleSize / chunkSize);
-            if (firstChunk < 0 || firstChunk > lastChunk || lastChunk >= (int)chunkCount ||
-                !EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
+            if (!EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
+            // A corrupted LLUT must not hide the chunks of an essential module:
+            // fail closed instead of erasing them.
+            if (firstChunk < 0 || firstChunk > lastChunk || lastChunk >= (int)chunkCount)
+                throw new InvalidDataException($"The essential module {module.Name} has an invalid chunk range.");
             for (int chunk = firstChunk; chunk <= lastChunk; ++chunk)
                 if (starts[chunk] != 0) unremovable.Add((starts[chunk], ends[chunk]));
         }
