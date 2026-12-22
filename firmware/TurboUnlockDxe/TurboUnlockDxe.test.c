@@ -839,8 +839,9 @@ static void TestSetup(void)
     assert(savedSettings.Count == 2 && savedSettings.PackageIds[1] == 1);
     mSetupIds[0] = 1;
     mSetupIds[1] = 3;
-    SETUP_VALUES readBack;
-    SetupReadMenu(&readBack);
+    SETUP_SETTINGS readBackSettings;
+    SetupReadMenu(&readBackSettings);
+    SETUP_VALUES readBack = readBackSettings.Values;
     assert(readBack.Display == DisplayCompact && readBack.Socket[0][1] == 35 && !readBack.Socket[1][1]);
     mSetupCount = 0;
     mRouting = NULL;

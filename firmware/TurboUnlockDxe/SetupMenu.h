@@ -97,21 +97,23 @@ static const CHAR16 *SetupMatchHeader(const CHAR16 *request, const CHAR16 *heade
     return *request == 0 || *request == '&' ? request : NULL;
 }
 
-static void SetupReadMenu(SETUP_VALUES *values)
+static void SetupReadMenu(SETUP_SETTINGS *settings)
 {
-    SETUP_SETTINGS settings;
-    SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, &settings);
-    *values = settings.Values;
-    if (values->Undervolt == UvPerSocket) {
-        if (SetupIdsMatch(&settings, mSetupCount, mSetupIds)) {
+    SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, settings);
+    if (settings->Values.Undervolt == UvPerSocket) {
+        if (SetupIdsMatch(settings, mSetupCount, mSetupIds)) {
+            uint8_t reordered[SETUP_SOCKET_LIMIT][2];
             for (size_t i = 0; i < mSetupCount; ++i) {
                 size_t saved = 0;
-                while (settings.PackageIds[saved] != mSetupIds[i]) ++saved;
-                for (size_t d = 0; d < 2; ++d) values->Socket[i][d] = settings.Values.Socket[saved][d];
+                while (settings->PackageIds[saved] != mSetupIds[i]) ++saved;
+                for (size_t d = 0; d < 2; ++d) reordered[i][d] = settings->Values.Socket[saved][d];
             }
+            for (size_t i = 0; i < mSetupCount; ++i)
+                for (size_t d = 0; d < 2; ++d) settings->Values.Socket[i][d] = reordered[i][d];
         } else {
-            values->Undervolt = UvOff;
-            for (size_t i = 0; i < MAX_SOCKETS; ++i) values->Socket[i][0] = values->Socket[i][1] = 0;
+            settings->Values.Undervolt = UvOff;
+            for (size_t i = 0; i < MAX_SOCKETS; ++i)
+                settings->Values.Socket[i][0] = settings->Values.Socket[i][1] = 0;
             source = SetupInvalid;
         }
     }
@@ -134,7 +136,7 @@ static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request,
     const CHAR16 *suffix = request == NULL ? NULL : SetupMatchHeader(request, whole, end);
     if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
     SETUP_SETTINGS values = mSetupDefaults;
-    SetupReadMenu(&values.Values);
+    SetupReadMenu(&values);
     /* Show the live package limits until the user enters explicit values. */
     uint64_t live = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
     uint32_t unit = ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF;
@@ -173,7 +175,7 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     if (suffix == NULL) return EFI_NOT_FOUND;
     if (*suffix == 0) return EFI_INVALID_PARAMETER;
     SETUP_SETTINGS settings = mSetupDefaults;
-    SetupReadMenu(&settings.Values);
+    SetupReadMenu(&settings);
     size_t size = sizeof(settings);
     EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings, &size, progress);
     if (EFI_ERROR(status)) return status;
@@ -191,7 +193,7 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     }
     status = runtime->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES, sizeof(settings), &settings);
     if (EFI_ERROR(status)) *progress = configuration;
-    else SetupReadMenu(&settings.Values);
+    else SetupReadMenu(&settings);
     return status;
 }
 
@@ -247,7 +249,7 @@ static void SetupRegister(EFI_SYSTEM_TABLE *system)
         mSetupForm = NULL;
         return;
     }
-    SETUP_VALUES values;
+    SETUP_SETTINGS values;
     SetupReadMenu(&values);
 }
 
