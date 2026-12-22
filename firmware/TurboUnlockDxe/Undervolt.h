@@ -18,9 +18,13 @@ static const volatile UV_CONFIG mUvConfig = {"SLIMRG_UV_CFG03", 0, {{0,{0,0},0}}
 static int UvProbe(SOCKET *socket)
 {
     uint32_t flags = 0, setpoint = SetupWord(mSetupBoot.Vccin);
-    // The prepared FFS carries its own Bug FIVR flag and setpoint; Setup wins when set.
-    if (setpoint == 0) setpoint = mUvConfig.Reserved[1];
-    uint8_t bugFivr = mSetupBoot.BugFivr != 0 ? mSetupBoot.BugFivr : mUvConfig.Reserved[0] != 0;
+    // The prepared FFS carries its own Bug FIVR flag and setpoint; the pair
+    // travels together so a stale Setup setpoint cannot override it.
+    uint8_t bugFivr = mSetupBoot.BugFivr;
+    if (bugFivr == 0) {
+        bugFivr = mUvConfig.Reserved[0] != 0;
+        setpoint = mUvConfig.Reserved[1];
+    }
     if (bugFivr == 1) {
         if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;
         flags = 1;
@@ -78,6 +82,17 @@ static int UvTopologyValid(const TOPOLOGY *topology)
         for (size_t j = 0; j < i; ++j)
             if (topology->Sockets[i].UvPackageId == topology->Sockets[j].UvPackageId) return 0;
     return 1;
+}
+/* Same exchange as UvCommand, but records the command for the boot report. */
+static UV_COMMAND_STATUS UvTrack(SOCKET *socket, uint32_t domain, uint32_t command, uint32_t payload,
+    uint32_t *result)
+{
+    uint8_t completion = 0;
+    UV_COMMAND_STATUS status = UvExchange(domain, command, payload, result, &completion);
+    socket->UvFailure = status;
+    socket->UvFailureCommand = (uint8_t)command;
+    socket->UvCompletion = completion;
+    return status;
 }
 static int UvCommand(SOCKET *socket, uint32_t domain, uint32_t command,
     uint32_t payload, uint32_t *result)
@@ -139,15 +154,9 @@ static STAGE UvBugFivr(SOCKET *socket)
     if (!UvCommand(socket, 0, 0x01, 0, &caps0) ||
         !UvCommand(socket, 2, 0x01, 0, &caps2)) return MailboxError;
     static const uint32_t fivrDomains[3] = {2, 0, 3};
-    for (size_t i = 0; i < 3; ++i) {
-        uint8_t completion = 0;
-        UV_COMMAND_STATUS status = UvExchange(fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i], &completion);
-        // Record the command so the report names the failing FIVR step.
-        socket->UvFailure = status;
-        socket->UvFailureCommand = 0x10;
-        socket->UvCompletion = completion;
-        if (status != UvCommandOk) return UvWriteFailed;
-    }
+    for (size_t i = 0; i < 3; ++i)
+        if (UvTrack(socket, fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i]) != UvCommandOk)
+            return UvWriteFailed;
     socket->UvFivrChanged = 1; // a rollback must restore these domains
     if (!UvCommand(socket, 2, 0x11, UINT32_C(0xFEA00000) | (caps2 & 0xFF), &response) ||
         !UvCommand(socket, 0, 0x11, UINT32_C(0xFF400000) | (caps0 & 0xFF), &response) ||
@@ -163,12 +172,11 @@ static STAGE UvBugFivr(SOCKET *socket)
     UvCommand(socket, 0, 0x14, 0, &response);
     if (socket->UvSaRequested != 0) {
         uint32_t previous;
-        uint8_t completion;
-        if (UvExchange(3, 0x10, 0, &previous, &completion) != UvCommandOk) return UvWriteFailed;
+        if (UvTrack(socket, 3, 0x10, 0, &previous) != UvCommandOk) return UvWriteFailed;
         uint32_t target = (previous & ~UV_MASK) | UvEncode(socket->UvSaRequested);
         if (target != previous) {
-            if (UvExchange(3, 0x11, target, &response, &completion) != UvCommandOk) return UvWriteFailed;
-            if (UvExchange(3, 0x10, 0, &response, &completion) != UvCommandOk ||
+            if (UvTrack(socket, 3, 0x11, target, &response) != UvCommandOk) return UvWriteFailed;
+            if (UvTrack(socket, 3, 0x10, 0, &response) != UvCommandOk ||
                 ((response ^ target) & UV_VERIFY_MASK) != 0) return UvWriteFailed;
         }
     }
