@@ -993,7 +993,7 @@ public sealed partial class MainWindow : Window
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
-        IntelMeNoticeBar.IsOpen = false;
+        TpmNoticeBar.IsOpen = false;
         NavigateTo(WorkspacePage.Source);
         ApplyImageAvailabilityState();
         StatusBar.IsOpen = false;
@@ -1706,7 +1706,7 @@ public sealed partial class MainWindow : Window
             UiOperationKind.PreparingIntelEngineImage or
             UiOperationKind.FlashingIntelEngine)
         {
-            SetNotice(IntelMeNoticeBar, title, message, severity);
+            SetNotice(TpmNoticeBar, title, message, severity);
             return;
         }
         if (operationKind is UiOperationKind.SavingImage or UiOperationKind.FlashingImage)
@@ -1896,7 +1896,7 @@ public sealed partial class MainWindow : Window
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
-        IntelMeNoticeBar.IsOpen = false;
+        TpmNoticeBar.IsOpen = false;
         SaveNoticeBar.IsOpen = false;
 
         var summary = Card(Results, text["Summary"]);
@@ -1953,6 +1953,10 @@ public sealed partial class MainWindow : Window
         if (TpmUiEnabled)
         {
             ShowTpmOverview(image.TpmFirmware);
+            if (currentPage == WorkspacePage.Tpm)
+            {
+                ShowTpmDetails(image.TpmFirmware);
+            }
         }
         ShowSaveDetails(image);
 

@@ -167,7 +167,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void IntelMePageIsConditionalAndOwnsEngineRegionActions()
+    public void IntelMePageIsConditionalAndTpmOwnsRepairActions()
     {
         string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
         string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
@@ -187,12 +187,24 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(view, "activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage");
         Assert.IsFalse(view.Contains("activeSource == ImageSourceKind.PartialSpi", StringComparison.Ordinal),
             "ME usability must follow preserved dump-region provenance, not the transient source enum.");
-        StringAssert.Contains(view, "X99SpiFlasher(driver).FlashEngine");
+        StringAssert.Contains(view, "EngineFamilyText(image.IntelEngineFirmware.Family)");
+        Assert.IsFalse(view.Contains("ShowIntelEngineRepairCard", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashEngine", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
-        StringAssert.Contains(view, "TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImage");
-        Assert.IsFalse(tpm.Contains("flasher.FlashEngine", StringComparison.Ordinal));
+        StringAssert.Contains(tpm, "X99SpiFlasher(driver).FlashEngine");
+        StringAssert.Contains(tpm, "TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImage");
+        StringAssert.Contains(tpm, "if (!HasUsableIntelEngineRegion())");
         Assert.IsFalse(tpm.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
-        Assert.IsFalse(tpm.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
+        Assert.IsFalse(tpm.Contains("IntelMeNoticeBar", StringComparison.Ordinal));
+        int tpmPage = xaml.IndexOf("x:Name=\"TpmPage\"", StringComparison.Ordinal);
+        int savePage = xaml.IndexOf("x:Name=\"SavePage\"", StringComparison.Ordinal);
+        StringAssert.Contains(xaml[tpmPage..savePage], "x:Name=\"TpmNoticeBar\"");
+        StringAssert.Contains(main, "SetNotice(TpmNoticeBar, title, message, severity);");
+        foreach (string kind in new[] { "LoadingIntelEngineDonor", "PreparingIntelEngineImage", "FlashingIntelEngine" })
+        {
+            StringAssert.Contains(tpm, $"ShowOperationError(UiOperationKind.{kind}, error);");
+        }
     }
 
     [TestMethod]
@@ -208,6 +220,13 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "if (TpmUiEnabled)");
         StringAssert.Contains(source, "ShowTpmOverview(image.TpmFirmware);");
         StringAssert.Contains(source, "ShowTpmDetails(image.TpmFirmware);");
+        int renderStart = source.IndexOf("private void RenderActiveImageViews()", StringComparison.Ordinal);
+        string render = source[renderStart..];
+        StringAssert.Contains(render, "TpmResults.Children.Clear();");
+        StringAssert.Contains(render, "TpmNoticeBar.IsOpen = false;");
+        StringAssert.Contains(render, "if (currentPage == WorkspacePage.Tpm)");
+        StringAssert.Contains(render, "ShowTpmDetails(image.TpmFirmware);");
+        StringAssert.Contains(source[..renderStart], "TpmNoticeBar.IsOpen = false;");
 
         string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
         Assert.IsFalse(view.Contains("WindowsTpmReader", StringComparison.Ordinal));

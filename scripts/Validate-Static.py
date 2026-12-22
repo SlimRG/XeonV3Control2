@@ -25,7 +25,7 @@ require(set(locales) == {"en-US", "ru-RU", "uk-UA", "zh-CN"}, "unexpected locali
 base_keys = set(locales["en-US"])
 for name, catalog in locales.items():
     require(set(catalog) == base_keys, f"localization keys differ for {name}")
-    for key in ("TpmAh52Title", "TpmAh52Prerequisite", "TpmAh52Instructions"):
+    for key in ("TpmAh52Title", "TpmAh52Prerequisite", "TpmAh52Instructions", "TpmBiosRepairTitle"):
         require(bool(catalog.get(key)), f"missing TPM information in {name}:{key}")
 
 
@@ -148,7 +148,7 @@ for test_name in (
 ):
     require(test_name in spi_tests, f"PASS6 regression missing: {test_name}")
 
-# PASS 6 / audit pass 2: Intel Engine region work is isolated from TPM UI and shown only for usable Engine data.
+# Intel ME summarizes usable Engine data; TPM owns the guarded firmware repair workflow.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
 intel_me_view = read("src/XeonV3Control.App/IntelMeView.cs")
 tpm_view = read("src/XeonV3Control.App/TpmView.cs")
@@ -167,13 +167,29 @@ require("activeDumpRegions.Count > 0" in intel_me_view and
         "preserved dump-provenance unreadable-ME hide gate missing")
 require("activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage" in intel_me_view,
         "Intel ME direct-file/update fallback gate missing")
-for token in ("FlashEngine", "LoadConfiguredMe9FullImage"):
-    require(token in intel_me_view, f"Intel ME page lost Engine operation: {token}")
-    require(token not in tpm_view, f"TPM page still owns Engine operation: {token}")
-require("UiOperationKind.PreparingIntelEngineImage" in intel_me_view and
-        "UiOperationKind.FlashingIntelEngine" in intel_me_view,
-        "Intel ME operation routing incomplete")
-require("SetNotice(IntelMeNoticeBar" in main_window, "Intel ME operation notice routing missing")
+for token in ("ShowIntelEngineRepairCard", "FlashEngine", "LoadConfiguredMe9FullImage"):
+    require(token in tpm_view, f"TPM page lost Engine operation: {token}")
+    require(token not in intel_me_view, f"Intel ME page still owns Engine operation: {token}")
+require("ShowIntelEngineRepairCard(TpmResults);" in tpm_view and
+        "if (!HasUsableIntelEngineRegion())" in tpm_view,
+        "TPM repair placement or Engine provenance gate missing")
+require("ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Tpm);" in tpm_view,
+        "Prepared repair image must open TPM page")
+for kind in ("LoadingIntelEngineDonor", "PreparingIntelEngineImage", "FlashingIntelEngine"):
+    require(f"UiOperationKind.{kind}" in tpm_view and
+            f"ShowOperationError(UiOperationKind.{kind}, error);" in tpm_view,
+            f"TPM operation routing incomplete: {kind}")
+require("SetNotice(TpmNoticeBar" in main_window and "IntelMeNoticeBar" not in tpm_view,
+        "TPM operation notice routing missing")
+tpm_page = xaml[xaml.index('x:Name="TpmPage"'):xaml.index('x:Name="SavePage"')]
+require('x:Name="TpmNoticeBar"' in tpm_page, "TPM page notice bar missing")
+render_start = main_window.index("private void RenderActiveImageViews()")
+render = main_window[render_start:]
+require("TpmNoticeBar.IsOpen = false;" in main_window[:render_start] and
+        "TpmNoticeBar.IsOpen = false;" in render and
+        "TpmResults.Children.Clear();" in render and
+        re.search(r"if \(currentPage == WorkspacePage\.Tpm\)\s*\{\s*ShowTpmDetails\(image\.TpmFirmware\);", render),
+        "TPM notice reset or active page refresh missing")
 
 save_view = read("src/XeonV3Control.App/SaveView.cs")
 require("BiosImageLoader.Analyze(target, image.FilePath)" in save_view and

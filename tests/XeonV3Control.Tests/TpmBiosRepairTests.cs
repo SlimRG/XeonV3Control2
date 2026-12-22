@@ -122,19 +122,24 @@ public sealed class TpmBiosRepairTests
     [TestMethod]
     public void TpmRepairUiMakesFullImageBoundaryExplicit()
     {
-        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
         string session = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "SessionLifetime.cs"));
 
-        StringAssert.Contains(view, "ShowIntelEngineRepairCard(IntelMeResults);");
+        StringAssert.Contains(view, "ShowIntelEngineRepairCard(TpmResults);");
+        StringAssert.Contains(view, "if (!HasUsableIntelEngineRegion())");
         StringAssert.Contains(view, "TpmBiosRepairPlanner.Plan");
         StringAssert.Contains(view, "TpmBiosRepairImageUpdater.ApplyFileAsync");
         StringAssert.Contains(view, "TemporaryBiosArtifact.TpmBiosRepair");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Tpm);");
         StringAssert.Contains(view, "UiOperationKind.PreparingIntelEngineImage");
         StringAssert.Contains(view, "TpmBiosRepairFullImageWarningMessage");
         StringAssert.Contains(view, "FlashIntelEngine");
         StringAssert.Contains(view, "TpmBiosRepairFlashEngine");
         StringAssert.Contains(view, "X99SpiFlasher(driver).FlashEngine");
         StringAssert.Contains(view, "UiOperationKind.FlashingIntelEngine");
+        StringAssert.Contains(view, "DefaultButton = ContentDialogButton.Close");
+        StringAssert.Contains(view, "choice != ContentDialogResult.Primary");
+        StringAssert.Contains(view, "plan.Disposition != TpmBiosRepairDisposition.Current");
         StringAssert.Contains(view, "IsEnabled = plan.CanApply");
         Assert.IsFalse(view.Contains("IsEnabled = plan.CanApply && operation is null", StringComparison.Ordinal),
             "A repair card rendered while an image-loading operation is active must not permanently latch the prepare button disabled.");
@@ -171,7 +176,7 @@ public sealed class TpmBiosRepairTests
         string profiles = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.Core", "TpmBiosRepairEngineProfiles.cs"));
         string view = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "IntelMeView.cs"));
+            "src", "XeonV3Control.App", "TpmView.cs"));
 
         StringAssert.Contains(profiles, "EBF1D04E62BC95F697332D9C920177DDA7DCD49DBE90B4AEEF31D01A3AA836C5");
         StringAssert.Contains(profiles, "F8dMe9Version = \"9.1.40.1000\"");
