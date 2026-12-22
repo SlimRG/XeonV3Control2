@@ -40,6 +40,9 @@ internal static class AmiSecureBootSpecification
     internal static readonly Guid DbxFile = new("9d7a05e9-f740-44c3-858b-75586a8f9c8e");
     internal static readonly Guid LzmaGuidedSectionDefinition = new("ee4e5898-3914-4259-9d6e-dc7bd79403cf");
 
+    internal static bool IsKnownDatabaseFile(Guid file) =>
+        file == PlatformKeyFile || file == KekFile || file == DbFile || file == DbxFile;
+
     internal const int FfsFileHeaderBytes = 24;
     internal const int FfsExtendedFileHeaderBytes = 32;
     internal const int FfsNameBytes = 16;
@@ -165,6 +168,13 @@ internal static class SecureBootInspectionPolicy
 
 internal static class EfiSignatureListValidation
 {
+    internal static bool IsValidTypedList(Guid type, int availableBytes, uint listSize, uint headerSize, uint signatureSize) =>
+        IsValidList(availableBytes, listSize, headerSize, signatureSize) &&
+        (type != EfiSignatureDatabaseSpecification.Sha256SignatureType ||
+            signatureSize == EfiSignatureDatabaseSpecification.SignatureOwnerBytes + SHA256.HashSizeInBytes) &&
+        (type != EfiSignatureDatabaseSpecification.Sha1SignatureType ||
+            signatureSize == EfiSignatureDatabaseSpecification.SignatureOwnerBytes + SHA1.HashSizeInBytes);
+
     internal static bool IsValidX509List(int availableBytes, uint listSize, uint headerSize, uint signatureSize) =>
         IsValidList(availableBytes, listSize, headerSize, signatureSize);
 
@@ -209,7 +219,7 @@ internal static class SecureBootCertificateRoles
 {
     internal const string Kek = "KEK";
     internal const string Db = "db";
-    internal const string Dbx = "dbx"; // Read-only revocation database; excluded from bundled repair roles.
+    internal const string Dbx = "dbx"; // Revocation database; excluded from bundled certificate repair roles.
 
     internal static bool IsSupported(string? role) =>
         string.Equals(role, Kek, StringComparison.Ordinal) ||

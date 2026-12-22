@@ -11,6 +11,114 @@ public sealed class SecureBootTests
     private const string LegacyX99Fixture = "8DPV11.bin";
 
     [TestMethod]
+    public void DbxUpdateRequiresPinnedSizeHashAndValidAuthenticationStructure()
+    {
+        byte[] list = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA256.HashSizeInBytes, 2);
+        byte[] authenticated = BuildAuthenticatedDbx(list);
+        string hash = Convert.ToHexString(SHA256.HashData(authenticated));
+
+        SecureBootDbxUpdate update = SecureBootDbxUpdate.Load(authenticated, authenticated.Length, hash);
+        Assert.AreEqual(2, update.EntryCounts[EfiSignatureDatabaseSpecification.Sha256SignatureType]);
+        Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length - 1, hash));
+        Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length, new string('0', 64)));
+        Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated));
+
+        byte[] badLength = authenticated.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(badLength.AsSpan(EfiSignatureDatabaseSpecification.AuthenticationTimeBytes), uint.MaxValue);
+        byte[] badType = authenticated.ToArray();
+        badType[EfiSignatureDatabaseSpecification.AuthenticationCertificateTypeOffset] ^= 1;
+        byte[] badList = BuildAuthenticatedDbx(list[..^1]);
+        foreach (byte[] malformed in new[] { badLength, badType, badList })
+        {
+            Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(malformed, malformed.Length,
+                Convert.ToHexString(SHA256.HashData(malformed))));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void DbxUpdatePreservesOemEntriesAndOtherStoresAndIsIdempotent(bool authenticatedStore)
+    {
+        Guid sha256 = EfiSignatureDatabaseSpecification.Sha256SignatureType;
+        byte[] oem = BuildSignatureList(sha256, SHA256.HashSizeInBytes, 1);
+        oem[^1] = 0x42;
+        byte[] duplicate = oem.ToArray();
+        duplicate[EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes] = 0xf0; // Different owner.
+        byte[] added = oem.ToArray();
+        added[^1] = 0x73;
+        byte[] unknown = BuildSignatureList(new Guid("11111111-2222-3333-4444-555555555555"), 12, 1);
+        unknown[^1] = 0xa5;
+        byte[] repeated = BuildSignatureList(sha256, SHA256.HashSizeInBytes, 2);
+        int entrySize = EfiSignatureDatabaseSpecification.SignatureOwnerBytes + SHA256.HashSizeInBytes;
+        added.AsSpan(EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes).CopyTo(
+            repeated.AsSpan(EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes));
+        added.AsSpan(EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes).CopyTo(
+            repeated.AsSpan(EfiSignatureDatabaseSpecification.SignatureListFixedHeaderBytes + entrySize));
+        byte[] authenticated = BuildAuthenticatedDbx(duplicate, repeated, added);
+        SecureBootDbxUpdate update = SecureBootDbxUpdate.Load(authenticated, authenticated.Length,
+            Convert.ToHexString(SHA256.HashData(authenticated)));
+
+        byte[] pk = BuildSignatureDatabaseFile(AmiSecureBootSpecification.PlatformKeyFile, oem);
+        byte[] kek = BuildSignatureDatabaseFile(AmiSecureBootSpecification.KekFile, oem);
+        byte[] db = BuildSignatureDatabaseFile(AmiSecureBootSpecification.DbFile, oem);
+        byte[] dbx = authenticatedStore ? BuildDbxFile(BuildAuthenticatedDbx(oem, unknown)) : BuildDbxFile(oem, unknown);
+        byte[] image = BuildDbxMutationImage(dbx, pk, kek, db);
+        byte[] original = image.ToArray();
+        byte[] updated = SecureBootImageUpdater.UpdateDbx(image, update);
+        CollectionAssert.AreEqual(original, image);
+        SecureBootReport report = SecureBootInspector.Inspect(updated);
+        Assert.IsTrue(report.DbxFound);
+        Assert.IsFalse(report.Incomplete);
+        Assert.AreEqual(2, report.DbxSha256Count);
+        Assert.AreEqual(1, report.DbxUnknownCount);
+        var (dbxOffset, _) = FindActiveFfsFile(updated, AmiSecureBootSpecification.DbxFile);
+        byte[] expectedDbx = authenticatedStore
+            ? BuildDbxFile(BuildAuthenticatedDbx(oem, unknown, added))
+            : BuildDbxFile(oem, unknown, added);
+        CollectionAssert.AreEqual(expectedDbx, updated.AsSpan(dbxOffset, expectedDbx.Length).ToArray());
+        foreach (byte[] store in new[] { pk, kek, db })
+        {
+            var (offset, _) = FindActiveFfsFile(updated, new Guid(store.AsSpan(0, 16)));
+            CollectionAssert.AreEqual(store, updated.AsSpan(offset, store.Length).ToArray());
+        }
+        CollectionAssert.AreEqual(updated, SecureBootImageUpdater.UpdateDbx(updated, update));
+    }
+
+    [TestMethod]
+    public void PinnedMicrosoftDbxUpdateLoadsWhenAvailable()
+    {
+        string? path = null;
+        for (DirectoryInfo? folder = new(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            string candidate = Path.Combine(folder.FullName, "work", "dbx", "DBXUpdate.bin");
+            if (File.Exists(candidate))
+            {
+                path = candidate;
+                break;
+            }
+        }
+        if (path is null)
+        {
+            Assert.Inconclusive("Optional work/dbx/DBXUpdate.bin is absent.");
+            return;
+        }
+
+        byte[] data = File.ReadAllBytes(path);
+        SecureBootDbxUpdate update = SecureBootDbxUpdate.Load(data);
+        Assert.HasCount(1, update.EntryCounts);
+        Assert.AreEqual(443, update.EntryCounts[EfiSignatureDatabaseSpecification.Sha256SignatureType]);
+
+        byte[] image = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
+        byte[] updated = SecureBootImageUpdater.UpdateDbx(image, data);
+        SecureBootReport report = SecureBootInspector.Inspect(updated);
+        Assert.IsTrue(report.DbxFound);
+        Assert.IsFalse(report.Incomplete);
+        Assert.AreEqual(493, report.DbxSha256Count);
+        CollectionAssert.AreEqual(updated, SecureBootImageUpdater.UpdateDbx(updated, data));
+    }
+
+    [TestMethod]
     public void InspectorCountsDbxEntriesInLegacyX99Image()
     {
         byte[] image = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
@@ -64,6 +172,57 @@ public sealed class SecureBootTests
             Assert.AreEqual(0, report.DbxSha256Count);
             Assert.AreEqual(0, report.DbxSha1Count);
         }
+    }
+
+    [TestMethod]
+    public void InspectorDetectsUnknownSignatureDatabaseFilesInSecureBootVolume()
+    {
+        Guid unknownFile = new("11111111-2222-3333-4444-555555555555");
+        Guid malformedFile = new("22222222-3333-4444-5555-666666666666");
+        byte[] sha256 = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA256.HashSizeInBytes, 1);
+        byte[] malformed = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA1.HashSizeInBytes, 1);
+        byte[] image = BuildDatabaseVolume(
+            BuildSignatureDatabaseFile(AmiSecureBootSpecification.PlatformKeyFile, sha256),
+            BuildSignatureDatabaseFile(AmiSecureBootSpecification.KekFile, sha256),
+            BuildSignatureDatabaseFile(AmiSecureBootSpecification.DbFile, sha256),
+            BuildDbxFile(sha256),
+            BuildSignatureDatabaseFile(unknownFile, sha256),
+            BuildSignatureDatabaseFile(malformedFile, malformed));
+        byte[] original = image.ToArray();
+
+        SecureBootReport report = SecureBootInspector.Inspect(image);
+
+        Assert.HasCount(1, report.UnknownSignatureDatabases);
+        Assert.AreEqual(unknownFile, report.UnknownSignatureDatabases[0].File);
+        CollectionAssert.AreEqual(new[] { "SHA256" }, report.UnknownSignatureDatabases[0].Types.ToArray());
+        Assert.AreEqual(1, report.DbxSha256Count);
+        Assert.IsFalse(report.Incomplete);
+        CollectionAssert.AreEqual(original, image);
+
+        byte[] unrelatedVolume = BuildDatabaseVolume(BuildSignatureDatabaseFile(unknownFile, sha256));
+        Assert.HasCount(0, SecureBootInspector.Inspect(unrelatedVolume).UnknownSignatureDatabases);
+    }
+
+    [TestMethod]
+    public void InspectorAttributesCompressedDatabaseToUnknownFile()
+    {
+        byte[] image = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
+        var (offset, _) = FindActiveFfsFile(image, AmiSecureBootSpecification.DbxFile);
+        int size = ReadU24(image, offset + AmiSecureBootSpecification.FfsSizeOffset);
+        byte[] file = image.AsSpan(offset, size).ToArray();
+        Guid unknownFile = new("33333333-4444-5555-6666-777777777777");
+        unknownFile.TryWriteBytes(file);
+        FixSyntheticHeaderChecksum(file, AmiSecureBootSpecification.FfsFileHeaderBytes);
+        byte[] sha256 = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA256.HashSizeInBytes, 1);
+        byte[] volume = BuildDatabaseVolume(BuildDbxFile(sha256), file);
+
+        SecureBootReport report = SecureBootInspector.Inspect(volume);
+
+        Assert.HasCount(1, report.UnknownSignatureDatabases);
+        Assert.AreEqual(unknownFile, report.UnknownSignatureDatabases[0].File);
+        CollectionAssert.AreEqual(new[] { "SHA256" }, report.UnknownSignatureDatabases[0].Types.ToArray());
+        Assert.AreEqual(1, report.DbxSha256Count);
+        Assert.IsFalse(report.Incomplete);
     }
 
     [TestMethod]
@@ -834,12 +993,70 @@ public sealed class SecureBootTests
         return list;
     }
 
-    private static byte[] BuildDbxFile(params byte[][] lists)
+    private static byte[] BuildAuthenticatedDbx(params byte[][] lists)
+    {
+        // Synthetic DER framing, sufficient for testing the pinned offline parser.
+        byte[] certificate = [0x30, 0x03, 0x02, 0x01, 0x01];
+        int payloadOffset = EfiSignatureDatabaseSpecification.AuthenticationHeaderBytes + certificate.Length;
+        byte[] result = new byte[payloadOffset + lists.Sum(list => list.Length)];
+        BinaryPrimitives.WriteUInt16LittleEndian(result, 2025);
+        result[2] = 1;
+        result[3] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(EfiSignatureDatabaseSpecification.AuthenticationTimeBytes),
+            (uint)(EfiSignatureDatabaseSpecification.AuthenticationCertificateHeaderBytes + certificate.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(EfiSignatureDatabaseSpecification.AuthenticationCertificateRevisionOffset),
+            EfiSignatureDatabaseSpecification.AuthenticationCertificateRevision);
+        BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(EfiSignatureDatabaseSpecification.AuthenticationCertificateKindOffset),
+            EfiSignatureDatabaseSpecification.AuthenticationCertificateKind);
+        EfiSignatureDatabaseSpecification.Pkcs7CertificateType.TryWriteBytes(
+            result.AsSpan(EfiSignatureDatabaseSpecification.AuthenticationCertificateTypeOffset));
+        certificate.CopyTo(result, EfiSignatureDatabaseSpecification.AuthenticationHeaderBytes);
+        foreach (byte[] list in lists)
+        {
+            list.CopyTo(result, payloadOffset);
+            payloadOffset += list.Length;
+        }
+        return result;
+    }
+
+    private static byte[] BuildDbxMutationImage(params byte[][] files)
+    {
+        int position = UefiFirmwareSpecification.FirmwareVolumeBlockMapOffset +
+            2 * UefiFirmwareSpecification.FirmwareVolumeBlockMapEntryBytes;
+        byte[] image = FirmwareTests.Image(inverted: true);
+        foreach (byte[] file in files)
+        {
+            file.CopyTo(image, position);
+            position = UefiFfsVolumeScanner.Align(0, position + file.Length, AmiSecureBootSpecification.FfsAlignmentBytes);
+        }
+        return image;
+    }
+
+    private static byte[] BuildDatabaseVolume(params byte[][] files)
+    {
+        const int headerSize = UefiFirmwareSpecification.FirmwareVolumeBlockMapOffset +
+            2 * UefiFirmwareSpecification.FirmwareVolumeBlockMapEntryBytes;
+        int length = files.Aggregate(headerSize, (offset, file) =>
+            UefiFfsVolumeScanner.Align(0, offset + file.Length, AmiSecureBootSpecification.FfsAlignmentBytes));
+        byte[] volume = FirmwareTests.Image(length, inverted: true);
+        int position = headerSize;
+        foreach (byte[] file in files)
+        {
+            file.CopyTo(volume, position);
+            position = UefiFfsVolumeScanner.Align(0, position + file.Length, AmiSecureBootSpecification.FfsAlignmentBytes);
+        }
+        return volume;
+    }
+
+    private static byte[] BuildDbxFile(params byte[][] lists) =>
+        BuildSignatureDatabaseFile(AmiSecureBootSpecification.DbxFile, lists);
+
+    private static byte[] BuildSignatureDatabaseFile(Guid guid, params byte[][] lists)
     {
         int headerSize = AmiSecureBootSpecification.FfsFileHeaderBytes;
         int sectionSize = AmiSecureBootSpecification.SectionHeaderBytes + lists.Sum(list => list.Length);
         byte[] file = new byte[headerSize + sectionSize];
-        AmiSecureBootSpecification.DbxFile.ToByteArray().CopyTo(file, 0);
+        guid.ToByteArray().CopyTo(file, 0);
         file[AmiSecureBootSpecification.FfsTypeOffset] = AmiSecureBootSpecification.FfsFreeformFileType;
         file[AmiSecureBootSpecification.FfsFileChecksumOffset] = AmiSecureBootSpecification.FfsFixedFileChecksum;
         file[AmiSecureBootSpecification.FfsStateOffset] = EncodeFfsState(

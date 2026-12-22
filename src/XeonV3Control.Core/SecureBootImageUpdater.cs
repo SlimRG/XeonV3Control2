@@ -119,6 +119,124 @@ public static class SecureBootImageUpdater
         return working;
     }
 
+    /// <summary>Updates the AMI factory dbx database using the pinned Microsoft update.</summary>
+    public static byte[] UpdateDbx(ReadOnlySpan<byte> source, ReadOnlySpan<byte> update, CancellationToken token = default) =>
+        UpdateDbx(source, SecureBootDbxUpdate.Load(update), token);
+
+    internal static byte[] UpdateDbx(ReadOnlySpan<byte> source, SecureBootDbxUpdate update, CancellationToken token = default)
+    {
+        byte[] working = source.ToArray();
+        BiosImage image = ValidateSourceImage(working, token);
+        FfsFileLocation[] targets = FindFiles(working, image, AmiSecureBootSpecification.DbxFile, token);
+        if (targets.Length == 0 || targets.GroupBy(file => file.VolumeStart).Any(group => group.Count() != 1))
+        {
+            throw new InvalidDataException(OperationError.UnsupportedSecureBootLayout);
+        }
+
+        foreach (FfsFileLocation target in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            if (target.HeaderSize != AmiSecureBootSpecification.FfsFileHeaderBytes)
+            {
+                throw new InvalidDataException(OperationError.UnsupportedSecureBootLayout);
+            }
+
+            SecureBootReport before = InspectSecureBootFile(working, target, token);
+            if (!before.DbxFound || before.Incomplete)
+            {
+                throw new InvalidDataException(OperationError.UnsupportedSecureBootLayout);
+            }
+
+            byte[] originalFile = working.AsSpan(target.Offset, target.Size).ToArray();
+            byte[] raw = ReadDbxRawSection(originalFile, token);
+            byte[] newRaw = MergeDbxSection(raw, update, token);
+            if (raw.AsSpan().SequenceEqual(newRaw))
+            {
+                continue;
+            }
+
+            byte[] replacement = originalFile[target.HeaderSize + AmiSecureBootSpecification.SectionTypeOffset] ==
+                AmiSecureBootSpecification.RawSectionType
+                ? RewriteRawDbxFile(originalFile, newRaw)
+                : RewriteCompressedFile(originalFile, _ => newRaw, token);
+
+            List<FfsFile> files = ReadFiles(working, target.VolumeStart, target.Offset, target.VolumeEnd, token, out int oldEnd);
+            if (files.Count == 0 || files[0].Guid != AmiSecureBootSpecification.DbxFile || files[0].Size != target.Size)
+            {
+                throw new InvalidDataException(OperationError.UnsupportedSecureBootLayout);
+            }
+
+            files[0] = files[0] with { Replacement = replacement };
+            working = RebuildFiles(working, target.VolumeStart, target.Offset, target.VolumeEnd, oldEnd, files);
+            BiosImage verified = ValidateSourceImage(working, token);
+            FfsFileLocation rewritten = FindFileInVolume(working, verified, AmiSecureBootSpecification.DbxFile, target.VolumeStart, token);
+            SecureBootReport after = InspectSecureBootFile(working, rewritten, token);
+            if (!after.DbxFound || after.Incomplete ||
+                !ReadDbxRawSection(working.AsSpan(rewritten.Offset, rewritten.Size).ToArray(), token).AsSpan().SequenceEqual(newRaw))
+            {
+                throw new InvalidDataException(OperationError.CertificateVerification);
+            }
+        }
+
+        return working;
+    }
+
+    private static byte[] ReadDbxRawSection(byte[] file, CancellationToken token)
+    {
+        const int sectionStart = AmiSecureBootSpecification.FfsFileHeaderBytes;
+        if (file.Length >= sectionStart + AmiSecureBootSpecification.SectionHeaderBytes &&
+            file[sectionStart + AmiSecureBootSpecification.SectionTypeOffset] == AmiSecureBootSpecification.RawSectionType &&
+            ReadU24(file, sectionStart) == file.Length - sectionStart)
+        {
+            return file[sectionStart..];
+        }
+
+        return ReadCompressedRawSection(file, token, out _);
+    }
+
+    private static byte[] MergeDbxSection(byte[] raw, SecureBootDbxUpdate update, CancellationToken token)
+    {
+        int payloadOffset = AmiSecureBootSpecification.SectionHeaderBytes;
+        ReadOnlySpan<byte> data = raw.AsSpan(payloadOffset);
+        if (data.Length >= EfiSignatureDatabaseSpecification.AuthenticationHeaderBytes &&
+            new Guid(data.Slice(EfiSignatureDatabaseSpecification.AuthenticationCertificateTypeOffset,
+                EfiSignatureDatabaseSpecification.SignatureOwnerBytes)) == EfiSignatureDatabaseSpecification.Pkcs7CertificateType)
+        {
+            // Like the existing AMI KEK/db editor, retain the factory envelope.
+            // This edits factory defaults offline; the original PKCS#7 no longer signs the merged ESL.
+            payloadOffset += SecureBootDbxUpdate.AuthenticationPayloadOffset(data);
+        }
+
+        byte[] merged = update.Merge(raw.AsSpan(payloadOffset), token);
+        int size = checked(payloadOffset + merged.Length);
+        if (size > SecureBootRepairPolicy.MaximumEditableRawSectionBytes || size > AmiSecureBootSpecification.MaximumNormalU24Size)
+        {
+            throw new InvalidDataException(OperationError.SecureBootSpace);
+        }
+
+        byte[] result = new byte[size];
+        raw.AsSpan(0, payloadOffset).CopyTo(result);
+        merged.CopyTo(result, payloadOffset);
+        WriteU24(result, 0, size);
+        return result;
+    }
+
+    private static byte[] RewriteRawDbxFile(byte[] file, byte[] raw)
+    {
+        int size = checked(AmiSecureBootSpecification.FfsFileHeaderBytes + raw.Length);
+        if (size > AmiSecureBootSpecification.MaximumNormalFfsFileBytes)
+        {
+            throw new InvalidDataException(OperationError.SecureBootSpace);
+        }
+
+        byte[] result = new byte[size];
+        file.AsSpan(0, AmiSecureBootSpecification.FfsFileHeaderBytes).CopyTo(result);
+        raw.CopyTo(result, AmiSecureBootSpecification.FfsFileHeaderBytes);
+        WriteU24(result, AmiSecureBootSpecification.FfsSizeOffset, size);
+        FixFfsChecksum(result);
+        return result;
+    }
+
     private static byte[] UpdateCertificateStores(ReadOnlySpan<byte> source, CancellationToken token)
     {
         byte[] working = source.ToArray();
@@ -863,7 +981,7 @@ public static class SecureBootImageUpdater
         return (rewritten, removed);
     }
 
-    private static byte[] RewriteCompressedFile(byte[] file, Func<byte[], byte[]> transform, CancellationToken token)
+    private static byte[] ReadCompressedRawSection(byte[] file, CancellationToken token, out int dataOffset)
     {
         int sectionStart = AmiSecureBootSpecification.FfsFileHeaderBytes;
         if (file.Length < sectionStart + AmiSecureBootSpecification.GuidedSectionHeaderBytes ||
@@ -877,7 +995,7 @@ public static class SecureBootImageUpdater
         }
 
         int sectionSize = ReadU24(file, sectionStart);
-        int dataOffset = BinaryPrimitives.ReadUInt16LittleEndian(
+        dataOffset = BinaryPrimitives.ReadUInt16LittleEndian(
             file.AsSpan(sectionStart + AmiSecureBootSpecification.GuidedSectionDataOffsetOffset));
         if (sectionSize != file.Length - sectionStart ||
             dataOffset < AmiSecureBootSpecification.GuidedSectionHeaderBytes ||
@@ -923,6 +1041,13 @@ public static class SecureBootImageUpdater
             throw new InvalidDataException(OperationError.UnsupportedSecureBootLayout);
         }
 
+        return raw;
+    }
+
+    private static byte[] RewriteCompressedFile(byte[] file, Func<byte[], byte[]> transform, CancellationToken token)
+    {
+        int sectionStart = AmiSecureBootSpecification.FfsFileHeaderBytes;
+        byte[] raw = ReadCompressedRawSection(file, token, out int dataOffset);
         byte[] newRaw = transform(raw);
         if (newRaw.Length < AmiSecureBootSpecification.SectionHeaderBytes ||
             newRaw[AmiSecureBootSpecification.SectionTypeOffset] != AmiSecureBootSpecification.RawSectionType ||
