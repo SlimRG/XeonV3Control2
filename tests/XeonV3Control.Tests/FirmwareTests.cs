@@ -1011,4 +1011,30 @@ public sealed class FirmwareTests
         }
         Assert.Inconclusive("no ME image found in the dataset sample");
     }
+
+    [TestMethod]
+    public void RegionVerifierAcceptsARealMeRegionAndRejectsPlaceholders()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(10))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            IntelEngineVerification verification =
+                IntelEngineRegionVerifier.Verify(source.AsSpan((int)region.Offset, (int)region.Length));
+            Assert.IsTrue(verification.Valid, string.Join("; ", verification.Issues));
+            Assert.IsTrue(verification.Report.PartitionCount > 0);
+            byte[] placeholder = new byte[region.Length];
+            Array.Fill(placeholder, byte.MaxValue);
+            IntelEngineVerification rejected = IntelEngineRegionVerifier.Verify(placeholder);
+            Assert.IsFalse(rejected.Valid);
+            Assert.IsTrue(rejected.Issues.Count > 0);
+            return;
+        }
+        Assert.Inconclusive("no ME image found in the dataset sample");
+    }
 }
