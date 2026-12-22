@@ -17,8 +17,8 @@ public static class IfrAuditor
     public static IfrAuditReport Audit(ReadOnlySpan<byte> image, CancellationToken token = default)
     {
         BiosImage bios = BiosImageLoader.Analyze(image, cancellationToken: token);
-        IReadOnlyList<HiiSetupQuestion> questions = AmiSetupPackageScanner.FindAll(image, bios, token);
         var issues = new List<string>();
+        IReadOnlyList<HiiSetupQuestion> questions = AmiSetupPackageScanner.FindAll(image, bios, token, issues);
         foreach (var group in questions.GroupBy(item => (item.StoreGuid, item.Offset)))
         {
             string[] prompts = group.Select(item => item.Prompt).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
