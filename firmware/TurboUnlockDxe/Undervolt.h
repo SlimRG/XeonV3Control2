@@ -176,14 +176,8 @@ static STAGE UvBugFivr(SOCKET *socket)
         uint32_t target = (previous & ~UV_MASK) | UvEncode(socket->UvSaRequested);
         if (target != previous) {
             if (UvTrack(socket, 3, 0x11, target, &response) != UvCommandOk) return UvWriteFailed;
-            if (UvTrack(socket, 3, 0x10, 0, &response) != UvCommandOk) return UvWriteFailed;
-            if (((response ^ target) & UV_VERIFY_MASK) != 0) {
-                // The SA write is unverified. Report it through the FIVR line but
-                // keep going: the VCCIN setpoint does not depend on it.
-                socket->UvFailure = UvRejected;
-                socket->UvFailureCommand = 0x10;
-                socket->UvCompletion = (uint8_t)(response >> 24);
-            }
+            if (UvTrack(socket, 3, 0x10, 0, &response) != UvCommandOk ||
+                ((response ^ target) & UV_VERIFY_MASK) != 0) return UvWriteFailed;
         }
     }
     /* The PCU can reject the first SVID write after a cold boot (0x02); it applies
