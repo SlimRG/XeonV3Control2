@@ -52,12 +52,22 @@ static int abortUvWrite;
 static size_t stall;
 static const void *eventContext;
 static EFI_EVENT_NOTIFY notify;
-static char output[10][640];
+static char output[11][640];
 static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
 static int useVariables, variablePresent, rejectVariableWrite, useGop;
 static size_t variableStoredSize; /* 0: the full record */
 static size_t variableReads, variableWrites, blits, textBadges, freedHandleLists, diagArmed;
+typedef struct {
+    EFI_PCI_IO_PROTOCOL Protocol;
+    uint32_t Id, ClassCode, BarLow, BarHigh;
+    uint16_t Command;
+    size_t Function;
+} TEST_NV_PCI;
+static TEST_NV_PCI nvPci[4];
+static EFI_HANDLE nvHandles[4];
+static size_t nvPciCount, nvLocateCalls, nvFreeCalls, nvMemReads;
+static uint64_t nvFailedOffset;
 static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
 static SETUP_SETTINGS savedSettings;
@@ -155,6 +165,10 @@ static EFI_STATUS EFIAPI AllocatePool(uint32_t type, size_t size, void **buffer)
 
 static EFI_STATUS EFIAPI FreePool(void *buffer)
 {
+    if (buffer == nvHandles) {
+        ++nvFreeCalls;
+        return EFI_SUCCESS;
+    }
     assert(buffer == &mapBuffer || (hiiExportSize != 0 &&
         (buffer == hiiExportBuffer || buffer == intelSetupWork || buffer == hiiHandles)));
     return EFI_SUCCESS;
@@ -403,9 +417,11 @@ static size_t ExpectedBootRows(size_t actual)
 {
     size_t rows = 7u + (mUvConfig.Count != 0 || strstr(output[5], "Bug FIVR write failed") != NULL);
     if (mUvConfig.Reserved[0] != 0 || strstr(output[5], "Bug FIVR write failed") != NULL) ++rows;
-    // The Ring line is the optional last line.
+    int gpuRow = nvPciCount != 0 && actual > rows && strncmp(output[actual - 1], "GPU: ", 5) == 0;
+    if (gpuRow) --actual;
+    // The Ring line is optional.
     if (actual > rows && strncmp(output[actual - 1], "Ring: ", 6) == 0) ++rows;
-    return rows;
+    return rows + (size_t)gpuRow;
 }
 
 static EFI_STATUS EFIAPI Stall(size_t microseconds)
@@ -550,9 +566,75 @@ static EFI_STATUS EFIAPI HandleGop(EFI_HANDLE handle, const EFI_GUID *guid, void
 static EFI_STATUS EFIAPI LocateGopHandles(uint32_t type, const EFI_GUID *guid, void *key,
     size_t *count, EFI_HANDLE **handles)
 {
+    if (SameGuid(guid, &mPciIoGuid)) {
+        assert(type == 2 && key == NULL);
+        return EFI_NOT_FOUND;
+    }
     assert(useGop == 2 && type == 2 && guid == &mGopGuid && key == NULL);
     *count = sizeof(graphicsHandles) / sizeof(graphicsHandles[0]);
     *handles = graphicsHandles;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI ReadNvConfig(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTOCOL_WIDTH width,
+    uint32_t offset, size_t count, void *buffer)
+{
+    TEST_NV_PCI *device = (TEST_NV_PCI *)pci;
+    assert(count == 1);
+    if (offset == 4) {
+        assert(width == EfiPciIoWidthUint16);
+        *(uint16_t *)buffer = device->Command;
+        return EFI_SUCCESS;
+    }
+    assert(width == EfiPciIoWidthUint32);
+    switch (offset) {
+        case 0: *(uint32_t *)buffer = device->Id; break;
+        case 8: *(uint32_t *)buffer = device->ClassCode; break;
+        case 0x10: *(uint32_t *)buffer = device->BarLow; break;
+        case 0x14: *(uint32_t *)buffer = device->BarHigh; break;
+        default: assert(0);
+    }
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI ReadNvMem(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTOCOL_WIDTH width,
+    uint8_t bar, uint64_t offset, size_t count, void *buffer)
+{
+    assert(pci == &nvPci[3].Protocol && width == EfiPciIoWidthUint32 && bar == 0 && count == 1);
+    ++nvMemReads;
+    if (offset == nvFailedOffset) return EFI_DEVICE_ERROR;
+    switch (offset) {
+        case 0x000000: *(uint32_t *)buffer = 0x192000A1; break;
+        case 0x1FA824: *(uint32_t *)buffer = 0x1234; break;
+        case 0x1FA828: *(uint32_t *)buffer = 0x5678; break;
+        case 0x1FA7C8: *(uint32_t *)buffer = 0xFFFFFFFF; break;
+        default: assert(0);
+    }
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI NvLocation(EFI_PCI_IO_PROTOCOL *pci, size_t *segment, size_t *bus,
+    size_t *device, size_t *function)
+{
+    *segment = *bus = *device = 0;
+    *function = ((TEST_NV_PCI *)pci)->Function;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI LocateNvHandles(uint32_t type, const EFI_GUID *guid, void *key,
+    size_t *count, EFI_HANDLE **handles)
+{
+    assert(type == 2 && SameGuid(guid, &mPciIoGuid) && key == NULL);
+    ++nvLocateCalls;
+    *count = nvPciCount;
+    *handles = nvHandles;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI HandleNvPci(EFI_HANDLE handle, const EFI_GUID *guid, void **interface)
+{
+    assert(SameGuid(guid, &mPciIoGuid));
+    *interface = &((TEST_NV_PCI *)handle)->Protocol;
     return EFI_SUCCESS;
 }
 
@@ -569,6 +651,10 @@ static void BootWithLock(int display, void (*lockSmm)(void *), void *lockContext
     EFI_SYSTEM_TABLE system = {.ConOut = display ? &console : NULL, .BootServices = &services};
     EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
     if (useVariables) system.RuntimeServices = &runtime;
+    if (nvPciCount != 0) {
+        services.HandleProtocol = HandleNvPci;
+        services.LocateHandleBuffer = LocateNvHandles;
+    }
     if (useGop) {
         system.ConsoleOutHandle = &useGop;
         services.HandleProtocol = HandleGop;
@@ -598,6 +684,8 @@ static void Boot(int display)
 
 static void Reset(size_t count)
 {
+    nvPciCount = nvLocateCalls = nvFreeCalls = nvMemReads = 0;
+    nvFailedOffset = UINT64_MAX;
     nativeS3 = 0;
     allocatedPages = freedPages = 0;
     failPageAt = SIZE_MAX;
@@ -667,7 +755,7 @@ static void TestFailureSummary(void)
         topology.Sockets[1].UvFailureCommand = 0x13;
         topology.Sockets[1].UvCompletion = 0x02;
         row = 0;
-        Render(&system, &result, 0);
+        Render(&system, &result, &(NV_PROBE){0}, 0);
         ExpectActivation(cases[i].Expected);
         assert(row == 10 && strcmp(output[7], "Undervolt: CPU0 profile skipped, state unverified") == 0);
         assert(strcmp(output[8], cases[i].Fivr) == 0);
@@ -1658,8 +1746,60 @@ static void TestHiiPolicy(void)
     intelSetupPresent = 0;
 }
 
+static void TestNvProbe(void)
+{
+    assert(strcmp(NvFamily(0x1E02), "Turing") == 0 && strcmp(NvFamily(0x21D1), "Turing") == 0);
+    assert(strcmp(NvFamily(0x223F), "Ampere") == 0 && strcmp(NvFamily(0x25FF), "Ampere") == 0);
+    assert(strcmp(NvFamily(0x2684), "Ada") == 0 && NvFamily(0x2240) == NULL && NvFamily(0x2300) == NULL);
+    /* NVIDIA audio, non-NVIDIA display, NVIDIA secondary function, then AD102. */
+    EFI_PCI_IO_PROTOCOL protocol = {.Mem.Read = ReadNvMem, .Pci.Read = ReadNvConfig, .GetLocation = NvLocation};
+    nvPci[0] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x22BA10DE, .ClassCode = 0x04030000};
+    nvPci[1] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x744C1002, .ClassCode = 0x03000000};
+    nvPci[2] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x268410DE, .ClassCode = 0x03000000, .Function = 1};
+    nvPci[3] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x268410DE, .ClassCode = 0x03000000,
+        .BarLow = 0xC0000004, .BarHigh = 1, .Command = 2};
+    for (size_t i = 0; i < sizeof(nvPci) / sizeof(nvPci[0]); ++i) nvHandles[i] = &nvPci[i];
+
+    Reset(1);
+    nvPciCount = 3;
+    Boot(1);
+    size_t rowsWithoutGpu = row;
+    for (size_t i = 0; i < row; ++i) assert(strncmp(output[i], "GPU: ", 5) != 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    Boot(1);
+    assert(row == rowsWithoutGpu + 1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].BarLow = 0xC0000000;
+    nvFailedOffset = 0x1FA828;
+    Boot(1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=0x192000A1 WPR2=0x00001234/n/a MMU_PLM=0xFFFFFFFF") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].Command = 0;
+    Boot(1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvPci[3].Command = UINT16_MAX;
+    Boot(1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
+}
+
 int main(void)
 {
+    TestNvProbe();
     assert(UvEncode(-20) == UINT32_C(0xFD800000));
     Reset(2);
     mUvConfig.Count = 2;

@@ -92,6 +92,29 @@ struct EFI_MP_SERVICES {
     EFI_STATUS (EFIAPI *WhoAmI)(EFI_MP_SERVICES *, size_t *);
 };
 
+typedef struct EFI_PCI_IO_PROTOCOL EFI_PCI_IO_PROTOCOL;
+typedef enum { EfiPciIoWidthUint8, EfiPciIoWidthUint16, EfiPciIoWidthUint32 } EFI_PCI_IO_PROTOCOL_WIDTH;
+typedef EFI_STATUS (EFIAPI *EFI_PCI_IO_PROTOCOL_IO_MEM)(EFI_PCI_IO_PROTOCOL *,
+    EFI_PCI_IO_PROTOCOL_WIDTH, uint8_t, uint64_t, size_t, void *);
+typedef EFI_STATUS (EFIAPI *EFI_PCI_IO_PROTOCOL_CONFIG)(EFI_PCI_IO_PROTOCOL *,
+    EFI_PCI_IO_PROTOCOL_WIDTH, uint32_t, size_t, void *);
+typedef struct {
+    EFI_PCI_IO_PROTOCOL_IO_MEM Read, Write;
+} EFI_PCI_IO_PROTOCOL_ACCESS;
+typedef struct {
+    EFI_PCI_IO_PROTOCOL_CONFIG Read, Write;
+} EFI_PCI_IO_PROTOCOL_CONFIG_ACCESS;
+struct EFI_PCI_IO_PROTOCOL {
+    void *PollMem, *PollIo;
+    EFI_PCI_IO_PROTOCOL_ACCESS Mem, Io;
+    EFI_PCI_IO_PROTOCOL_CONFIG_ACCESS Pci;
+    void *BeforeGetLocation[6];
+    EFI_STATUS (EFIAPI *GetLocation)(EFI_PCI_IO_PROTOCOL *, size_t *, size_t *, size_t *, size_t *);
+};
+_Static_assert(offsetof(EFI_PCI_IO_PROTOCOL, Mem.Read) == 0x10, "PCI IO Mem.Read ABI");
+_Static_assert(offsetof(EFI_PCI_IO_PROTOCOL, Pci.Read) == 0x30, "PCI IO Pci.Read ABI");
+_Static_assert(offsetof(EFI_PCI_IO_PROTOCOL, GetLocation) == 0x70, "PCI IO GetLocation ABI");
+
 _Static_assert(offsetof(EFI_BOOT_SERVICES, RaiseTPL) == 24, "RaiseTPL ABI");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, RestoreTPL) == 32, "RestoreTPL ABI");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, CreateEvent) == 80, "CreateEvent ABI");
