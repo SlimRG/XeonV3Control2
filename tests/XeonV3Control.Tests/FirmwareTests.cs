@@ -887,4 +887,41 @@ public sealed class FirmwareTests
                 [new FirmwareRegionReadStatus(FlashRegionKind.BIOS, 0, data.Length, true)]);
         }
     }
+
+    [TestMethod]
+    public void CleanerPlanClassifiesMeModules()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(10))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            IntelEngineCleanPlan plan = IntelEngineCleaner.Plan(
+                source.AsSpan((int)region.Offset, (int)region.Length));
+            Assert.IsTrue(plan.KeptModules.All(name => name is "BUP" or "ROMP"));
+            Assert.IsTrue(plan.RemovedModules.Count > 0);
+            CollectionAssert.AreEquivalent(
+                report.Modules.Select(module => module.Name).Distinct().Order().ToArray(),
+                plan.KeptModules.Concat(plan.RemovedModules).Order().ToArray());
+            return;
+        }
+        Assert.Inconclusive("no ME image found in the dataset sample");
+    }
+
+    [TestMethod]
+    public void CleanerPlanRejectsSpsAndPlaceholders()
+    {
+        byte[] sps = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        BiosImage bios = BiosImageLoader.Analyze(sps);
+        FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            IntelEngineCleaner.Plan(sps.AsSpan((int)region.Offset, (int)region.Length)));
+        byte[] placeholder = new byte[0x100000];
+        Array.Fill(placeholder, byte.MaxValue);
+        Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Plan(placeholder));
+    }
 }
