@@ -1794,6 +1794,10 @@ static void TestHiiPolicy(void)
 
 static void TestNvProbe(void)
 {
+    assert(NvClassifyFeatPlm((NV_REGISTER){UINT32_MAX, 0}) == NvPlmReadFailed);
+    assert(NvClassifyFeatPlm((NV_REGISTER){UINT32_MAX, 1}) == NvPlmOpen);
+    assert(NvClassifyFeatPlm((NV_REGISTER){0xBADF5040, 1}) == NvPlmInaccessible);
+    assert(NvClassifyFeatPlm((NV_REGISTER){0xFFFFFF8F, 1}) == NvPlmNotOpen);
     assert(NvFamily(0x1E02) == 1 && NvFamily(0x21D1) == 1);
     assert(NvFamily(0x223F) == 2 && NvFamily(0x25FF) == 2);
     assert(NvFamily(0x2684) == 4 && NvFamily(0x2240) == NvUnknown && NvFamily(0x2300) == NvUnknown);
@@ -1824,7 +1828,7 @@ static void TestNvProbe(void)
     Boot(1);
     assert(row == rowsWithoutGpu + 2);
     assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
-    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=busy") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (not open) MMU=inaccessible CLAIM=busy") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10);
 
     Reset(1);
@@ -1833,7 +1837,7 @@ static void TestNvProbe(void)
     Boot(1);
     assert(row == rowsWithoutGpu + 2);
     assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
-    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=busy") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=secured WPR2=0x0000123000-0x0000567000 (valid) BOOTER=n/a PLM=0xFFFFFF8F (not open) MMU=inaccessible CLAIM=busy") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10 && nvResourceReads == 3);
 
     Reset(1);
@@ -1850,7 +1854,7 @@ static void TestNvProbe(void)
     nvFailedOffset = 0x1FA828;
     Boot(1);
     assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=0x192000A1 WPR2=0x00001234/n/a MMU_PLM=0xFFFFFFFF") == 0);
-    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=unknown CLAIM=unknown") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=read failed WPR2=n/a (read failed) BOOTER=n/a PLM=0xFFFFFF8F (not open) MMU=inaccessible CLAIM=unknown") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 10);
 
     Reset(1);
@@ -1858,7 +1862,7 @@ static void TestNvProbe(void)
     nvPci[3].Command = 0;
     Boot(1);
     assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
-    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=n/a (unknown) MMU=unknown CLAIM=unknown") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=read failed WPR2=n/a (read failed) BOOTER=n/a PLM=n/a (read failed) MMU=read failed CLAIM=unknown") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
 
     Reset(1);
@@ -1866,22 +1870,39 @@ static void TestNvProbe(void)
     nvPci[3].Command = UINT16_MAX;
     Boot(1);
     assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000C0000000 PMC=n/a WPR2=n/a/n/a MMU_PLM=n/a") == 0);
-    assert(strcmp(output[row - 1], "NV: FWSEC=unknown WPR2=n/a (unknown) BOOTER=n/a PLM=n/a (unknown) MMU=unknown CLAIM=unknown") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=read failed WPR2=n/a (read failed) BOOTER=n/a PLM=n/a (read failed) MMU=read failed CLAIM=unknown") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0);
 
     Reset(1);
     nvPciCount = 4;
     nvPci[3].Command = 2;
     nvWprLo = nvWprHi = nvGspCpuctl = nvMmuPlm = 0;
-    nvFeatPlm = UINT32_MAX;
     Boot(1);
-    assert(strcmp(output[row - 1], "NV: FWSEC=unsecured WPR2=0x0000000000-0x0000000000 (empty) BOOTER=n/a PLM=0xFFFFFFFF (unlocked) MMU=unlocked CLAIM=already unlocked") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unsecured WPR2=n/a (empty) BOOTER=n/a PLM=0xFFFFFF8F (not open) MMU=unlocked CLAIM=cold") == 0);
 
     Reset(1);
     nvPciCount = 4;
-    nvWprLo = nvWprHi = nvGspCpuctl = 0;
+    nvPci[3].BarLow = 0xFA000000;
+    nvWprLo = 0x1FFFFE00; /* AD102 bench: cold HI, nonzero reset LO. */
+    nvWprHi = nvGspCpuctl = 0;
+    nvMmuPlm = 0x0045CB8F;
+    nvFbMib = 24576;
+    nvFeatPlm = UINT32_MAX;
     Boot(1);
-    assert(strstr(output[row - 1], "FWSEC=unsecured") && strstr(output[row - 1], "CLAIM=cold"));
+    assert(strcmp(output[row - 2], "GPU: 10DE:2684 Ada BAR0=0x00000000FA000000 PMC=0x192000A1 WPR2=0x1FFFFE00/0x00000000 MMU_PLM=0x0045CB8F") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=unsecured WPR2=n/a (empty) BOOTER=n/a PLM=0xFFFFFFFF (open) MMU=locked CLAIM=already unlocked") == 0);
+
+    Reset(1);
+    nvPciCount = 4;
+    nvWprHi = nvWprLo + 1; /* Same decoded 4 KiB page, different low nibble. */
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=invalid") && strstr(output[row - 1], "(invalid)"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvWprHi = 0x2000000; /* End exactly at the 8192 MiB boundary. */
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=invalid") && strstr(output[row - 1], "(invalid)"));
 
     Reset(1);
     nvPciCount = 4;
@@ -1889,14 +1910,14 @@ static void TestNvProbe(void)
     nvWprLo = 0x2000000;
     nvWprHi = 0x2001000; /* Above 8192 MiB. */
     Boot(1);
-    assert(strcmp(output[row - 1], "NV: FWSEC=invalid WPR2=0x0200000000-0x0200100000 (invalid) BOOTER=n/a PLM=0xFFFFFF8F (locked) MMU=locked CLAIM=busy") == 0);
+    assert(strcmp(output[row - 1], "NV: FWSEC=invalid WPR2=0x0200000000-0x0200100000 (invalid) BOOTER=n/a PLM=0xFFFFFF8F (not open) MMU=locked CLAIM=busy") == 0);
 
     Reset(1);
     nvPciCount = 4;
     nvWprHi = 0x1000;
     nvSs0 = nvFeatPlm = UINT32_MAX;
     Boot(1);
-    assert(strstr(output[row - 1], "FWSEC=invalid") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+    assert(strstr(output[row - 1], "FWSEC=invalid") && strstr(output[row - 1], "PLM=n/a (read failed)"));
     assert(nvMemReads == 9); /* Dead FEAT block: do not interpret all ones. */
 
     Reset(1);
@@ -1908,16 +1929,53 @@ static void TestNvProbe(void)
 
     Reset(1);
     nvPciCount = 4;
+    nvFailedOffset = 0x823804;
+    nvFeatPlm = UINT32_MAX;
+    Boot(1);
+    assert(strstr(output[row - 1], "PLM=n/a (read failed)") && strstr(output[row - 1], "CLAIM=unknown"));
+
+    /* Poison words outside FEAT PLM must never establish a valid window
+       or a successful FWSEC result, even when transport succeeded. */
+    uint32_t *fwsecInputs[] = {&nvWprLo, &nvWprHi, &nvFwsecResult, &nvGspCpuctl};
+    for (size_t i = 0; i < sizeof(fwsecInputs) / sizeof(fwsecInputs[0]); ++i) {
+        Reset(1);
+        nvPciCount = 4;
+        *fwsecInputs[i] = UINT32_MAX;
+        Boot(1);
+        assert(strstr(output[row - 1], "FWSEC=inaccessible"));
+
+        Reset(1);
+        nvPciCount = 4;
+        *fwsecInputs[i] = 0xBADF5040;
+        Boot(1);
+        assert(strstr(output[row - 1], "FWSEC=inaccessible"));
+    }
+
+    Reset(1);
+    nvPciCount = 4;
+    nvFailedOffset = 0x001438;
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=read failed"));
+
+    Reset(1);
+    nvPciCount = 4;
+    nvFwsecResult = 0xFFFF; /* Only high 16 bits are FRTS_ERR_CODE. */
+    nvGspCpuctl = 0x12; /* HALT with a START alias bit still set. */
+    Boot(1);
+    assert(strstr(output[row - 1], "FWSEC=secured"));
+
+    Reset(1);
+    nvPciCount = 4;
     nvGspCpuctl = 2;
     nvFailedOffset = 0x82381C;
     Boot(1);
-    assert(strstr(output[row - 1], "FWSEC=busy") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+    assert(strstr(output[row - 1], "FWSEC=busy") && strstr(output[row - 1], "PLM=n/a (read failed)"));
 
     Reset(1);
     nvPciCount = 4;
     nvPmc = UINT32_MAX;
     Boot(1);
-    assert(strstr(output[row - 1], "FWSEC=unknown") && strstr(output[row - 1], "PLM=n/a (unknown)"));
+    assert(strstr(output[row - 1], "FWSEC=read failed") && strstr(output[row - 1], "PLM=n/a (read failed)"));
 
     Reset(1);
     nvPciCount = 4;
@@ -1928,7 +1986,7 @@ static void TestNvProbe(void)
     nvSs0 = 0xBADF5040;
     nvFeatPlm = UINT32_MAX;
     Boot(1);
-    assert(strstr(output[row - 2], "Turing") && strstr(output[row - 1], "FWSEC=secured") && strstr(output[row - 1], "PLM=0xFFFFFFFF (unlocked)"));
+    assert(strstr(output[row - 2], "Turing") && strstr(output[row - 1], "FWSEC=secured") && strstr(output[row - 1], "PLM=0xFFFFFFFF (open)"));
     assert(nvMemReads == 12 && strstr(output[row - 1], "CLAIM=already unlocked"));
 
     Reset(1);

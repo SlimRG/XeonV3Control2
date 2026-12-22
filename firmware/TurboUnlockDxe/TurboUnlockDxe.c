@@ -979,7 +979,8 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV
         if (!gpu->NotSelected) {
             out = Append(Append(line, "NV: FWSEC="), NvFwsecStatus(gpu));
             out = Append(out, " WPR2=");
-            if (gpu->WprState == NvWprUnknown) out = Append(out, "n/a");
+            if (gpu->WprState == NvWprReadFailed || gpu->WprState == NvWprInaccessible ||
+                gpu->WprState == NvWprEmpty) out = Append(out, "n/a");
             else {
                 out = AppendHex(Append(out, "0x"), gpu->WprStart, 10);
                 out = AppendHex(Append(out, "-0x"), gpu->WprEnd, 10);

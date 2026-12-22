@@ -30,7 +30,8 @@ typedef struct {
 } NV_REGISTER;
 
 typedef enum { NvUnknown = 0, NvTuring = 1 << 0, NvAmpere = 1 << 1, NvAda = 1 << 2 } NV_FAMILY;
-typedef enum { NvWprUnknown, NvWprEmpty, NvWprInvalid, NvWprUnverified, NvWprValid } NV_WPR_STATE;
+typedef enum { NvPlmReadFailed, NvPlmOpen, NvPlmInaccessible, NvPlmNotOpen } NV_PLM_STATE;
+typedef enum { NvWprReadFailed, NvWprInaccessible, NvWprEmpty, NvWprInvalid, NvWprUnverified, NvWprValid } NV_WPR_STATE;
 
 typedef struct {
     uint16_t Device;
@@ -81,9 +82,16 @@ static NV_REGISTER NvReadRegister(EFI_PCI_IO_PROTOCOL *pci, uint64_t offset)
     return reg;
 }
 
+static const char *NvRegisterFailure(NV_REGISTER reg)
+{
+    if (!reg.Available) return "read failed";
+    if (reg.Value == UINT32_MAX || (reg.Value >> 16) == 0xBADF) return "inaccessible";
+    return NULL;
+}
+
 static int NvRegisterReadable(NV_REGISTER reg)
 {
-    return reg.Available && reg.Value != UINT32_MAX && (reg.Value >> 16) != 0xBADF;
+    return NvRegisterFailure(reg) == NULL;
 }
 
 static uint64_t NvFramebufferSize(EFI_PCI_IO_PROTOCOL *pci, NV_FAMILY family)
@@ -103,11 +111,23 @@ static uint64_t NvFramebufferSize(EFI_PCI_IO_PROTOCOL *pci, NV_FAMILY family)
 
 static void NvCheckWpr(NV_PROBE *probe, uint64_t fbSize)
 {
-    if (!NvRegisterReadable(probe->Wpr2Lo) || !NvRegisterReadable(probe->Wpr2Hi)) return;
+    if (!probe->Wpr2Lo.Available || !probe->Wpr2Hi.Available) {
+        probe->WprState = NvWprReadFailed;
+        return;
+    }
+    if (!NvRegisterReadable(probe->Wpr2Lo) || !NvRegisterReadable(probe->Wpr2Hi)) {
+        probe->WprState = NvWprInaccessible;
+        return;
+    }
+    /* claim_guards treats raw HI == 0 as cold, even when LO retains its
+       reset value. There is no provisioned WPR2 window in that state. */
+    if (probe->Wpr2Hi.Value == 0) {
+        probe->WprState = NvWprEmpty;
+        return;
+    }
     probe->WprStart = (uint64_t)(probe->Wpr2Lo.Value >> 4) << 12;
     probe->WprEnd = (uint64_t)(probe->Wpr2Hi.Value >> 4) << 12;
-    if (probe->WprStart == 0 && probe->WprEnd == 0) probe->WprState = NvWprEmpty;
-    else if (probe->WprStart == 0 || probe->WprEnd < probe->WprStart ||
+    if (probe->WprStart == 0 || probe->WprEnd <= probe->WprStart ||
              (fbSize != 0 && probe->WprEnd >= fbSize)) probe->WprState = NvWprInvalid;
     else probe->WprState = fbSize != 0 ? NvWprValid : NvWprUnverified;
 }
@@ -115,6 +135,8 @@ static void NvCheckWpr(NV_PROBE *probe, uint64_t fbSize)
 static const char *NvWprStatus(NV_WPR_STATE state)
 {
     switch (state) {
+        case NvWprReadFailed: return "read failed";
+        case NvWprInaccessible: return "inaccessible";
         case NvWprEmpty: return "empty";
         case NvWprInvalid: return "invalid";
         case NvWprUnverified: return "size unknown";
@@ -128,25 +150,42 @@ static const char *NvFwsecStatus(const NV_PROBE *probe)
     /* A provisioned WPR2 alone does not prove FWSEC completion. The upstream
        post-fire gate requires HALT + zero FRTS_ERR_CODE; the Turing entry
        guard also accepts a POST-provisioned window with GFW done and GSP idle. */
-    if (probe->WprState == NvWprUnknown) return "unknown";
+    if (probe->WprState == NvWprReadFailed || probe->WprState == NvWprInaccessible)
+        return NvWprStatus(probe->WprState);
     if (probe->WprState == NvWprInvalid) return "invalid";
-    if (NvRegisterReadable(probe->FwsecResult) && (probe->FwsecResult.Value >> 16) != 0) return "error";
-    if (!NvRegisterReadable(probe->GspCpuctl)) return "unknown";
+    const char *failure = NvRegisterFailure(probe->FwsecResult);
+    if (failure != NULL) return failure;
+    if ((probe->FwsecResult.Value >> 16) != 0) return "error";
+    failure = NvRegisterFailure(probe->GspCpuctl);
+    if (failure != NULL) return failure;
+    /* tx_fwsec verifies HALT (bit 4) after firing, independently of the
+       START bits used by claim_guards to detect a live session. */
+    if (probe->WprState == NvWprValid && (probe->GspCpuctl.Value & NV_GSP_HALTED)) return "secured";
     if (probe->GspCpuctl.Value & NV_GSP_STARTED) return "busy";
     if (probe->WprState == NvWprEmpty) return "unsecured";
-    if (probe->WprState != NvWprValid || !NvRegisterReadable(probe->FwsecResult)) return "unknown";
-    if ((probe->GspCpuctl.Value & NV_GSP_HALTED) ||
-        (probe->Generation == NvTuring && NvRegisterReadable(probe->GfwBoot) &&
-         probe->GfwBoot.Value == NV_GFW_BOOT_COMPLETED)) return "secured";
+    if (probe->WprState != NvWprValid) return "unknown";
+    if (probe->Generation == NvTuring && NvRegisterReadable(probe->GfwBoot) &&
+        probe->GfwBoot.Value == NV_GFW_BOOT_COMPLETED) return "secured";
     return "provisioned";
+}
+
+static NV_PLM_STATE NvClassifyFeatPlm(NV_REGISTER reg)
+{
+    /* claim_plm.rs: all ones is OPEN after SS0 corroboration. */
+    if (!reg.Available) return NvPlmReadFailed;
+    if (reg.Value == UINT32_MAX) return NvPlmOpen;
+    if ((reg.Value >> 16) == 0xBADF) return NvPlmInaccessible;
+    return NvPlmNotOpen;
 }
 
 static const char *NvFeatPlmStatus(NV_REGISTER reg)
 {
-    /* ClaimPlm: all ones is OPEN, but only after SS0 corroboration. */
-    if (!reg.Available) return "unknown";
-    if ((reg.Value >> 16) == 0xBADF) return "inaccessible";
-    return reg.Value == UINT32_MAX ? "unlocked" : "locked";
+    switch (NvClassifyFeatPlm(reg)) {
+        case NvPlmOpen: return "open";
+        case NvPlmNotOpen: return "not open";
+        case NvPlmInaccessible: return "inaccessible";
+        default: return "read failed";
+    }
 }
 
 static const char *NvClaimStatus(const NV_PROBE *probe)
@@ -155,8 +194,9 @@ static const char *NvClaimStatus(const NV_PROBE *probe)
        A nonzero raw WPR2_HI means busy on GA10x/Ada; Turing can enter
        through the already-provisioned firmware window if GFW is done
        and neither GSP START bit is set. */
-    if (!probe->FeatPlm.Available) return "unknown";
-    if (probe->FeatPlm.Value == UINT32_MAX) return "already unlocked";
+    NV_PLM_STATE plm = NvClassifyFeatPlm(probe->FeatPlm);
+    if (plm == NvPlmReadFailed) return "unknown";
+    if (plm == NvPlmOpen) return "already unlocked";
     if (!NvRegisterReadable(probe->Wpr2Hi)) return "unknown";
     if (probe->Wpr2Hi.Value == 0) return "cold";
     if (probe->Generation != NvTuring) return "busy";
@@ -169,7 +209,8 @@ static const char *NvClaimStatus(const NV_PROBE *probe)
 
 static const char *NvMmuPlmStatus(NV_REGISTER reg)
 {
-    if (!NvRegisterReadable(reg)) return "unknown";
+    const char *failure = NvRegisterFailure(reg);
+    if (failure != NULL) return failure;
     return (reg.Value & 1) ? "locked" : "unlocked";
 }
 
