@@ -2,7 +2,7 @@ namespace XeonV3Control.Core;
 
 /// <summary>One AMITSE setup-page control.</summary>
 public sealed record AmiSetupControlAudit(uint StoreIndex, uint QuestionId, Guid FormSet, ushort FormId,
-    long IfrOffset, int Width, uint TargetPageId);
+    long IfrOffset, int Width, uint TargetPageId, ushort ControlType = 0);
 
 /// <summary>Read-only summary of the AMI TSE setup data ($SPF).</summary>
 public sealed record AmiSetupDataReport(int PageCount, int ControlCount,
@@ -112,7 +112,8 @@ public static class AmiSetupDataReader
                     formId,
                     BitConverter.ToInt64(expanded, controlOffset + 0x28),
                     BitConverter.ToUInt16(expanded, controlOffset + 0x38),
-                    BitConverter.ToUInt32(expanded, controlOffset + 0x18)));
+                    BitConverter.ToUInt32(expanded, controlOffset + 0x18),
+                    BitConverter.ToUInt16(expanded, controlOffset + 0x14)));
             }
         }
         return new AmiSetupDataReport(pageCount, controls.Count, controls, issues);

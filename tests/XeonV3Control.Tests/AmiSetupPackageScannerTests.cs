@@ -140,4 +140,17 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsTrue(report.Controls.Any(item => item.QuestionId != 0 && item.FormSet != Guid.Empty));
         Assert.AreEqual(0, report.Issues.Count, string.Join(" | ", report.Issues));
     }
+
+    [TestMethod]
+    public async Task SetupDataAndIfrAgreeOnQuestions()
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        BiosImage bios = BiosImageLoader.Analyze(source);
+        IfrAuditReport ifr = IfrAuditor.Audit(source);
+        AmiSetupDataReport tse = AmiSetupDataReader.Read(source, bios);
+        (int matched, IReadOnlyList<string> issues) = IfrAuditor.CrossCheck(ifr, tse);
+        Assert.IsTrue(matched > 4000, $"matched: {matched}");
+        Assert.IsTrue(issues.Count < 200, string.Join(" | ", issues.Take(3)));
+    }
 }

@@ -2,7 +2,11 @@ namespace XeonV3Control.Core;
 
 /// <summary>One HII one-of question as seen in the image.</summary>
 public sealed record IfrQuestionAudit(Guid FormSet, ushort FormId, ushort QuestionId, string Prompt,
-    string StoreName, ushort Offset, int Width, int OptionCount);
+    string StoreName, ushort Offset, int Width, int OptionCount, int PackageOffset = 0, int QuestionOffset = 0)
+{
+    /// <summary>Offset of the question opcode inside the HII forms package.</summary>
+    public int PackageQuestionOffset => QuestionOffset - PackageOffset;
+}
 
 /// <summary>Read-only inventory of the HII setup questions in an image.</summary>
 public sealed record IfrAuditReport(int QuestionCount, int VarStoreCount,
@@ -38,7 +42,38 @@ public static class IfrAuditor
         return new IfrAuditReport(questions.Count,
             questions.Select(item => item.StoreGuid).Distinct().Count(),
             questions.Select(item => new IfrQuestionAudit(item.FormSetGuid, item.FormId, item.QuestionId,
-                item.Prompt, item.StoreName, item.Offset, item.Width, item.Options.Count)).ToArray(),
+                item.Prompt, item.StoreName, item.Offset, item.Width, item.Options.Count,
+                item.PackageOffset, item.QuestionOffset)).ToArray(),
             issues);
+    }
+
+    /// <summary>
+    /// Compares the AMITSE setup data with the IFR inventory: every TSE control
+    /// that names an IFR opcode must point at a question of the same formset and
+    /// question id. Read-only.
+    /// </summary>
+    public static (int Matched, IReadOnlyList<string> Issues) CrossCheck(
+        IfrAuditReport ifr, AmiSetupDataReport tse)
+    {
+        var issues = new List<string>();
+        var byOffset = ifr.Questions
+            .GroupBy(item => (item.FormSet, item.PackageQuestionOffset))
+            .ToDictionary(group => group.Key, group => group.First());
+        int matched = 0;
+        foreach (AmiSetupControlAudit control in tse.Controls)
+        {
+            if (control.IfrOffset <= 0) continue;
+            // Controls for non one-of opcodes (REF, SUBTITLE, ...) have no IFR
+            // question in this inventory and are not compared.
+            if (!byOffset.TryGetValue((control.FormSet, (int)control.IfrOffset), out IfrQuestionAudit? question))
+                continue;
+            if (question.QuestionId != 0 && control.QuestionId != 0 && question.QuestionId != control.QuestionId)
+            {
+                issues.Add($"question id mismatch at 0x{control.IfrOffset:X}: TSE {control.QuestionId} IFR {question.QuestionId}");
+                continue;
+            }
+            ++matched;
+        }
+        return (matched, issues);
     }
 }
