@@ -86,6 +86,13 @@ public static class IntelEngineCleaner
         // let the essential chunks be erased: it must be a sane power of two.
         if ((chunkSize & (chunkSize - 1)) != 0 || chunkSize > (uint)output.Length)
             throw new InvalidDataException("Invalid LLUT chunk size.");
+        // The ME-relative chunk table offset is SpiBase plus bits 8-23 of AddrBase
+        // (me_cleaner.py:291-316). This also detects a shifted virtual address base
+        // when sparse chunks and the module range bounds alone cannot detect it.
+        uint spiBase = BitConverter.ToUInt32(output[(llut + 0x0C)..]);
+        ushort addressCorrection = BitConverter.ToUInt16(output[(llut + 9)..]);
+        if ((ulong)spiBase + addressCorrection != (ulong)llut + 0x40)
+            throw new InvalidDataException("The LLUT address base and SPI base do not match the chunk table offset.");
         var starts = new uint[chunkCount];
         var ends = new uint[chunkCount];
         var nonzero = new List<uint> { (uint)streamEnd };

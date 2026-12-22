@@ -1096,6 +1096,41 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    [DataRow(-1)]
+    [DataRow(1)]
+    public void CleanRejectsHuffmanAddressBaseShiftedByOneChunk(int shift)
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        AddSyntheticMe9Modules(engine);
+        const int llut = 0x500;
+        const uint chunkSize = 0x400;
+        const uint encodedAddressBase = 0x10010000;
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 4), 16);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 8), encodedAddressBase);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 0x0C), 0x440);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 0x10), 0x40);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 0x14), 0x700);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 0x30), chunkSize);
+        // ROMP occupies chunks 8-11, with empty chunks on either side.
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(0x390 + 0x34), encodedAddressBase + 0x10000000 + 0x2000);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(0x390 + 0x3C), 0x1000);
+        for (int index = 8; index < 12; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 0x40 + index * 4),
+                (uint)(0x700 + (index - 8) * 0x10));
+        }
+        engine.AsSpan(0x700, 0x40).Fill(0x5A);
+        byte[] cleaned = IntelEngineCleaner.Clean(engine);
+        Assert.IsTrue(engine.AsSpan(0x700, 0x40).SequenceEqual(cleaned.AsSpan(0x700, 0x40)));
+
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(llut + 8),
+            (uint)(encodedAddressBase + shift * (long)chunkSize));
+        InvalidDataException error = Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(engine));
+        StringAssert.Contains(error.Message, "LLUT address base");
+        Assert.IsFalse(IntelEngineWritePlanner.PlanCleaned(engine).CanWrite);
+    }
+
+    [TestMethod]
     public void UnallocatedPartitionSlotsAreRecognized()
     {
         byte[] allocated = new byte[0x20];
