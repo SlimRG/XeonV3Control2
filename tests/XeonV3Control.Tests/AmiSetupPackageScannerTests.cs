@@ -113,7 +113,56 @@ public sealed class AmiSetupPackageScannerTests
     }
 
     [TestMethod]
-    public void GenericReaderUsesDirectIntelSetupWhenStdDefaultsIsMissing()
+    public void GenericWriterUpdatesTheQuestionWithoutMutatingSource()
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        byte[] original = source.ToArray();
+
+        SetupQuestionValue? before = SetupQuestionAccess.Read(source, "ACPI T-States");
+        Assert.IsNotNull(before);
+        CollectionAssert.AreEquivalent(new byte[] { 0, 1 }, before.Options.Select(option => option.Value).ToArray());
+        byte desired = before.Options.Single(option => option.Value != before.Value).Value;
+        byte[] output = SetupQuestionAccess.Write(source, "ACPI T-States", desired);
+
+        Assert.AreNotSame(source, output);
+        Assert.AreEqual(source.Length, output.Length);
+        Assert.AreEqual(desired, SetupQuestionAccess.Read(output, "ACPI T-States")?.Value);
+        CollectionAssert.AreEqual(original, source);
+    }
+
+    [TestMethod]
+    [DataRow((byte)2)]
+    [DataRow(byte.MaxValue)]
+    public void GenericWriterRejectsValueOutsideOptions(byte value)
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            SetupQuestionAccess.Write(source, "ACPI T-States", value));
+    }
+
+    [TestMethod]
+    public void GenericWriterRejectsUnknownPrompt()
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            SetupQuestionAccess.Write(source, "Nonexistent", 1));
+    }
+
+    [TestMethod]
+    public void GenericWriterIsIdempotent()
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        byte[] output = SetupQuestionAccess.Write(source, "ACPI T-States", 0);
+        byte[] repeated = SetupQuestionAccess.Write(output, "ACPI T-States", 0);
+
+        Assert.AreNotSame(output, repeated);
+        CollectionAssert.AreEqual(output, repeated);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GenericAccessSupportsDirectIntelSetup(bool keepDefaults)
     {
         byte[] source = File.ReadAllBytes(ReferenceBios);
         SetupQuestionValue? original = SetupQuestionAccess.Read(source, "ACPI T-States");
@@ -133,22 +182,44 @@ public sealed class AmiSetupPackageScannerTests
         byte changed = original.Options.First(option => option.Value != original.Value).Value;
         variable[original.Offset] = changed;
 
-        // Replace the nested store with a valid direct NVAR record using an inline GUID.
-        raw.Fill(byte.MaxValue);
-        "NVAR"u8.CopyTo(raw);
+        // Add a direct NVAR record with an inline GUID, optionally retaining StdDefaults.
+        int recordOffset = keepDefaults ? defaultsOffset + defaultsSize : 0;
+        if (!keepDefaults) raw.Fill(byte.MaxValue);
+        Span<byte> record = raw[recordOffset..];
+        "NVAR"u8.CopyTo(record);
         const int dataOffset = 10 + 16 + 11;
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(raw[4..], (ushort)(dataOffset + variable.Length));
-        raw[9] = 0x86; // Valid, InlineGuid, AsciiName
-        Assert.IsTrue(storeGuid.TryWriteBytes(raw[10..26]));
-        "IntelSetup\0"u8.CopyTo(raw[26..]);
-        variable.CopyTo(raw[dataOffset..]);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(record[4..], (ushort)(dataOffset + variable.Length));
+        record[9] = 0x86; // Valid, InlineGuid, AsciiName
+        Assert.IsTrue(storeGuid.TryWriteBytes(record[10..26]));
+        "IntelSetup\0"u8.CopyTo(record[26..]);
+        variable.CopyTo(record[dataOffset..]);
         Assert.IsTrue(UefiFfsChecksum.TryRecalculate(file, 24));
+
+        int directValueOffset = recordOffset + dataOffset + original.Offset;
+        if (keepDefaults)
+        {
+            // The nested copy still has the original value, so writing must fail closed.
+            Assert.IsNull(SetupQuestionAccess.Read(source, original.Prompt));
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                SetupQuestionAccess.Write(source, original.Prompt, changed));
+
+            raw[directValueOffset] = original.Value;
+            Assert.IsTrue(UefiFfsChecksum.TryRecalculate(file, 24));
+        }
 
         SetupQuestionValue? direct = SetupQuestionAccess.Read(source, original.Prompt);
         Assert.IsNotNull(direct);
         Assert.AreEqual(original.Offset, direct.Offset);
-        Assert.AreEqual(changed, direct.Value);
-        Assert.IsNull(SetupQuestionAccess.Read(source, "Above 4G Decoding"));
+        Assert.AreEqual(keepDefaults ? original.Value : changed, direct.Value);
+        if (!keepDefaults) Assert.IsNull(SetupQuestionAccess.Read(source, "Above 4G Decoding"));
+
+        byte desired = keepDefaults ? changed : original.Value;
+        byte[] output = SetupQuestionAccess.Write(source, original.Prompt, desired);
+        ReadOnlySpan<byte> written = output.AsSpan(0x800048 + 24, raw.Length);
+        Assert.AreEqual(desired, SetupQuestionAccess.Read(output, original.Prompt)?.Value);
+        Assert.AreEqual(desired, written[directValueOffset]);
+        if (keepDefaults)
+            Assert.AreEqual(desired, written[defaultsOffset + variableOffset + original.Offset]);
     }
 
     [TestMethod]
@@ -166,6 +237,14 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsNull(SetupQuestionAccess.Read([], "ACPI T-States"));
         Assert.ThrowsExactly<OperationCanceledException>(() =>
             SetupQuestionAccess.Read([], "ACPI T-States", new CancellationToken(canceled: true)));
+    }
+
+    [TestMethod]
+    public void GenericWriterHonorsCancellation()
+    {
+        byte[] source = File.ReadAllBytes(ReferenceBios);
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            SetupQuestionAccess.Write(source, "ACPI T-States", 2, new CancellationToken(canceled: true)));
     }
 
     [TestMethod]
