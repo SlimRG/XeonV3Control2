@@ -989,9 +989,18 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV
             /* Upstream loads the booter from an asset; there is no register
                that identifies its presence or version without loading it. */
             out = AppendNvRegister(Append(out, " BOOTER=n/a PLM="), gpu->FeatPlm);
-            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu->FeatPlm)), ")");
+            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu)), ")");
             out = Append(Append(out, " MMU="), NvMmuPlmStatus(gpu->MmuPlm));
             out = Append(Append(out, " CLAIM="), NvClaimStatus(gpu));
+            *Append(out, "\r\n") = 0;
+            displayed |= !EFI_ERROR(console->OutputString(console, line));
+            out = AppendNvRegister(Append(line, "NV2: SS0="), gpu->FeatSs0);
+            out = AppendNvRegister(Append(out, " SS1="), gpu->FeatSs1);
+            out = AppendNvRegister(Append(out, " RD1="), gpu->FeatReadout1);
+            out = AppendNvRegister(Append(out, " PLM="), gpu->FeatPlm);
+            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu)), ")");
+            out = AppendNvRegister(Append(out, " OVR="), gpu->FeatOvr0);
+            out = AppendNvRegister(Append(out, "/"), gpu->FeatOvr8);
             *Append(out, "\r\n") = 0;
             displayed |= !EFI_ERROR(console->OutputString(console, line));
         }

@@ -19,10 +19,18 @@ static const EFI_GUID mPciIoGuid = {0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB
 #define NV_MMU_PLM    UINT64_C(0x1FA7C8)
 #define NV_WPR2_LO    UINT64_C(0x1FA824)
 #define NV_WPR2_HI    UINT64_C(0x1FA828)
+#define NV_FEAT_OVR0  UINT64_C(0x823800)
 #define NV_FEAT_PLM   UINT64_C(0x823804)
+#define NV_FEAT_OVR8  UINT64_C(0x823808)
+#define NV_FEAT_READOUT1 UINT64_C(0x823818)
 #define NV_FEAT_SS0   UINT64_C(0x82381C)
+#define NV_FEAT_SS1   UINT64_C(0x823820)
 #define NV_TU_FEAT_PLM UINT64_C(0x409650)
 #define NV_TU_FEAT_SS0 UINT64_C(0x409664)
+#define NV_TU_FEAT_SS1 UINT64_C(0x40966C)
+#define NV_TU_FEAT_READOUT1 UINT64_C(0x409668)
+#define NV_FEAT_PLM_READ_MASK UINT32_C(0x0F)
+#define NV_FEAT_PLM_WRITE_MASK UINT32_C(0xF0)
 
 typedef struct {
     uint32_t Value;
@@ -30,7 +38,7 @@ typedef struct {
 } NV_REGISTER;
 
 typedef enum { NvUnknown = 0, NvTuring = 1 << 0, NvAmpere = 1 << 1, NvAda = 1 << 2 } NV_FAMILY;
-typedef enum { NvPlmReadFailed, NvPlmOpen, NvPlmInaccessible, NvPlmNotOpen } NV_PLM_STATE;
+typedef enum { NvPlmReadFailed, NvPlmOpen, NvPlmInaccessible, NvPlmLocked } NV_PLM_STATE;
 typedef enum { NvWprReadFailed, NvWprInaccessible, NvWprEmpty, NvWprInvalid, NvWprUnverified, NvWprValid } NV_WPR_STATE;
 
 typedef struct {
@@ -40,6 +48,7 @@ typedef struct {
     uint64_t Bar0;
     NV_REGISTER Pmc, Wpr2Lo, Wpr2Hi, MmuPlm;
     NV_REGISTER FwsecResult, GfwBoot, GspCpuctl, BsiScratch15, FeatPlm;
+    NV_REGISTER FeatSs0, FeatSs1, FeatReadout1, FeatOvr0, FeatOvr8;
     NV_WPR_STATE WprState;
     uint64_t WprStart, WprEnd;
     NV_FAMILY Generation;
@@ -169,22 +178,38 @@ static const char *NvFwsecStatus(const NV_PROBE *probe)
     return "provisioned";
 }
 
-static NV_PLM_STATE NvClassifyFeatPlm(NV_REGISTER reg)
+static NV_PLM_STATE NvClassifyFeatPlm(const NV_PROBE *probe)
 {
-    /* claim_plm.rs: all ones is OPEN after SS0 corroboration. */
+    NV_REGISTER reg = probe->FeatPlm;
     if (!reg.Available) return NvPlmReadFailed;
-    if (reg.Value == UINT32_MAX) return NvPlmOpen;
     if ((reg.Value >> 16) == 0xBADF) return NvPlmInaccessible;
-    return NvPlmNotOpen;
+    /* Both stock 0xFFFFFF8F and open 0xFFFFFFFF grant all read levels.
+       The write-permission nibble must also grant all levels. */
+    const uint32_t mask = NV_FEAT_PLM_READ_MASK | NV_FEAT_PLM_WRITE_MASK;
+    if ((reg.Value & mask) != mask) return NvPlmLocked;
+    if (reg.Value != UINT32_MAX) return NvPlmOpen;
+
+    /* A dead BAR window can return all ones. As in upstream claim_guards,
+       a same-block response other than all ones (including BADF) proves
+       the transaction reached the block. Preserve transport failures. */
+    const NV_REGISTER neighbors[] = {probe->FeatSs0, probe->FeatSs1,
+        probe->FeatReadout1, probe->FeatOvr0, probe->FeatOvr8};
+    int available = 0;
+    for (size_t i = 0; i < sizeof(neighbors) / sizeof(neighbors[0]); ++i) {
+        if (!neighbors[i].Available) continue;
+        available = 1;
+        if (neighbors[i].Value != UINT32_MAX) return NvPlmOpen;
+    }
+    return available ? NvPlmInaccessible : NvPlmReadFailed;
 }
 
-static const char *NvFeatPlmStatus(NV_REGISTER reg)
+static const char *NvFeatPlmStatus(const NV_PROBE *probe)
 {
-    switch (NvClassifyFeatPlm(reg)) {
+    switch (NvClassifyFeatPlm(probe)) {
         case NvPlmOpen: return "open";
-        case NvPlmNotOpen: return "not open";
+        case NvPlmLocked: return "locked";
         case NvPlmInaccessible: return "inaccessible";
-        default: return "read failed";
+        default: return "read-failed";
     }
 }
 
@@ -194,9 +219,10 @@ static const char *NvClaimStatus(const NV_PROBE *probe)
        A nonzero raw WPR2_HI means busy on GA10x/Ada; Turing can enter
        through the already-provisioned firmware window if GFW is done
        and neither GSP START bit is set. */
-    NV_PLM_STATE plm = NvClassifyFeatPlm(probe->FeatPlm);
+    NV_PLM_STATE plm = NvClassifyFeatPlm(probe);
     if (plm == NvPlmReadFailed) return "unknown";
     if (plm == NvPlmOpen) return "already unlocked";
+    if (plm == NvPlmInaccessible && probe->FeatPlm.Value == UINT32_MAX) return "unknown";
     if (!NvRegisterReadable(probe->Wpr2Hi)) return "unknown";
     if (probe->Wpr2Hi.Value == 0) return "cold";
     if (probe->Generation != NvTuring) return "busy";
@@ -257,11 +283,14 @@ static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot, uint8_t gpuMask)
                 if (family == NvTuring && NvRegisterReadable(result.Wpr2Hi) && result.Wpr2Hi.Value != 0)
                     result.BsiScratch15 = NvReadRegister(pci, NV_BSI_SCRATCH15);
                 NvCheckWpr(&result, NvFramebufferSize(pci, family));
-                /* SS0 must answer in the same block before all-ones PLM can
-                   be interpreted as open. BADF is an answered transaction. */
-                NV_REGISTER ss0 = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_SS0 : NV_FEAT_SS0);
-                if (ss0.Available && ss0.Value != UINT32_MAX)
-                    result.FeatPlm = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_PLM : NV_FEAT_PLM);
+                result.FeatSs0 = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_SS0 : NV_FEAT_SS0);
+                result.FeatSs1 = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_SS1 : NV_FEAT_SS1);
+                result.FeatReadout1 = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_READOUT1 : NV_FEAT_READOUT1);
+                result.FeatPlm = NvReadRegister(pci, family == NvTuring ? NV_TU_FEAT_PLM : NV_FEAT_PLM);
+                if (family != NvTuring) {
+                    result.FeatOvr0 = NvReadRegister(pci, NV_FEAT_OVR0);
+                    result.FeatOvr8 = NvReadRegister(pci, NV_FEAT_OVR8);
+                }
             }
         }
         break;
