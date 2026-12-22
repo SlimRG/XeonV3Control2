@@ -23,11 +23,18 @@ public static class IfrAuditor
         BiosImage bios = BiosImageLoader.Analyze(image, cancellationToken: token);
         var issues = new List<string>();
         IReadOnlyList<HiiSetupQuestion> questions = AmiSetupPackageScanner.FindAll(image, bios, token, issues);
-        foreach (var group in questions.GroupBy(item => (item.StoreGuid, item.Offset)))
+        // A question occupies [Offset, Offset + Width): overlapping ranges in the
+        // same varstore are a real conflict, not only equal offsets.
+        foreach (var store in questions.GroupBy(item => item.StoreGuid))
         {
-            string[] prompts = group.Select(item => item.Prompt).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (prompts.Length > 1)
-                issues.Add($"offset 0x{group.Key.Offset:X} is shared by {string.Join(", ", prompts)}");
+            HiiSetupQuestion[] ordered = store.OrderBy(item => item.Offset).ThenBy(item => item.Width).ToArray();
+            for (int index = 1; index < ordered.Length; ++index)
+            {
+                HiiSetupQuestion previous = ordered[index - 1], current = ordered[index];
+                if (previous.Offset + previous.Width > current.Offset)
+                    issues.Add($"overlap in {current.StoreName} at 0x{current.Offset:X}: " +
+                        $"{previous.Prompt} / {current.Prompt}");
+            }
         }
         foreach (HiiSetupQuestion question in questions)
         {
