@@ -23,7 +23,7 @@ public static class IntelEngineRegionVerifier
         if (report.PartitionTable is null || report.PartitionCount == 0)
             issues.Add("The $FPT partition table is missing.");
         long end = 0;
-        foreach (IntelEnginePartition partition in report.Partitions)
+        foreach (IntelEnginePartition partition in report.Partitions.OrderBy(item => item.Offset))
         {
             if (partition.Offset < end)
                 issues.Add($"Partition {partition.Name} overlaps the previous one.");
@@ -34,6 +34,8 @@ public static class IntelEngineRegionVerifier
         if (report.Family == IntelEngineFirmwareFamily.ManagementEngine)
         {
             if (report.ModuleCount == 0) issues.Add("The FTPR module directory is missing.");
+            if (!report.Modules.Any(module => module.Name == "BUP"))
+                issues.Add("The BUP module needed to boot ME is missing.");
             if (string.IsNullOrEmpty(report.Version)) issues.Add("The ME version is missing.");
         }
         return new IntelEngineVerification(issues.Count == 0, report, issues);

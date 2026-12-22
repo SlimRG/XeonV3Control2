@@ -20,6 +20,8 @@ public static class IntelEngineWritePlanner
         issues.AddRange(targetCheck.Issues.Select(issue => "target: " + issue));
         if (current.Length != target.Length)
             issues.Add("The target region must keep the descriptor region size.");
+        if (currentCheck.Report.Family != targetCheck.Report.Family)
+            issues.Add("The target must keep the Engine family (ME or SPS).");
         return new(issues.Count == 0, target.ToArray(), issues);
     }
 

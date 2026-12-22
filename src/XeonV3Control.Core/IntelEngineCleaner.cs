@@ -44,6 +44,10 @@ public static class IntelEngineCleaner
         if (report.Family != IntelEngineFirmwareFamily.ManagementEngine)
             throw new InvalidDataException("Only ME 9.x images are supported; SPS is not.");
         byte[] output = engineRegion.ToArray();
+        // P1: never erase a range that an essential module occupies.
+        (long Start, long End)[] essential = report.Modules
+            .Where(module => EssentialModules.Contains(module.Name, StringComparer.Ordinal))
+            .Select(module => (Start: module.Offset, End: module.Offset + module.Size)).ToArray();
         foreach (IntelEngineModule module in report.Modules)
         {
             // me_cleaner removes uncompressed (0) and LZMA (2) modules; Huffman (1) is E3.
@@ -51,6 +55,8 @@ public static class IntelEngineCleaner
             long end = module.Offset + module.Size;
             if (module.Offset < 0 || module.Size <= 0 || end > output.Length)
                 throw new InvalidDataException($"The module {module.Name} is outside the Engine region.");
+            if (essential.Any(item => module.Offset < item.End && item.Start < end))
+                throw new InvalidDataException($"The module {module.Name} overlaps an essential module.");
             Array.Fill(output, byte.MaxValue, (int)module.Offset, (int)module.Size);
         }
         RemoveHuffmanChunks(output, report);
@@ -70,7 +76,8 @@ public static class IntelEngineCleaner
         ulong streamEnd = BitConverter.ToUInt32(output[(llut + 0x10)..]) + (ulong)BitConverter.ToUInt32(output[(llut + 0x14)..]);
         uint chunkSize = BitConverter.ToUInt32(output[(llut + 0x30)..]);
         uint addressBase = BitConverter.ToUInt32(output[(llut + 8)..]) + 0x10000000;
-        if (chunkCount == 0 || chunkSize == 0 || chunkCount > (uint)(output.Length - llut - 0x40) / 4)
+        // P1: bound the whole table with 64-bit arithmetic before indexing it.
+        if (chunkCount == 0 || chunkSize == 0 || llut + 0x40 + (long)chunkCount * 4 > output.Length)
             throw new InvalidDataException("Invalid LLUT.");
         var starts = new uint[chunkCount];
         var ends = new uint[chunkCount];
@@ -99,7 +106,7 @@ public static class IntelEngineCleaner
             if (moduleBase < addressBase) continue;
             int firstChunk = (int)((moduleBase - addressBase) / chunkSize);
             int lastChunk = firstChunk + (int)(moduleSize / chunkSize);
-            if (firstChunk < 0 || lastChunk >= (int)chunkCount ||
+            if (firstChunk < 0 || firstChunk > lastChunk || lastChunk >= (int)chunkCount ||
                 !EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
             for (int chunk = firstChunk; chunk <= lastChunk; ++chunk)
                 if (starts[chunk] != 0) unremovable.Add((starts[chunk], ends[chunk]));
