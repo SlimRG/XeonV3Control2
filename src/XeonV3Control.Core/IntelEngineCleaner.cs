@@ -30,4 +30,25 @@ public static class IntelEngineCleaner
             names.Where(Essential).ToArray(),
             names.Where(name => !Essential(name)).ToArray());
     }
+
+    /// <summary>
+    /// $FPT header checksum: two's complement of bytes 0x00-0x2F with byte 0x1B
+    /// (the checksum itself) excluded, so their sum is zero modulo 256.
+    /// </summary>
+    public static byte FptHeaderChecksum(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(header));
+        int sum = 0;
+        for (int index = 0; index < 0x30; ++index)
+            if (index != 0x1B) sum += header[index];
+        return (byte)((0x100 - (sum & 0xFF)) & 0xFF);
+    }
+
+    /// <summary>Writes the $FPT header checksum into a region that starts with $FPT.</summary>
+    public static void CorrectFptChecksum(Span<byte> region)
+    {
+        if (region.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(region));
+        region[0x1B] = 0;
+        region[0x1B] = FptHeaderChecksum(region);
+    }
 }

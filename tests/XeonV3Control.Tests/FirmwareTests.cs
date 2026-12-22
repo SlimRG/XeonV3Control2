@@ -924,4 +924,19 @@ public sealed class FirmwareTests
         Array.Fill(placeholder, byte.MaxValue);
         Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Plan(placeholder));
     }
+
+    [TestMethod]
+    public void FptHeaderChecksumMakesTheHeaderSumZero()
+    {
+        byte[] header = new byte[0x30];
+        "$FPT"u8.CopyTo(header);
+        header[0x10] = 0x12;
+        header[0x1B] = 0xAB; // stale value must be replaced
+        IntelEngineCleaner.CorrectFptChecksum(header);
+        Assert.AreEqual(0, header.Aggregate(0, (sum, value) => (sum + value) & 0xFF));
+        byte corrected = header[0x1B];
+        IntelEngineCleaner.CorrectFptChecksum(header);
+        Assert.AreEqual(corrected, header[0x1B]);
+        Assert.ThrowsExactly<ArgumentException>(() => IntelEngineCleaner.FptHeaderChecksum(new byte[0x20]));
+    }
 }
