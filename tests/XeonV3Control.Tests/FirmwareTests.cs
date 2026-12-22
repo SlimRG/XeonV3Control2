@@ -972,6 +972,7 @@ public sealed class FirmwareTests
     [TestMethod]
     public void CleanMatchesTheOriginalMeCleaner()
     {
+        int checkedImages = 0;
         const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
         const string script = @"D:\Experiments\XeonV3Control2\work\reference\me_cleaner\me_cleaner.py";
         if (!Directory.Exists(dataset) || !File.Exists(script)) Assert.Inconclusive("dataset or me_cleaner.py not available");
@@ -1007,9 +1008,9 @@ public sealed class FirmwareTests
             {
                 Directory.Delete(temp, true);
             }
-            return;
+            if (++checkedImages == 3) return;
         }
-        Assert.Inconclusive("no ME image found in the dataset sample");
+        Assert.IsTrue(checkedImages > 0, "no ME image found in the dataset sample");
     }
 
     [TestMethod]
