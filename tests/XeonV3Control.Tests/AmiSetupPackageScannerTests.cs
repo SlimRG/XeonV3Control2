@@ -46,4 +46,16 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsTrue(values.Single(item => item.Question.Prompt == "Above 4G Decoding").Current == 1);
         Assert.IsTrue(values.Single(item => item.Question.Prompt == "CSM Support").Current == 0);
     }
+
+    [TestMethod]
+    public async Task PreparationPlanCarriesTheSetupState()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        AmiSetupEditState expected = AmiSetupEditor.Inspect(source, image, default);
+        TurboBoostSetupPlan plan = TurboBoostSetupImageUpdater.Plan(source, image, default);
+        Assert.AreEqual(expected, plan.SetupState);
+        Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate, plan.UpdatesSetup);
+    }
 }

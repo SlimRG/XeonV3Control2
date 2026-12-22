@@ -11,14 +11,16 @@ public sealed record TurboBoostSetupPlan(
     string Reason)
 {
     public int IccMax { get; init; } = 2048;
+    public AmiSetupEditState SetupState { get; init; } = AmiSetupEditState.Unsupported;
     public bool? TStatesDisabled { get; init; }
     public string? PowerTechnology { get; init; }
     public bool RemovesCpuPatch => CpuPatchCount != 0;
     public bool UpdatesCStates => CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate;
+    public bool UpdatesSetup => SetupState == AmiSetupEditState.NeedsUpdate;
 
     public bool CanExecute =>
         string.Equals(Reason, TurboCheckDriverReason.None, StringComparison.Ordinal) &&
-        (RemovesCpuPatch || DriverPlan.CanExecute || UpdatesCStates);
+        (RemovesCpuPatch || DriverPlan.CanExecute || UpdatesCStates || UpdatesSetup);
 }
 
 /// <summary>
@@ -81,15 +83,18 @@ public static class TurboBoostSetupImageUpdater
             return Blocked(image, patchCount, removablePatchCount, driverPlan, OperationError.TurboBoostCStateUnsupported);
         }
 
+        AmiSetupEditState setupState = AmiSetupEditor.Inspect(source, image, token);
         string reason = patchCount == 0 && !driverPlan.CanExecute &&
-            image.CStateDefaults == TurboBoostCStateDefaults.Configured
+            image.CStateDefaults == TurboBoostCStateDefaults.Configured &&
+            setupState != AmiSetupEditState.NeedsUpdate
             ? TurboCheckDriverReason.AlreadyCurrent
             : TurboCheckDriverReason.None;
         return new(image.Sha256, patchCount, removablePatchCount, driverPlan, image.CStateDefaults, reason)
         {
             IccMax = iccMax,
             TStatesDisabled = tStatesDisabled,
-            PowerTechnology = powerTechnology
+            PowerTechnology = powerTechnology,
+            SetupState = setupState
         };
     }
 

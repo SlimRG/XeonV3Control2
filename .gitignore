@@ -17,3 +17,4 @@ patches/*.lock
 !patches/zips/.gitkeep
 !patches/backups/.gitkeep
 !patches/logs/.gitkeep
+work/
