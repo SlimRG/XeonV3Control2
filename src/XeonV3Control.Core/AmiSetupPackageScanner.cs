@@ -20,7 +20,10 @@ internal sealed record HiiSetupQuestion(
     int Width,
     string Prompt,
     IReadOnlyList<HiiSetupOption> Options,
-    bool Nested);
+    bool Nested,
+    Guid FormSetGuid = default,
+    ushort FormId = 0,
+    ushort QuestionId = 0);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -52,12 +55,32 @@ internal static class AmiSetupPackageScanner
         return Deduplicate(matches);
     }
 
+    /// <summary>Every one-of question, without deduplication (for the audit).</summary>
+    internal static IReadOnlyList<HiiSetupQuestion> FindAll(
+        ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token)
+    {
+        var matches = new List<HiiSetupQuestion>();
+        foreach (FirmwareVolume volume in bios.Volumes)
+            ScanVolume(image, volume, token, null, matches, nestedVolume: false);
+        if (LzmaFirmwareVolume.TryOpen(image, bios, token, out LzmaFirmwareVolume? nested))
+        {
+            ReadOnlySpan<byte> expanded = nested.Expanded;
+            if (expanded.Length >= UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset + 16)
+            {
+                var volume = new FirmwareVolume(0, expanded.Length,
+                    new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
+                ScanVolume(expanded, volume, token, null, matches, nestedVolume: true);
+            }
+        }
+        return matches;
+    }
+
     private static IReadOnlyList<HiiSetupQuestion> Deduplicate(List<HiiSetupQuestion> matches) =>
         matches.GroupBy(item => (item.StoreGuid, item.Offset, item.Prompt, item.Width))
             .Select(group => group.First()).ToArray();
 
     private static void ScanVolume(ReadOnlySpan<byte> source, FirmwareVolume volume, CancellationToken token,
-        string[] prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
+        string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
     {
         if (!volume.HeaderChecksumValid || volume.Offset < 0 || volume.Length <= 0 ||
             volume.Offset > source.Length - volume.Length ||
@@ -106,11 +129,13 @@ internal static class AmiSetupPackageScanner
     }
 
     private static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
-        UefiFfsFileLocation file, string[] prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
+        UefiFfsFileLocation file, string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume)
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
-            List<HiiSetupOption> Options)>();
+            List<HiiSetupOption> Options, ushort QuestionId)>();
+        Guid formSetGuid = Guid.Empty;
+        ushort formId = 0;
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
         {
@@ -124,7 +149,15 @@ internal static class AmiSetupPackageScanner
                 depth++;
             }
 
-            if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
+            if (op[0] == 0x0E && op.Length >= 23) // EFI_IFR_FORM_SET
+            {
+                formSetGuid = new Guid(op.Slice(2, 16));
+            }
+            else if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
+            {
+                formId = AmiHii.ReadUInt16(op[2..]);
+            }
+            else if (op[0] == 0x24 && op.Length >= 23 && op[^1] == 0) // EFI_IFR_VARSTORE
             {
                 ushort id = AmiHii.ReadUInt16(op[18..]);
                 stores[id] = (new Guid(op.Slice(2, 16)), AmiHii.ReadUInt16(op[20..]),
@@ -133,11 +166,13 @@ internal static class AmiSetupPackageScanner
             else if (op[0] == 0x05 && op.Length >= 14) // EFI_IFR_ONE_OF
             {
                 string? prompt = AmiHii.StringAt(strings, AmiHii.ReadUInt16(op[2..]));
-                if (prompt is not null && prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase))
+                if (prompt is not null &&
+                    (prompts is null || prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase)))
                 {
                     found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
                         1 << (op[13] & 0x3), prompt,
-                        ReadOptions(forms, cursor + op.Length, packageOffset, strings)));
+                        ReadOptions(forms, cursor + op.Length, packageOffset, strings),
+                        AmiHii.ReadUInt16(op[6..])));
                 }
             }
             cursor += op.Length;
@@ -148,7 +183,7 @@ internal static class AmiSetupPackageScanner
             if (!stores.TryGetValue(item.Store, out var store)) continue;
             matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
                 item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
-                item.Options, nestedVolume));
+                item.Options, nestedVolume, formSetGuid, formId, item.QuestionId));
         }
     }
 

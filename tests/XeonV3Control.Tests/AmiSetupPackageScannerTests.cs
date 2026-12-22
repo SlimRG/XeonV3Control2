@@ -89,4 +89,17 @@ public sealed class AmiSetupPackageScannerTests
             values.Select(item => item.Prompt).ToArray());
         Assert.IsTrue(values.All(item => item.Label.Length != 0));
     }
+
+    [TestMethod]
+    public async Task AuditorInventoriesTheReferenceSetup()
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        IfrAuditReport report = IfrAuditor.Audit(source);
+        Assert.IsTrue(report.QuestionCount > 100, $"questions: {report.QuestionCount}");
+        Assert.AreEqual(report.QuestionCount, report.Questions.Count);
+        Assert.IsTrue(report.Questions.Any(item => item.Prompt == "ACPI T-States"));
+        Assert.IsTrue(report.Questions.All(item => item.FormSet != Guid.Empty));
+        Assert.IsTrue(report.VarStoreCount >= 1);
+    }
 }
