@@ -41,7 +41,13 @@ public sealed partial class MainWindow
 
         if (report.Modules.Count != 0)
             summary.Children.Add(Label(text["ReBarRuntimeNotVerified"]));
-        summary.Children.Add(Label(text["ReBarConfigurationNotVerified"]));
+        SetupOptionValue[] setupValues = image.FilePath is { Length: > 0 } setupPath && File.Exists(setupPath)
+            ? SetupOptionReader.Read(File.ReadAllBytes(setupPath), image)
+            : [];
+        summary.Children.Add(setupValues.Length == 0
+            ? Label(text["ReBarConfigurationNotVerified"])
+            : Label(string.Join(text["InlineListSeparator"], setupValues.Select(value =>
+                $"{value.Prompt} = {(value.Supported ? value.Label : text["UefiDriverStatusUnknown"])}"))));
         IReadOnlyList<string> setup = image.UefiDrivers.SetupOptions;
         summary.Children.Add(Label(setup.Count == 0
             ? text["ReBarSetupAbsent"]
