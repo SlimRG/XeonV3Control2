@@ -1,3 +1,5 @@
+using XeonV3Control.App.Hardware;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using XeonV3Control.Core;
 
@@ -91,6 +93,45 @@ public sealed partial class MainWindow
         AddRow(summary, text["IntelMeSha256"], image.IntelEngineFirmware.RegionSha256 ?? text["NotAvailable"]);
         AddRow(summary, text["IntelMePartitions"], image.IntelEngineFirmware.PartitionCount.ToString("N0", text.Culture));
         AddRow(summary, text["IntelMeModules"], image.IntelEngineFirmware.ModuleCount.ToString("N0", text.Culture));
+        ShowSpiProtection(summary);
+    }
+
+    private void ShowSpiProtection(StackPanel parent)
+    {
+        StackPanel card = Card(parent, text["IntelMeSpiProtection"]);
+        var values = new StackPanel { Spacing = 4 };
+        card.Children.Add(values);
+        var read = new Button
+        {
+            Content = text["IntelMeSpiProtectionRead"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        read.Click += async (_, _) =>
+        {
+            read.IsEnabled = false;
+            values.Children.Clear();
+            try
+            {
+                X99SpiFlasher.SpiProtectionSnapshot snapshot = await Task.Run(() =>
+                {
+                    using ThrottleStopDriver driver = ThrottleStopDriver.Open(cancellationToken: CancellationToken.None);
+                    return new X99SpiFlasher(driver).ReadProtectionSnapshot();
+                });
+                AddRow(values, "FRAP", $"0x{snapshot.Permissions:X8}");
+                for (int index = 0; index < snapshot.ProtectedRanges.Length; ++index)
+                    AddRow(values, $"PR{index}", $"0x{snapshot.ProtectedRanges[index]:X8}");
+                AddRow(values, "BIOS_CNTL", $"0x{snapshot.BiosControl:X2}");
+            }
+            catch (Exception error)
+            {
+                values.Children.Add(Label(error.Message));
+            }
+            finally
+            {
+                read.IsEnabled = true;
+            }
+        };
+        card.Children.Add(read);
     }
 
     private string EngineFamilyText(IntelEngineFirmwareFamily family) => family switch

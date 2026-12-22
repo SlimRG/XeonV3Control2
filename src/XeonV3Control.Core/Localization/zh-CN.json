@@ -896,5 +896,7 @@
   "BiosPatchesUnlock": "由 TurboBoost Unlock 应用",
   "BiosPatchesStudy": "研究中",
   "IntelMePartitions": "分区",
-  "IntelMeModules": "模块"
+  "IntelMeModules": "模块",
+  "IntelMeSpiProtection": "SPI 保护",
+  "IntelMeSpiProtectionRead": "读取保护"
 }

@@ -896,5 +896,7 @@
   "BiosPatchesUnlock": "застосовується TurboBoost Unlock",
   "BiosPatchesStudy": "вивчається",
   "IntelMePartitions": "Розділи",
-  "IntelMeModules": "Модулі"
+  "IntelMeModules": "Модулі",
+  "IntelMeSpiProtection": "Захисти SPI",
+  "IntelMeSpiProtectionRead": "Прочитати захисти"
 }

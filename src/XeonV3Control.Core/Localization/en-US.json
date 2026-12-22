@@ -896,5 +896,7 @@
   "BiosPatchesUnlock": "applied by TurboBoost Unlock",
   "BiosPatchesStudy": "under study",
   "IntelMePartitions": "Partitions",
-  "IntelMeModules": "Modules"
+  "IntelMeModules": "Modules",
+  "IntelMeSpiProtection": "SPI protections",
+  "IntelMeSpiProtectionRead": "Read protections"
 }

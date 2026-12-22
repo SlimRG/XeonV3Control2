@@ -1245,7 +1245,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 index * X99Platform.Spi.ProtectedRangeRegisterStride;
             protectedRanges[index] = registers.Read(register, X99Platform.Spi.DwordWidth);
         }
-        return new SpiProtectionSnapshot(permissions, protectedRanges);
+        return new SpiProtectionSnapshot(permissions, protectedRanges, registers.ReadBiosControl());
     }
 
     private void EnsureProtectionConfigurationUnchanged(SpiProtectionSnapshot expected)
@@ -1428,6 +1428,6 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
     }
 
     /// <summary>Raw FRAP value and PR0-PR4 registers; no register is modified to read them.</summary>
-    public sealed record SpiProtectionSnapshot(uint Permissions, uint[] ProtectedRanges);
+    public sealed record SpiProtectionSnapshot(uint Permissions, uint[] ProtectedRanges, byte BiosControl);
 
 }
