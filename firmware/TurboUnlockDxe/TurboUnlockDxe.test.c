@@ -66,7 +66,7 @@ typedef struct {
 } TEST_NV_PCI;
 static TEST_NV_PCI nvPci[4];
 static EFI_HANDLE nvHandles[4];
-static size_t nvPciCount, nvLocateCalls, nvFreeCalls, nvMemReads;
+static size_t nvPciCount, nvLocateCalls, nvFreeCalls, nvMemReads, nvResourceReads;
 static uint64_t nvFailedOffset;
 static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
@@ -581,6 +581,7 @@ static EFI_STATUS EFIAPI ReadNvConfig(EFI_PCI_IO_PROTOCOL *pci, EFI_PCI_IO_PROTO
 {
     TEST_NV_PCI *device = (TEST_NV_PCI *)pci;
     assert(count == 1);
+    if (offset == 4 || offset == 0x10 || offset == 0x14) ++nvResourceReads;
     if (offset == 4) {
         assert(width == EfiPciIoWidthUint16);
         *(uint16_t *)buffer = device->Command;
@@ -684,8 +685,9 @@ static void Boot(int display)
 
 static void Reset(size_t count)
 {
-    nvPciCount = nvLocateCalls = nvFreeCalls = nvMemReads = 0;
+    nvPciCount = nvLocateCalls = nvFreeCalls = nvMemReads = nvResourceReads = 0;
     nvFailedOffset = UINT64_MAX;
+    mTurboPolicy.GpuMask = 0;
     nativeS3 = 0;
     allocatedPages = freedPages = 0;
     failPageAt = SIZE_MAX;
@@ -1748,9 +1750,11 @@ static void TestHiiPolicy(void)
 
 static void TestNvProbe(void)
 {
-    assert(strcmp(NvFamily(0x1E02), "Turing") == 0 && strcmp(NvFamily(0x21D1), "Turing") == 0);
-    assert(strcmp(NvFamily(0x223F), "Ampere") == 0 && strcmp(NvFamily(0x25FF), "Ampere") == 0);
-    assert(strcmp(NvFamily(0x2684), "Ada") == 0 && NvFamily(0x2240) == NULL && NvFamily(0x2300) == NULL);
+    assert(NvFamily(0x1E02) == 1 && NvFamily(0x21D1) == 1);
+    assert(NvFamily(0x223F) == 2 && NvFamily(0x25FF) == 2);
+    assert(NvFamily(0x2684) == 4 && NvFamily(0x2240) == NvUnknown && NvFamily(0x2300) == NvUnknown);
+    assert(strcmp(NvFamilyName(NvFamily(0x1E02)), "Turing") == 0);
+    assert(strcmp(NvFamilyName(NvFamily(0x223F)), "Ampere") == 0);
     /* NVIDIA audio, non-NVIDIA display, NVIDIA secondary function, then AD102. */
     EFI_PCI_IO_PROTOCOL protocol = {.Mem.Read = ReadNvMem, .Pci.Read = ReadNvConfig, .GetLocation = NvLocation};
     nvPci[0] = (TEST_NV_PCI){.Protocol = protocol, .Id = 0x22BA10DE, .ClassCode = 0x04030000};
@@ -1773,6 +1777,22 @@ static void TestNvProbe(void)
     assert(row == rowsWithoutGpu + 1);
     assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
     assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4);
+
+    Reset(1);
+    nvPciCount = 4;
+    mTurboPolicy.GpuMask = 1 << 2;
+    Boot(1);
+    assert(row == rowsWithoutGpu + 1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada BAR0=0x00000001C0000000 PMC=0x192000A1 WPR2=0x00001234/0x00005678 MMU_PLM=0xFFFFFFFF") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 4 && nvResourceReads == 3);
+
+    Reset(1);
+    nvPciCount = 4;
+    mTurboPolicy.GpuMask = 1 << 0;
+    Boot(1);
+    assert(row == rowsWithoutGpu + 1);
+    assert(strcmp(output[row - 1], "GPU: 10DE:2684 Ada (not selected)") == 0);
+    assert(nvLocateCalls == 1 && nvFreeCalls == 1 && nvMemReads == 0 && nvResourceReads == 0);
 
     Reset(1);
     nvPciCount = 4;

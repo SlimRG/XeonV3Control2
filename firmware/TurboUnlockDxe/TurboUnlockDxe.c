@@ -963,13 +963,17 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV
         CHAR16 line[160];
         CHAR16 *out = AppendHex(Append(line, "GPU: 10DE:"), gpu->Device, 4);
         out = Append(Append(out, " "), gpu->Family);
-        out = Append(out, " BAR0=");
-        out = gpu->Bar0 != 0 ? AppendHex(Append(out, "0x"), gpu->Bar0, 16) : Append(out, "n/a");
-        out = AppendNvRegister(Append(out, " PMC="), gpu->Pmc);
-        /* WPR2 bounds are separate raw LO/HI values. */
-        out = AppendNvRegister(Append(out, " WPR2="), gpu->Wpr2Lo);
-        out = AppendNvRegister(Append(out, "/"), gpu->Wpr2Hi);
-        out = AppendNvRegister(Append(out, " MMU_PLM="), gpu->MmuPlm);
+        if (gpu->NotSelected) {
+            out = Append(out, " (not selected)");
+        } else {
+            out = Append(out, " BAR0=");
+            out = gpu->Bar0 != 0 ? AppendHex(Append(out, "0x"), gpu->Bar0, 16) : Append(out, "n/a");
+            out = AppendNvRegister(Append(out, " PMC="), gpu->Pmc);
+            /* WPR2 bounds are separate raw LO/HI values. */
+            out = AppendNvRegister(Append(out, " WPR2="), gpu->Wpr2Lo);
+            out = AppendNvRegister(Append(out, "/"), gpu->Wpr2Hi);
+            out = AppendNvRegister(Append(out, " MMU_PLM="), gpu->MmuPlm);
+        }
         *Append(out, "\r\n") = 0;
         displayed |= !EFI_ERROR(console->OutputString(console, line));
     }
@@ -999,7 +1003,7 @@ static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, c
     for (size_t i = 0; result.Applied && i < topology->Count; ++i)
         result.Applied = topology->Sockets[i].Stage == Applied;
     SetupBootStatus(&result);
-    NV_PROBE gpu = NvProbe(system->BootServices);
+    NV_PROBE gpu = NvProbe(system->BootServices, mTurboPolicy.GpuMask);
     if (mSetupBoot.Values.Display == DisplayCompact) {
         BADGE_STATUS badge = BadgeGood;
         if (mSetupSource == SetupInvalid) badge = BadgeFailed;

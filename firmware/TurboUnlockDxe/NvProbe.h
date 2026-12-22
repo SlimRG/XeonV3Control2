@@ -19,17 +19,30 @@ typedef struct {
 typedef struct {
     uint16_t Device;
     const char *Family;
+    int NotSelected;
     uint64_t Bar0;
     NV_REGISTER Pmc, Wpr2Lo, Wpr2Hi, MmuPlm;
 } NV_PROBE;
 
-static const char *NvFamily(uint16_t device)
+typedef enum { NvUnknown = 0, NvTuring = 1 << 0, NvAmpere = 1 << 1, NvAda = 1 << 2 } NV_FAMILY;
+
+static NV_FAMILY NvFamily(uint16_t device)
 {
     /* Generation ranges from the reference loader's asset_family. */
-    if ((device >= 0x1E02 && device <= 0x1FFF) || (device >= 0x2182 && device <= 0x21D1)) return "Turing";
-    if ((device >= 0x2200 && device <= 0x223F) || (device >= 0x2400 && device <= 0x25FF)) return "Ampere";
-    if (device >= 0x2600 && device <= 0x28FF) return "Ada";
-    return NULL;
+    if ((device >= 0x1E02 && device <= 0x1FFF) || (device >= 0x2182 && device <= 0x21D1)) return NvTuring;
+    if ((device >= 0x2200 && device <= 0x223F) || (device >= 0x2400 && device <= 0x25FF)) return NvAmpere;
+    if (device >= 0x2600 && device <= 0x28FF) return NvAda;
+    return NvUnknown;
+}
+
+static const char *NvFamilyName(NV_FAMILY family)
+{
+    switch (family) {
+        case NvTuring: return "Turing";
+        case NvAmpere: return "Ampere";
+        case NvAda: return "Ada";
+        default: return "Unknown";
+    }
 }
 
 static uint64_t NvReadBar0(EFI_PCI_IO_PROTOCOL *pci)
@@ -51,7 +64,7 @@ static NV_REGISTER NvReadRegister(EFI_PCI_IO_PROTOCOL *pci, uint64_t offset)
 }
 
 /* Probe the first NVIDIA display function without changing PCI or GPU state. */
-static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot)
+static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot, uint8_t gpuMask)
 {
     NV_PROBE result = {0};
     if (boot->LocateHandleBuffer == NULL || boot->HandleProtocol == NULL || boot->FreePool == NULL) return result;
@@ -72,10 +85,13 @@ static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot)
         if (pci->GetLocation(pci, &segment, &bus, &device, &function) != EFI_SUCCESS || function != 0) continue;
 
         result.Device = (uint16_t)(id >> 16);
-        result.Family = NvFamily(result.Device);
+        NV_FAMILY family = NvFamily(result.Device);
+        result.Family = NvFamilyName(family);
+        result.NotSelected = gpuMask != 0 && (gpuMask & family) == 0;
+        if (result.NotSelected) break;
         result.Bar0 = NvReadBar0(pci);
         uint16_t command = 0;
-        if (result.Family != NULL && result.Bar0 != 0 && pci->Mem.Read != NULL &&
+        if (family != NvUnknown && result.Bar0 != 0 && pci->Mem.Read != NULL &&
             pci->Pci.Read(pci, EfiPciIoWidthUint16, 4, 1, &command) == EFI_SUCCESS &&
             command != UINT16_MAX && (command & 2)) {
             result.Pmc = NvReadRegister(pci, NV_PMC_BOOT_0);
@@ -83,7 +99,6 @@ static NV_PROBE NvProbe(EFI_BOOT_SERVICES *boot)
             result.Wpr2Hi = NvReadRegister(pci, NV_WPR2_HI);
             result.MmuPlm = NvReadRegister(pci, NV_MMU_PLM);
         }
-        if (result.Family == NULL) result.Family = "Unknown";
         break;
     }
     boot->FreePool(handles);
