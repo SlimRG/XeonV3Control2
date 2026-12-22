@@ -102,4 +102,27 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsTrue(report.Questions.All(item => item.FormSet != Guid.Empty));
         Assert.IsTrue(report.VarStoreCount >= 1);
     }
+
+    [TestMethod]
+    public void AuditorFailsClosedOnAnEmptyImage()
+    {
+        try
+        {
+            IfrAuditor.Audit([]);
+            Assert.Fail("expected an exception");
+        }
+        catch (Exception error) when (error is not UnitTestAssertException)
+        {
+            Assert.IsTrue(error is InvalidDataException or ArgumentException, error.GetType().Name);
+        }
+    }
+
+    [TestMethod]
+    public void OpcodeReaderRejectsTruncatedData()
+    {
+        Assert.IsFalse(AmiHii.TryReadOpcode([0x05, 0x80], 0, out _, out _));      // empty opcode
+        Assert.IsFalse(AmiHii.TryReadOpcode([0x05, 0x90, 0x00], 0, out _, out _)); // scope longer than data
+        Assert.IsFalse(AmiHii.TryReadOpcode([0x05], 0, out _, out _));            // missing length byte
+        Assert.IsTrue(AmiHii.TryReadOpcode([0x05, 0x82, 0x00, 0x00], 0, out _, out bool opens) && opens);
+    }
 }
