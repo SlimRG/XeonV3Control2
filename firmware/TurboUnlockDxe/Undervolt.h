@@ -152,32 +152,56 @@ static STAGE UvBugFivr(SOCKET *socket)
 {
     uint32_t caps0, caps2, response;
     if (!UvCommand(socket, 0, 0x01, 0, &caps0) ||
-        !UvCommand(socket, 2, 0x01, 0, &caps2)) return MailboxError;
+        !UvCommand(socket, 2, 0x01, 0, &caps2)) {
+        socket->FivrDetail = 1;
+        return MailboxError;
+    }
     static const uint32_t fivrDomains[3] = {2, 0, 3};
     for (size_t i = 0; i < 3; ++i)
-        if (UvTrack(socket, fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i]) != UvCommandOk)
+        if (UvTrack(socket, fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i]) != UvCommandOk) {
+            socket->FivrDetail = 2;
             return UvWriteFailed;
+        }
     socket->UvFivrChanged = 1; // a rollback must restore these domains
     if (!UvCommand(socket, 2, 0x11, UINT32_C(0xFEA00000) | (caps2 & 0xFF), &response) ||
         !UvCommand(socket, 0, 0x11, UINT32_C(0xFF400000) | (caps0 & 0xFF), &response) ||
-        !UvCommand(socket, 3, 0x11, UINT32_C(0xFE000000), &response)) return UvWriteFailed;
+        !UvCommand(socket, 3, 0x11, UINT32_C(0xFE000000), &response)) {
+        socket->FivrDetail = 3;
+        return UvWriteFailed;
+    }
     /* v3x4 enables the FIVR overrides before the SVID setpoint: without them the PCU
        rejects the SVID write on this platform. */
     /* Bit 0 keeps FIVR faults (OVP/OCP) enabled; bit 1 is efficiency management.
        A single write avoids the second command clearing the fault-enable bit. */
-    if (!UvCommand(socket, 0, 0x15, FIVR_FAULTS_ENABLE, &response)) return UvWriteFailed;
+    if (!UvCommand(socket, 0, 0x15, FIVR_FAULTS_ENABLE, &response)) {
+        socket->FivrDetail = 4;
+        return UvWriteFailed;
+    }
     /* The 0x14 readback is experimental. On this platform it answers 2 even after
        the successful 0x15 enable write, so it is diagnostic only: it must not drop
        the overclock, and the protection is requested by the write above. */
     UvCommand(socket, 0, 0x14, 0, &response);
     if (socket->UvSaRequested != 0) {
         uint32_t previous;
-        if (UvTrack(socket, 3, 0x10, 0, &previous) != UvCommandOk) return UvWriteFailed;
+        if (UvTrack(socket, 3, 0x10, 0, &previous) != UvCommandOk) {
+            socket->FivrDetail = 5;
+            return UvWriteFailed;
+        }
         uint32_t target = (previous & ~UV_MASK) | UvEncode(socket->UvSaRequested);
         if (target != previous) {
-            if (UvTrack(socket, 3, 0x11, target, &response) != UvCommandOk) return UvWriteFailed;
-            if (UvTrack(socket, 3, 0x10, 0, &response) != UvCommandOk ||
-                ((response ^ target) & UV_VERIFY_MASK) != 0) return UvWriteFailed;
+            if (UvTrack(socket, 3, 0x11, target, &response) != UvCommandOk) {
+                socket->FivrDetail = 6;
+                return UvWriteFailed;
+            }
+            if (UvTrack(socket, 3, 0x10, 0, &response) != UvCommandOk) {
+                socket->FivrDetail = 5;
+                return UvWriteFailed;
+            }
+            if (((response ^ target) & UV_VERIFY_MASK) != 0) {
+                socket->FivrDetail = 7; /* SA readback differs from the written value */
+                socket->UvCompletion = (uint8_t)(response >> 24);
+                return UvWriteFailed;
+            }
         }
     }
     /* The PCU can reject the first SVID write after a cold boot (0x02); it applies
@@ -186,7 +210,10 @@ static STAGE UvBugFivr(SOCKET *socket)
     STAGE svid = UvWriteFailed;
     for (size_t attempt = 0; attempt < 3 && svid != Applied; ++attempt) {
         if (UvCommand(socket, 0, 0x13, UINT32_C(0x80000000) | socket->UvVccin, &response)) svid = Applied;
-        else if (socket->UvFailure != UvRejected || socket->UvCompletion != 0x02) break;
+        else if (socket->UvFailure != UvRejected || socket->UvCompletion != 0x02) {
+            socket->FivrDetail = 8;
+            break;
+        }
     }
     // Runtime services must not run on an AP: the BSP handles the reset later.
     if (svid != Applied) socket->SvidResetRequested = 1;

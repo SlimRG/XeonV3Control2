@@ -29,7 +29,7 @@ typedef struct {
     uint8_t Locked;
     uint8_t Changed;
     uint8_t UvChanged;
-    uint8_t UvFailureDomain, UvCompletion, UvFailureCommand;
+    uint8_t UvFailureDomain, UvCompletion, UvFailureCommand, FivrDetail;
     UV_COMMAND_STATUS UvFailure;
     uint8_t UvBugFivr, SvidAttempted;
     STAGE FivrStage;
@@ -427,6 +427,7 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             socket->UvChanged = 0;
             socket->UvFailure = UvCommandOk;
             socket->FivrStage = NotRun;
+            socket->FivrDetail = 0;
             socket->UvUncoreChanged = 0;
             socket->Stage = NotRun;
             socket->Apply = socket->Restore = NotRun;
@@ -905,7 +906,10 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             *out++ = ' ';
             if (fivr == FivrWriteFailed || fivr == MailboxError) {
                 switch (socket->UvFailure) {
-                    case UvCommandOk: out = Append(out, "faults unverified"); break;
+                    case UvCommandOk:
+                        out = Append(out, "step 0x");
+                        out = AppendHex(out, socket->FivrDetail, 2);
+                        break;
                     case UvRejected:
                         out = Append(out, "0x");
                         out = AppendHex(out, socket->UvFailureCommand, 2);
