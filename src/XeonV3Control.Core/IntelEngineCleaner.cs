@@ -143,7 +143,8 @@ public static class IntelEngineCleaner
             string name = System.Text.Encoding.ASCII.GetString(entry[..4]).TrimEnd('\0');
             uint start = BitConverter.ToUInt32(entry[8..]);
             uint size = BitConverter.ToUInt32(entry[12..]);
-            if ((flags & 0x7F) == 2 || start == 0 || size == 0 || (ulong)start + size > (ulong)output.Length) continue;
+            if (IntelEngineFirmwareInspector.IsUnallocatedPartition(entry) ||
+                (flags & 0x7F) == 2 || start == 0 || size == 0 || (ulong)start + size > (ulong)output.Length) continue;
             if (name == "FTPR") kept = [.. kept, .. entry];
             else output.Slice((int)start, (int)size).Fill(0xFF);
         }

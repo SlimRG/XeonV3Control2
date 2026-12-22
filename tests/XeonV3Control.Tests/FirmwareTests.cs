@@ -1085,4 +1085,18 @@ public sealed class FirmwareTests
         }
         Assert.Inconclusive("no ME image found in the dataset sample");
     }
+
+    [TestMethod]
+    public void UnallocatedPartitionSlotsAreRecognized()
+    {
+        byte[] allocated = new byte[0x20];
+        BitConverter.GetBytes(0x1000u).CopyTo(allocated, 8);
+        Assert.IsFalse(IntelEngineFirmwareInspector.IsUnallocatedPartition(allocated));
+        byte[] empty = new byte[0x20];
+        BitConverter.GetBytes(uint.MaxValue).CopyTo(empty, 8);
+        Assert.IsTrue(IntelEngineFirmwareInspector.IsUnallocatedPartition(empty));
+        byte[] erased = new byte[0x20];
+        Array.Fill(erased, byte.MaxValue);
+        Assert.IsTrue(IntelEngineFirmwareInspector.IsUnallocatedPartition(erased));
+    }
 }

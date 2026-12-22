@@ -102,6 +102,14 @@ public static class IntelEngineFirmwareInspector
 
     private static ReadOnlySpan<byte> ManifestTag => "$MN2"u8;
 
+    /// <summary>
+    /// An FPT slot that carries no partition: the offset is all ones or the entry is
+    /// erased. Shared by the parser and the cleaner so both agree on what to skip.
+    /// </summary>
+    internal static bool IsUnallocatedPartition(ReadOnlySpan<byte> entry) =>
+        entry.Length >= 0x20 &&
+        (BinaryPrimitives.ReadUInt32LittleEndian(entry[8..]) == uint.MaxValue || entry[31] == byte.MaxValue);
+
     public static IntelEngineFirmwareReport Inspect(
         ReadOnlySpan<byte> image,
         IReadOnlyList<FlashRegion> regions)
@@ -255,7 +263,7 @@ public static class IntelEngineFirmwareInspector
             uint start = BinaryPrimitives.ReadUInt32LittleEndian(entry[8..]);
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(entry[12..]);
             // Unallocated slots (e.g. ME 9 NV templates) may still specify a nominal size.
-            if (start == uint.MaxValue || entry[31] == byte.MaxValue)
+            if (IsUnallocatedPartition(entry))
             {
                 continue;
             }
