@@ -37,7 +37,8 @@ public sealed record IntelEnginePartition(string Name, string? Owner, long Offse
 /// has no independent version field. Offsets are relative to the Engine region.
 /// For Huffman modules, Offset refers to the shared LLUT, not individual compressed data.
 /// </summary>
-public sealed record IntelEngineModule(string Name, string Version, long HeaderOffset, long Offset);
+public sealed record IntelEngineModule(string Name, string Version, long HeaderOffset, long Offset,
+    long Size = 0, int Compression = 0);
 
 public sealed record IntelEngineFirmwareReport(
     bool RegionPresent,
@@ -335,7 +336,7 @@ public static class IntelEngineFirmwareInspector
                 return [];
             }
             result.Add(new IntelEngineModule(name, manifest.Version, boot.Offset + headerOffset,
-                boot.Offset + offset));
+                boot.Offset + offset, (long)size, (int)compression));
         }
         return result.AsReadOnly();
     }

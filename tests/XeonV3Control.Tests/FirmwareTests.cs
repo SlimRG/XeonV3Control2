@@ -220,8 +220,8 @@ public sealed class FirmwareTests
         Assert.AreEqual(IntelEngineFirmwareFamily.ManagementEngine, report.Family);
         Assert.AreEqual("9.1.37.1002", report.Version);
         Assert.AreEqual(2, report.ModuleCount);
-        Assert.AreEqual(new IntelEngineModule("ROMP", "9.1.37.1002", 0x390, 0x500), report.Modules[0]);
-        Assert.AreEqual(new IntelEngineModule("UPDATE", "9.1.37.1002", 0x3F0, 0x600), report.Modules[1]);
+        Assert.AreEqual(new IntelEngineModule("ROMP", "9.1.37.1002", 0x390, 0x500, 128, 1), report.Modules[0]);
+        Assert.AreEqual(new IntelEngineModule("UPDATE", "9.1.37.1002", 0x3F0, 0x600, 256, 2), report.Modules[1]);
         CollectionAssert.AreEqual(original, engine);
     }
 
@@ -899,6 +899,8 @@ public sealed class FirmwareTests
             BiosImage bios = BiosImageLoader.Analyze(source);
             IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
             if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            Assert.IsTrue(report.Modules.All(module => module.Size > 0));
+            Assert.IsTrue(report.Modules.All(module => module.Compression is 0 or 1 or 2));
             FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
             IntelEngineCleanPlan plan = IntelEngineCleaner.Plan(
                 source.AsSpan((int)region.Offset, (int)region.Length));
