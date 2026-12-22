@@ -43,6 +43,9 @@ public static class IntelEngineCleaner
             throw new InvalidDataException("The Engine region has no ME module directory.");
         if (report.Family != IntelEngineFirmwareFamily.ManagementEngine)
             throw new InvalidDataException("Only ME 9.x images are supported; SPS is not.");
+        // $FPT sits at 0 or after a 16-byte pre-header; the table offsets below
+        // are relative to it (me_cleaner uses the absolute form for the pre-header).
+        int fpt = engineRegion.StartsWith("$FPT"u8) ? 0 : 0x10;
         byte[] output = engineRegion.ToArray();
         // P1: never erase a range that an essential module occupies.
         (long Start, long End)[] essential = report.Modules
@@ -60,7 +63,7 @@ public static class IntelEngineCleaner
             Array.Fill(output, byte.MaxValue, (int)module.Offset, (int)module.Size);
         }
         RemoveHuffmanChunks(output, report);
-        CorrectFptPartitions(output);
+        CorrectFptPartitions(output, fpt);
         return output;
     }
 
@@ -125,14 +128,14 @@ public static class IntelEngineCleaner
 
     // me_cleaner.py:773-829: the table keeps only FTPR; every other allocated
     // partition is erased, the entry count is rewritten and the EFFS flag cleared.
-    private static void CorrectFptPartitions(Span<byte> output)
+    private static void CorrectFptPartitions(Span<byte> output, int fpt)
     {
-        uint entries = BitConverter.ToUInt32(output[0x14..]);
-        if (entries == 0 || 0x30 + (long)entries * 0x20 > output.Length) throw new InvalidDataException("Truncated $FPT table.");
+        uint entries = BitConverter.ToUInt32(output[(fpt + 4)..]);
+        if (entries == 0 || fpt + 0x20 + (long)entries * 0x20 > output.Length) throw new InvalidDataException("Truncated $FPT table.");
         byte[] kept = [];
         for (int index = 0; index < (int)entries; ++index)
         {
-            ReadOnlySpan<byte> entry = output.Slice(0x30 + index * 0x20, 0x20);
+            ReadOnlySpan<byte> entry = output.Slice(fpt + 0x20 + index * 0x20, 0x20);
             uint flags = BitConverter.ToUInt32(entry[0x1C..]);
             string name = System.Text.Encoding.ASCII.GetString(entry[..4]).TrimEnd('\0');
             uint start = BitConverter.ToUInt32(entry[8..]);
@@ -141,10 +144,10 @@ public static class IntelEngineCleaner
             if (name == "FTPR") kept = [.. kept, .. entry];
             else output.Slice((int)start, (int)size).Fill(0xFF);
         }
-        kept.CopyTo(output[0x30..]);
-        output.Slice(0x30 + kept.Length, (int)entries * 0x20 - kept.Length).Fill(0xFF);
-        BitConverter.TryWriteBytes(output[0x14..], (uint)(kept.Length / 0x20));
-        BitConverter.TryWriteBytes(output[0x24..], BitConverter.ToUInt32(output[0x24..]) & ~1u);
+        kept.CopyTo(output[(fpt + 0x20)..]);
+        output.Slice(fpt + 0x20 + kept.Length, (int)entries * 0x20 - kept.Length).Fill(0xFF);
+        BitConverter.TryWriteBytes(output[(fpt + 4)..], (uint)(kept.Length / 0x20));
+        BitConverter.TryWriteBytes(output[(fpt + 0x14)..], BitConverter.ToUInt32(output[(fpt + 0x14)..]) & ~1u);
         CorrectFptChecksum(output);
     }
 
