@@ -82,6 +82,10 @@ public static class IntelEngineCleaner
         // P1: bound the whole table with 64-bit arithmetic before indexing it.
         if (chunkCount == 0 || chunkSize == 0 || llut + 0x40 + (long)chunkCount * 4 > output.Length)
             throw new InvalidDataException("Invalid LLUT.");
+        // A corrupted chunk size would collapse every module range to chunk 0 and
+        // let the essential chunks be erased: it must be a sane power of two.
+        if ((chunkSize & (chunkSize - 1)) != 0 || chunkSize > (uint)output.Length)
+            throw new InvalidDataException("Invalid LLUT chunk size.");
         var starts = new uint[chunkCount];
         var ends = new uint[chunkCount];
         var nonzero = new List<uint> { (uint)streamEnd };

@@ -1082,6 +1082,10 @@ public sealed class FirmwareTests
             // A bogus address base pushes the essential module ranges out of bounds.
             corrupted.AsSpan(llut + 8, 4).Clear();
             Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(corrupted));
+            // A corrupted chunk size would collapse every range to chunk 0.
+            corrupted = original.ToArray();
+            corrupted.AsSpan(llut + 0x30, 4).Fill(0xFF);
+            Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(corrupted));
             return;
         }
         Assert.Inconclusive("no ME image found in the dataset sample");
