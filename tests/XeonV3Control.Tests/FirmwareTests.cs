@@ -91,6 +91,10 @@ public sealed class FirmwareTests
         Assert.AreEqual("3.1.3.72", image.IntelEngineFirmware.Version);
         CollectionAssert.Contains(image.IntelEngineFirmware.Evidence.ToArray(), "SPS FW Health");
         Assert.IsTrue(image.IntelEngineFirmware.Manifests.Count >= 2);
+        Assert.AreEqual(6, image.IntelEngineFirmware.PartitionCount);
+        Assert.AreEqual(new IntelEnginePartition("FTPR", null, 0x21000, 0x20000),
+            image.IntelEngineFirmware.Partitions.Single(partition => partition.Name == "FTPR"));
+        Assert.AreEqual(0, image.IntelEngineFirmware.ModuleCount);
     }
 
     [TestMethod]
@@ -116,6 +120,249 @@ public sealed class FirmwareTests
 
         Assert.IsFalse(report.RegionPresent);
         Assert.IsNull(report.RegionSha256);
+    }
+
+    [TestMethod]
+    [DataRow(0, 1)]
+    [DataRow(0x10, 2)]
+    public void IntelEnginePartitionTableReportsBoundedAllocatedPartitions(int fptOffset, int count)
+    {
+        byte[] engine = SyntheticIntelEngine(fptOffset, count);
+        byte[] original = (byte[])engine.Clone();
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0x3000);
+
+        Assert.IsTrue(report.RegionPresent);
+        Assert.AreEqual(new IntelEnginePartitionTable(fptOffset, 0x20, 0x10,
+            (byte)(fptOffset + 0x20), (uint)count), report.PartitionTable);
+        Assert.AreEqual(count, report.PartitionCount);
+        Assert.AreEqual(new IntelEnginePartition("FTPR", "OSID", 0x100, 0x800), report.Partitions[0]);
+        if (count == 2)
+        {
+            Assert.AreEqual(new IntelEnginePartition("MFS", "OSID", 0x900, 0x700), report.Partitions[1]);
+        }
+        CollectionAssert.AreEqual(original, engine);
+    }
+
+    [TestMethod]
+    public void IntelEnginePartitionTableSkipsUnallocatedSlots()
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(0x58), uint.MaxValue);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0);
+
+        Assert.AreEqual(2u, report.PartitionTable?.DeclaredPartitionCount);
+        Assert.AreEqual(1, report.PartitionCount);
+        Assert.AreEqual("FTPR", report.Partitions[0].Name);
+    }
+
+    [TestMethod]
+    [DataRow(0x13)]
+    [DataRow(0x2F)]
+    [DataRow(0x6F)]
+    [DataRow(0xFFF)]
+    public void TruncatedIntelEnginePartitionTableOrRegionFailsClosed(int length)
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine.AsSpan(0, length), 0);
+
+        Assert.IsNull(report.PartitionTable);
+        Assert.AreEqual(0, report.PartitionCount);
+        Assert.AreEqual(0, report.ModuleCount);
+    }
+
+    [TestMethod]
+    [DataRow(0x14, 0xFFFFFFFFu)] // Count exceeds table bounds.
+    [DataRow(0x18, 0x00302021u)] // Unsupported header and entry version.
+    [DataRow(0x18, 0x00101020u)] // Invalid header length.
+    [DataRow(0x58, 0xFFFFFFFEu)] // Overflowing offset.
+    [DataRow(0x5C, 0xFFFFFFFFu)] // Overflowing size.
+    [DataRow(0x58, 0x20u)] // Partition intersects FPT.
+    [DataRow(0x5C, 0u)] // Empty allocated partition.
+    public void CorruptIntelEnginePartitionTableFailsClosed(int offset, uint value)
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(offset), value);
+        UpdateSyntheticFptChecksum(engine, 0x10);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0);
+
+        Assert.IsTrue(report.RegionPresent);
+        Assert.IsNull(report.PartitionTable);
+        Assert.AreEqual(0, report.PartitionCount);
+        Assert.AreEqual(0, report.ModuleCount);
+    }
+
+    [TestMethod]
+    public void IntelEnginePartitionTableRejectsInvalidChecksum()
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        engine[0x1B] ^= 1;
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0);
+
+        Assert.IsNull(report.PartitionTable);
+        Assert.AreEqual(0, report.PartitionCount);
+        Assert.AreEqual(0, report.ModuleCount);
+    }
+
+    [TestMethod]
+    public void IntelMe9ModulesUseFtprManifestVersionAndRegionRelativeOffsets()
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        AddSyntheticMe9Modules(engine);
+        byte[] original = (byte[])engine.Clone();
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0x3000);
+
+        Assert.AreEqual(IntelEngineFirmwareFamily.ManagementEngine, report.Family);
+        Assert.AreEqual("9.1.37.1002", report.Version);
+        Assert.AreEqual(2, report.ModuleCount);
+        Assert.AreEqual(new IntelEngineModule("ROMP", "9.1.37.1002", 0x390, 0x500), report.Modules[0]);
+        Assert.AreEqual(new IntelEngineModule("UPDATE", "9.1.37.1002", 0x3F0, 0x600), report.Modules[1]);
+        CollectionAssert.AreEqual(original, engine);
+    }
+
+    [TestMethod]
+    [DataRow(0x118, 0xFFFFFFFFu)] // Manifest exceeds partition.
+    [DataRow(0x118, 0xB0u)] // Declared manifest truncates the module table.
+    [DataRow(0x120, 0xFFFFFFFFu)] // Excessive module count.
+    [DataRow(0x3F0, 0u)] // Damaged second module tag.
+    [DataRow(0x428, 0x800u)] // Offset outside FTPR.
+    [DataRow(0x430, 0xFFFFFFFFu)] // Compressed data exceeds FTPR.
+    [DataRow(0x500, 0u)] // Missing Huffman lookup table.
+    public void MalformedIntelMe9ModulesDoNotExposePartialInventory(int offset, uint value)
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        AddSyntheticMe9Modules(engine);
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(offset), value);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, 0);
+
+        Assert.AreEqual(2, report.PartitionCount);
+        Assert.AreEqual(0, report.ModuleCount);
+        Assert.AreEqual("9.1.37.1002", report.Version);
+    }
+
+    [TestMethod]
+    public void IntelEngineCatalogGroupsIdenticalRegionsAndRetainsSourceLocations()
+    {
+        byte[] engine = SyntheticIntelEngine(0x10, 2);
+        AddSyntheticMe9Modules(engine);
+        BiosImage source = BiosImageLoader.Analyze(Image(), "first.bin") with
+        {
+            IntelEngineFirmware = IntelEngineFirmwareInspector.InspectRegion(engine, 0x1000)
+        };
+        BiosImage duplicate = source with
+        {
+            FilePath = "second.bin",
+            IntelEngineFirmware = IntelEngineFirmwareInspector.InspectRegion(engine, 0x3000)
+        };
+        engine[^1] ^= 1;
+        BiosImage distinct = source with
+        {
+            FilePath = "third.bin",
+            IntelEngineFirmware = IntelEngineFirmwareInspector.InspectRegion(engine, 0x1000)
+        };
+        BiosImage absent = source with { IntelEngineFirmware = IntelEngineFirmwareReport.Empty };
+
+        var catalog = IntelEngineFirmwareCatalog.Create([source, duplicate, distinct, absent]);
+
+        Assert.HasCount(2, catalog);
+        var copies = catalog.Single(group => group.Key == source.IntelEngineFirmware.RegionSha256).ToArray();
+        CollectionAssert.AreEqual(new[] { "first.bin", "second.bin" }, copies.Select(entry => entry.SourcePath).ToArray());
+        CollectionAssert.AreEqual(new long[] { 0x1000, 0x3000 }, copies.Select(entry => entry.Firmware.RegionOffset).ToArray());
+        Assert.AreEqual(1, catalog.Single(group => group.Key == distinct.IntelEngineFirmware.RegionSha256).Count());
+    }
+
+    [TestMethod]
+    public async Task OptionalDatasetIntelMe9ImageHasRealPartitionAndModuleInventory()
+    {
+        string root = Environment.GetEnvironmentVariable("XEON_ME_DATASET_ROOT") ??
+            @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18";
+        string path = Path.Combine(root, "images",
+            "0307E5FFCE3A9981334D7EB19B13CAEED61AB8074212943438B4A423B5D2A9B8.24c");
+        if (!File.Exists(path))
+        {
+            Assert.Inconclusive("Optional ME 9.x dataset image is absent.");
+        }
+
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        IntelEngineFirmwareReport report = image.IntelEngineFirmware;
+
+        Assert.AreEqual(IntelEngineFirmwareFamily.ManagementEngine, report.Family);
+        Assert.AreEqual("9.1.37.1002", report.Version);
+        Assert.AreEqual(20u, report.PartitionTable?.DeclaredPartitionCount);
+        Assert.AreEqual(9, report.PartitionCount);
+        Assert.AreEqual(11, report.ModuleCount);
+        Assert.IsTrue(report.Partitions.All(partition => partition.Offset + partition.Size <= report.RegionLength));
+        Assert.IsTrue(report.Modules.Any(module => module.Name == "BUP"));
+    }
+
+    private static byte[] SyntheticIntelEngine(int fptOffset, int count)
+    {
+        byte[] engine = new byte[0x1000];
+        Span<byte> header = engine.AsSpan(fptOffset, 0x20);
+        "$FPT"u8.CopyTo(header);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[4..], (uint)count);
+        header[8] = 0x20;
+        header[9] = 0x10;
+        header[10] = (byte)(fptOffset + 0x20);
+        Span<byte> first = engine.AsSpan(fptOffset + 0x20, 0x20);
+        "FTPR"u8.CopyTo(first);
+        "OSID"u8.CopyTo(first[4..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(first[8..], 0x100);
+        BinaryPrimitives.WriteUInt32LittleEndian(first[12..], 0x800);
+        if (count == 2)
+        {
+            Span<byte> second = engine.AsSpan(fptOffset + 0x40, 0x20);
+            "MFS"u8.CopyTo(second);
+            "OSID"u8.CopyTo(second[4..]);
+            BinaryPrimitives.WriteUInt32LittleEndian(second[8..], 0x900);
+            BinaryPrimitives.WriteUInt32LittleEndian(second[12..], 0x700);
+        }
+        UpdateSyntheticFptChecksum(engine, fptOffset);
+        return engine;
+    }
+
+    private static void UpdateSyntheticFptChecksum(byte[] engine, int fptOffset)
+    {
+        engine[fptOffset + 0x0B] = 0;
+        int checksum = 0;
+        foreach (byte value in engine.AsSpan(0, fptOffset + 0x20))
+        {
+            checksum += value;
+        }
+        engine[fptOffset + 0x0B] = unchecked((byte)-checksum);
+    }
+
+    private static void AddSyntheticMe9Modules(byte[] engine)
+    {
+        Span<byte> ftpr = engine.AsSpan(0x100, 0x800);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[4..], 0x284 / 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[0x10..], 0x8086);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[0x18..], 0x350 / 4);
+        "$MN2"u8.CopyTo(ftpr[0x1C..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[0x20..], 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(ftpr[0x24..], 9);
+        BinaryPrimitives.WriteUInt16LittleEndian(ftpr[0x26..], 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(ftpr[0x28..], 37);
+        BinaryPrimitives.WriteUInt16LittleEndian(ftpr[0x2A..], 1002);
+        "FTPR"u8.CopyTo(ftpr[0x284..]);
+        Span<byte> first = ftpr.Slice(0x290, 0x60);
+        "$MMEROMP"u8.CopyTo(first);
+        BinaryPrimitives.WriteUInt32LittleEndian(first[0x38..], 0x400);
+        BinaryPrimitives.WriteUInt32LittleEndian(first[0x40..], 0x80);
+        BinaryPrimitives.WriteUInt32LittleEndian(first[0x50..], 0x10);
+        "LLUT"u8.CopyTo(ftpr[0x400..]);
+        Span<byte> second = ftpr.Slice(0x2F0, 0x60);
+        "$MMEUPDATE"u8.CopyTo(second);
+        BinaryPrimitives.WriteUInt32LittleEndian(second[0x38..], 0x500);
+        BinaryPrimitives.WriteUInt32LittleEndian(second[0x40..], 0x100);
+        BinaryPrimitives.WriteUInt32LittleEndian(second[0x50..], 0x20);
     }
 
     [TestMethod]
