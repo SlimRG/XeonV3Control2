@@ -1373,7 +1373,6 @@ static void TestDualSocketS3Rollback(void)
     for (size_t i = 0; i < F8dSockets; ++i) {
         assert(memcmp(cpus[i].Limits, stock[i], sizeof(stock[i])) == 0);
         // The rollback undid the S3 pass power writes; ReadyToBoot re-applied them.
-        fprintf(stderr, "socket %zu PowerCtl=%llx\n", i, (unsigned long long)cpus[i].PowerCtl);
         assert((cpus[i].PowerCtl & C1E_ENABLE) != 0);
     }
 }

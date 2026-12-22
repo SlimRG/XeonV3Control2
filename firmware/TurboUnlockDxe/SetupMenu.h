@@ -332,10 +332,21 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
     int mirrored = 0;
     for (size_t i = 0; i < count && !mirrored; ++i) {
         size_t size = 0;
-        if (hii->ExportPackageLists(hii, handles[i], &size, NULL) != EFI_BUFFER_TOO_SMALL || size == 0) continue;
+        EFI_STATUS status = hii->ExportPackageLists(hii, handles[i], &size, NULL);
+        if (status != EFI_BUFFER_TOO_SMALL || size == 0) {
+            // Some HII implementations reject the NULL-buffer size query.
+            size = 0x1000;
+        }
         void *buffer = NULL;
         if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
-        if (!EFI_ERROR(hii->ExportPackageLists(hii, handles[i], &size, buffer))) {
+        status = hii->ExportPackageLists(hii, handles[i], &size, buffer);
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            boot->FreePool(buffer);
+            buffer = NULL;
+            if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
+            status = hii->ExportPackageLists(hii, handles[i], &size, buffer);
+        }
+        if (!EFI_ERROR(status)) {
             HII_POLICY policies[5] = {0};
             if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
                 for (size_t p = 0; p < 3; ++p) {
@@ -371,10 +382,25 @@ static void SetupApplyIntelPolicies(EFI_SYSTEM_TABLE *system)
     if (mSetupBoot.Values.Enabled == 0 || mHiiDatabase == NULL ||
         system->BootServices == NULL || system->RuntimeServices == NULL) return;
     SETUP_SETTINGS updated = mSetupBoot;
-    if (!SetupPolicyFromHii(mHiiDatabase, system->BootServices, system->RuntimeServices, &updated)) return;
-    if (mSetupSource != SetupNvram) return;
-    if (!EFI_ERROR(system->RuntimeServices->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES,
-            sizeof(updated), &updated))) mSetupBoot = updated;
+    if (SetupPolicyFromHii(mHiiDatabase, system->BootServices, system->RuntimeServices, &updated)) {
+        if (mSetupSource == SetupNvram &&
+            !EFI_ERROR(system->RuntimeServices->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES,
+                sizeof(updated), &updated))) mSetupBoot = updated;
+    }
+    // Show the effective policy so the page reports what the driver actually uses.
+    CHAR16 text[96];
+    CHAR16 *out = Append(text, mSetupSource == SetupImage ? "BIOS image profile" :
+        mSetupSource == SetupNvram ? "UEFI" : "Invalid profile - review and save");
+    out = Append(out, " [T");
+    out = AppendNumber(out, mSetupBoot.TStates);
+    out = Append(out, " P");
+    out = AppendNumber(out, mSetupBoot.PowerTechnology);
+    out = Append(out, " F");
+    out = AppendNumber(out, mSetupBoot.PerfPLimit);
+    out = Append(out, " V");
+    out = AppendNumber(out, mSetupBoot.FivrEfficiency);
+    *Append(out, "]") = 0;
+    SetupSetText(SetupSourceToken, text);
 }
 
 static void SetupBootStatus(const BOOT_RESULT *result)
