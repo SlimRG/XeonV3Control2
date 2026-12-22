@@ -126,4 +126,18 @@ public sealed class AmiSetupPackageScannerTests
         Assert.IsFalse(AmiHii.TryReadOpcode([0x05], 0, out _, out _));            // missing length byte
         Assert.IsTrue(AmiHii.TryReadOpcode([0x05, 0x82, 0x00, 0x00], 0, out _, out bool opens) && opens);
     }
+
+    [TestMethod]
+    public async Task SetupDataReaderParsesTheSpfTables()
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        BiosImage bios = BiosImageLoader.Analyze(source);
+        AmiSetupDataReport report = AmiSetupDataReader.Read(source, bios);
+        Assert.AreEqual(200, report.PageCount, string.Join(" | ", report.Issues));
+        Assert.IsTrue(report.ControlCount > 6000, $"controls: {report.ControlCount}");
+        Assert.AreEqual(report.ControlCount, report.Controls.Count);
+        Assert.IsTrue(report.Controls.Any(item => item.QuestionId != 0 && item.FormSet != Guid.Empty));
+        Assert.AreEqual(0, report.Issues.Count, string.Join(" | ", report.Issues));
+    }
 }
