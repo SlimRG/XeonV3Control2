@@ -500,6 +500,8 @@ public sealed partial class MainWindow
                         TemporaryBiosArtifact.CpuPatchRemoval,
                     TurboCheckDriverMutation.None when setupPlan.UpdatesCStates =>
                         TemporaryBiosArtifact.TurboBoostPrepared,
+                    TurboCheckDriverMutation.None when setupPlan.UpdatesSetup =>
+                        TemporaryBiosArtifact.TurboBoostPrepared,
                     _ => throw new InvalidOperationException(setupPlan.Reason)
                 };
                 string setupDestination = temporary.NewBiosPath(setupArtifact);
