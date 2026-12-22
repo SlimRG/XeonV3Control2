@@ -65,14 +65,13 @@ typedef struct {
     char Signature[16];
     uint8_t TStates;        /* 0 = unchanged, 1 = disable, 2 = enable */
     uint8_t PowerTechnology; /* 0 = unchanged, 1 = Disable, 2 = Energy Efficient, 3 = Custom */
-    uint8_t GpuMask;         /* bit0 Turing, bit1 Ampere, bit2 Ada; 0 = all */
 } TURBO_POLICY;
 #ifdef TURBO_UNLOCK_TEST
-static volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0, 0};
+static volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
 #else
-static const volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0, 0};
+static const volatile TURBO_POLICY mTurboPolicy = {"SLIMRG_POLICY01", 0, 0};
 #endif
-_Static_assert(sizeof(TURBO_POLICY) == 19, "Turbo policy layout");
+_Static_assert(sizeof(TURBO_POLICY) == 18, "Turbo policy layout");
 static const SETUP_SETTINGS mSetupDefaults = {.Version = 2, .Values = {.Enabled = 1, .Pause = 10}, .PowerCtlPolicy = 1, .Epb = 1,
     .Workload = 3 /* 8-bit workload field: 3 = hardware hint 2, I/O sensitive */,
     .C1e = 2 /* disable, as the performance mod does */,

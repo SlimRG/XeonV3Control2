@@ -93,14 +93,6 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
-                    x:Name="GpuNavigationItem"
-                    IsEnabled="False"
-                    Visibility="Collapsed">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE7F4;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem
                     x:Name="TurboBoostNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
@@ -351,15 +343,6 @@
                                 </StackPanel>
                                 <InfoBar x:Name="ReBarNoticeBar" IsOpen="False" IsClosable="True" />
                                 <StackPanel x:Name="ReBarResults" Spacing="{StaticResource LayoutResultsSpacing}" />
-                            </StackPanel>
-
-                            <StackPanel
-                                x:Name="GpuPage"
-                                Visibility="Collapsed"
-                                Spacing="{StaticResource LayoutPageSpacing}">
-                                <TextBlock x:Name="GpuHeading" Style="{StaticResource PageHeadingTextStyle}" />
-                                <InfoBar x:Name="GpuNoticeBar" IsOpen="False" IsClosable="True" />
-                                <StackPanel x:Name="GpuResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
                             <StackPanel

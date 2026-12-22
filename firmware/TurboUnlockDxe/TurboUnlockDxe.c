@@ -2,7 +2,6 @@
 #include "SetupSettings.h"
 #include "VoltageMailbox.h"
 #include "BootBadge.h"
-#include "NvProbe.h"
 
 #define MSR_UNCORE_RATIO_LIMIT UINT32_C(0x620)
 #define MSR_TURBO_RATIO_LIMIT UINT32_C(0x1AD)
@@ -646,7 +645,7 @@ static CHAR16 *Append(CHAR16 *line, const char *value)
     return line;
 }
 
-static CHAR16 *AppendHex(CHAR16 *line, uint64_t value, size_t digits)
+static CHAR16 *AppendHex(CHAR16 *line, uint32_t value, size_t digits)
 {
     const char hex[] = "0123456789ABCDEF";
     while (digits != 0) *line++ = hex[(value >> (--digits * 4)) & 15];
@@ -765,12 +764,7 @@ typedef struct {
     int Applied;
 } BOOT_RESULT;
 
-static CHAR16 *AppendNvRegister(CHAR16 *out, NV_REGISTER reg)
-{
-    return reg.Available ? AppendHex(Append(out, "0x"), reg.Value, 8) : Append(out, "n/a");
-}
-
-static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV_PROBE *gpu, uint8_t pause)
+static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t pause)
 {
     const TOPOLOGY *topology = result->Topology;
     const char *error = result->Error;
@@ -959,52 +953,6 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, const NV
         *Append(out, "\r\n") = 0;
         displayed |= !EFI_ERROR(console->OutputString(console, line));
     }
-    if (gpu->Family != NULL) {
-        CHAR16 line[160];
-        CHAR16 *out = AppendHex(Append(line, "GPU: 10DE:"), gpu->Device, 4);
-        out = Append(Append(out, " "), gpu->Family);
-        if (gpu->NotSelected) {
-            out = Append(out, " (not selected)");
-        } else {
-            out = Append(out, " BAR0=");
-            out = gpu->Bar0 != 0 ? AppendHex(Append(out, "0x"), gpu->Bar0, 16) : Append(out, "n/a");
-            out = AppendNvRegister(Append(out, " PMC="), gpu->Pmc);
-            /* WPR2 bounds are separate raw LO/HI values. */
-            out = AppendNvRegister(Append(out, " WPR2="), gpu->Wpr2Lo);
-            out = AppendNvRegister(Append(out, "/"), gpu->Wpr2Hi);
-            out = AppendNvRegister(Append(out, " MMU_PLM="), gpu->MmuPlm);
-        }
-        *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
-        if (!gpu->NotSelected) {
-            out = Append(Append(line, "NV: FWSEC="), NvFwsecStatus(gpu));
-            out = Append(out, " WPR2=");
-            if (gpu->WprState == NvWprReadFailed || gpu->WprState == NvWprInaccessible ||
-                gpu->WprState == NvWprEmpty) out = Append(out, "n/a");
-            else {
-                out = AppendHex(Append(out, "0x"), gpu->WprStart, 10);
-                out = AppendHex(Append(out, "-0x"), gpu->WprEnd, 10);
-            }
-            out = Append(Append(Append(out, " ("), NvWprStatus(gpu->WprState)), ")");
-            /* Upstream loads the booter from an asset; there is no register
-               that identifies its presence or version without loading it. */
-            out = AppendNvRegister(Append(out, " BOOTER=n/a PLM="), gpu->FeatPlm);
-            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu)), ")");
-            out = Append(Append(out, " MMU="), NvMmuPlmStatus(gpu->MmuPlm));
-            out = Append(Append(out, " CLAIM="), NvClaimStatus(gpu));
-            *Append(out, "\r\n") = 0;
-            displayed |= !EFI_ERROR(console->OutputString(console, line));
-            out = AppendNvRegister(Append(line, "NV2: SS0="), gpu->FeatSs0);
-            out = AppendNvRegister(Append(out, " SS1="), gpu->FeatSs1);
-            out = AppendNvRegister(Append(out, " RD1="), gpu->FeatReadout1);
-            out = AppendNvRegister(Append(out, " PLM="), gpu->FeatPlm);
-            out = Append(Append(Append(out, " ("), NvFeatPlmStatus(gpu)), ")");
-            out = AppendNvRegister(Append(out, " OVR="), gpu->FeatOvr0);
-            out = AppendNvRegister(Append(out, "/"), gpu->FeatOvr8);
-            *Append(out, "\r\n") = 0;
-            displayed |= !EFI_ERROR(console->OutputString(console, line));
-        }
-    }
     if (displayed && pause != 0) system->BootServices->Stall((size_t)pause * 1000000);
 }
 
@@ -1031,7 +979,6 @@ static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, c
     for (size_t i = 0; result.Applied && i < topology->Count; ++i)
         result.Applied = topology->Sockets[i].Stage == Applied;
     SetupBootStatus(&result);
-    NV_PROBE gpu = NvProbe(system->BootServices, mTurboPolicy.GpuMask);
     if (mSetupBoot.Values.Display == DisplayCompact) {
         BADGE_STATUS badge = BadgeGood;
         if (mSetupSource == SetupInvalid) badge = BadgeFailed;
@@ -1040,7 +987,7 @@ static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, c
         else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
         if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
     } else {
-        Render(system, &result, &gpu, mSetupBoot.Values.Pause);
+        Render(system, &result, mSetupBoot.Values.Pause);
     }
 }
 

@@ -52,7 +52,6 @@ public sealed partial class MainWindow : Window
         SecureBoot,
         Drivers,
         ReBar,
-        Gpu,
         TurboBoost,
         Personalization,
         IntelMe,
@@ -144,7 +143,6 @@ public sealed partial class MainWindow : Window
         SetNavigationItemText(SecureBootNavigationItem, text["NavSecureBoot"]);
         SetNavigationItemText(DriversNavigationItem, text["NavDrivers"]);
         SetNavigationItemText(ReBarNavigationItem, text["NavReBar"]);
-        SetNavigationItemText(GpuNavigationItem, text["NavGpu"]);
         SetNavigationItemText(TurboBoostNavigationItem, text["NavTurboBoostUnlock"]);
         SetNavigationItemText(PersonalizationNavigationItem, text["NavPersonalization"]);
         SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"]);
@@ -168,7 +166,6 @@ public sealed partial class MainWindow : Window
         DriversSubtitle.Text = text["UefiDriversSubtitle"];
         ReBarHeading.Text = text["NavReBar"];
         ReBarSubtitle.Text = text["ReBarSubtitle"];
-        GpuHeading.Text = text["NavGpu"];
         TurboBoostHeading.Text = text["TurboBoostTitle"];
         TurboBoostSubtitle.Text = text["TurboBoostSubtitle"];
         TurboOverviewTab.Header = text["TurboOverviewTab"];
@@ -255,7 +252,6 @@ public sealed partial class MainWindow : Window
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
-                GpuNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
                 IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
@@ -357,7 +353,6 @@ public sealed partial class MainWindow : Window
                 AnalysisNavigationItem.Visibility != Visibility.Visible || SecureBootNavigationItem.Visibility != Visibility.Visible ||
                 DriversNavigationItem.Visibility != Visibility.Visible || TurboBoostNavigationItem.Visibility != Visibility.Visible ||
                 ReBarNavigationItem.Visibility != Visibility.Visible ||
-                GpuNavigationItem.Visibility != Visibility.Visible ||
                 PersonalizationNavigationItem.Visibility != Visibility.Visible ||
                 TpmNavigationItem.Visibility != Visibility.Visible || SaveNavigationItem.Visibility != Visibility.Visible ||
                 !AnalysisNavigationItem.IsEnabled || !SecureBootNavigationItem.IsEnabled || !DriversNavigationItem.IsEnabled ||
@@ -594,7 +589,6 @@ public sealed partial class MainWindow : Window
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
-                GpuNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
                 IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
@@ -604,7 +598,6 @@ public sealed partial class MainWindow : Window
                 AnalysisPage.Visibility == Visibility.Visible || SecureBootPage.Visibility == Visibility.Visible ||
                 DriversPage.Visibility == Visibility.Visible || TurboBoostPage.Visibility == Visibility.Visible ||
                 ReBarPage.Visibility == Visibility.Visible || ReBarResults.Children.Count != 0 ||
-                GpuPage.Visibility == Visibility.Visible || GpuResults.Children.Count != 0 ||
                 PersonalizationPage.Visibility == Visibility.Visible || IntelMePage.Visibility == Visibility.Visible ||
                 TpmPage.Visibility == Visibility.Visible ||
                 SavePage.Visibility == Visibility.Visible)
@@ -707,10 +700,6 @@ public sealed partial class MainWindow : Window
         else if (ReferenceEquals(args.SelectedItem, ReBarNavigationItem))
         {
             page = WorkspacePage.ReBar;
-        }
-        else if (ReferenceEquals(args.SelectedItem, GpuNavigationItem))
-        {
-            page = WorkspacePage.Gpu;
         }
         else if (ReferenceEquals(args.SelectedItem, TurboBoostNavigationItem))
         {
@@ -820,7 +809,7 @@ public sealed partial class MainWindow : Window
             page = activeImage is null ? WorkspacePage.Source : WorkspacePage.Analysis;
         }
 
-        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.ReBar or WorkspacePage.Gpu or
+        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.ReBar or
             WorkspacePage.TurboBoost or WorkspacePage.Personalization or WorkspacePage.IntelMe or WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
         {
             page = WorkspacePage.Source;
@@ -853,7 +842,6 @@ public sealed partial class MainWindow : Window
         SecureBootPage.Visibility = page == WorkspacePage.SecureBoot ? Visibility.Visible : Visibility.Collapsed;
         DriversPage.Visibility = page == WorkspacePage.Drivers ? Visibility.Visible : Visibility.Collapsed;
         ReBarPage.Visibility = page == WorkspacePage.ReBar ? Visibility.Visible : Visibility.Collapsed;
-        GpuPage.Visibility = page == WorkspacePage.Gpu ? Visibility.Visible : Visibility.Collapsed;
         TurboBoostPage.Visibility = page == WorkspacePage.TurboBoost ? Visibility.Visible : Visibility.Collapsed;
         PersonalizationPage.Visibility = page == WorkspacePage.Personalization ? Visibility.Visible : Visibility.Collapsed;
         IntelMePage.Visibility = page == WorkspacePage.IntelMe ? Visibility.Visible : Visibility.Collapsed;
@@ -880,7 +868,6 @@ public sealed partial class MainWindow : Window
                 WorkspacePage.SecureBoot => SecureBootNavigationItem,
                 WorkspacePage.Drivers => DriversNavigationItem,
                 WorkspacePage.ReBar => ReBarNavigationItem,
-                WorkspacePage.Gpu => GpuNavigationItem,
                 WorkspacePage.TurboBoost => TurboBoostNavigationItem,
                 WorkspacePage.Personalization => PersonalizationNavigationItem,
                 WorkspacePage.IntelMe => IntelMeNavigationItem,
@@ -926,7 +913,6 @@ public sealed partial class MainWindow : Window
         SecureBootNavigationItem.Visibility = imageNavigationVisibility;
         DriversNavigationItem.Visibility = imageNavigationVisibility;
         ReBarNavigationItem.Visibility = imageNavigationVisibility;
-        GpuNavigationItem.Visibility = imageNavigationVisibility;
         TurboBoostNavigationItem.Visibility = imageNavigationVisibility;
         PersonalizationNavigationItem.Visibility = imageNavigationVisibility;
         IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()
@@ -969,7 +955,6 @@ public sealed partial class MainWindow : Window
         SecureBootNavigationItem.IsEnabled = idle && imageAvailable;
         DriversNavigationItem.IsEnabled = idle && imageAvailable;
         ReBarNavigationItem.IsEnabled = idle && imageAvailable;
-        GpuNavigationItem.IsEnabled = idle && imageAvailable;
         TurboBoostNavigationItem.IsEnabled = idle && imageAvailable;
         PersonalizationNavigationItem.IsEnabled = idle && imageAvailable;
         IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion();
@@ -999,8 +984,6 @@ public sealed partial class MainWindow : Window
         DriversResults.Children.Clear();
         ReBarResults.Children.Clear();
         ReBarNoticeBar.IsOpen = false;
-        GpuResults.Children.Clear();
-        GpuNoticeBar.IsOpen = false;
         ClearTurboBoostDetails();
         PersonalizationResults.Children.Clear();
         IntelMeResults.Children.Clear();
@@ -1703,11 +1686,6 @@ public sealed partial class MainWindow : Window
             SetNotice(ReBarNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind == UiOperationKind.InstallingTurboBoostUnlock && currentPage == WorkspacePage.Gpu)
-        {
-            SetNotice(GpuNoticeBar, title, message, severity);
-            return;
-        }
         if (operationKind is UiOperationKind.RemovingForeignUnlock or
             UiOperationKind.PreparingTurboBoost or
             UiOperationKind.InstallingTurboBoostUnlock or
@@ -1909,8 +1887,6 @@ public sealed partial class MainWindow : Window
         DriversResults.Children.Clear();
         ReBarResults.Children.Clear();
         ReBarNoticeBar.IsOpen = false;
-        GpuResults.Children.Clear();
-        GpuNoticeBar.IsOpen = false;
         ClearTurboBoostDetails();
         PersonalizationResults.Children.Clear();
         IntelMeResults.Children.Clear();
@@ -2023,7 +1999,6 @@ public sealed partial class MainWindow : Window
         ShowSecureBootDetails(secureBootReport, image.ManagedSecureBoot is not null);
         ShowDriverDetails(image.UefiDrivers);
         ShowReBarDetails(image);
-        ShowGpuDetails(image);
         ShowTurboBoostDetails(image);
     }
 
