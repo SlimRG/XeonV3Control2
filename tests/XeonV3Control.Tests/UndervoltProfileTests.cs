@@ -196,6 +196,32 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(4)]
+    [DataRow(7)]
+    public void GpuMaskIsStoredAndRecognized(int mask)
+    {
+        byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;
+        byte[] driver = UndervoltFfsProfile.Customize(template, default, false, 0, default, gpuMask: (byte)mask);
+        Assert.IsTrue(AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(driver, default, out byte[] expanded,
+            out _, out _, out _));
+        int marker = expanded.AsSpan().IndexOf("SLIMRG_POLICY01\0"u8);
+        Assert.IsTrue(marker >= 0);
+        Assert.AreEqual((byte)mask, expanded[marker + 18]);
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognize(driver, template, default,
+            out _, out _, out _, out _, out var policy));
+        Assert.AreEqual((byte)mask, policy.GpuMask);
+
+        expanded[marker + 18] = 8;
+        byte[] invalid = AmiLzmaFfsEditor.RepackFinalGuidedSection(driver, expanded, default);
+        Assert.IsFalse(UndervoltFfsProfile.TryRecognize(invalid, template, default, out _));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            UndervoltFfsProfile.Customize(template, default, false, 0, default, gpuMask: 8));
+    }
+
+    [TestMethod]
     public void BootAppearanceHasStrictBoundsAndCannotMaskOtherDriverChanges()
     {
         byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;

@@ -157,15 +157,17 @@ internal static class UndervoltFfsProfile
     {
         int marker = stream.IndexOf(PolicyMagic);
         int offset = marker + PolicyMagic.Length;
-        return marker >= 0 && offset + 2 <= stream.Length && stream[offset..].IndexOf(PolicyMagic) < 0
+        return marker >= 0 && offset + 3 <= stream.Length && stream[offset..].IndexOf(PolicyMagic) < 0
             ? offset : -1;
     }
 
-    // The prepared ACPI T-States / Power Technology policy is carried in the driver image.
-    private static bool NormalizePolicy(Span<byte> stream, int offset)
+    // Older fingerprints cover the two-byte policy, including the untouched byte after it.
+    private static bool NormalizePolicy(Span<byte> stream, int offset,
+        out (byte TStates, byte PowerTechnology, byte GpuMask) policy, bool legacy = false)
     {
-        if (stream[offset] > 2 || stream[offset + 1] > 3) return false;
-        stream[offset] = stream[offset + 1] = 0;
+        policy = (stream[offset], stream[offset + 1], legacy ? (byte)0 : stream[offset + 2]);
+        if (policy.TStates > 2 || policy.PowerTechnology > 3 || policy.GpuMask > 7) return false;
+        stream.Slice(offset, legacy ? 2 : 3).Clear();
         return true;
     }
 
@@ -205,7 +207,7 @@ internal static class UndervoltFfsProfile
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, CancellationToken token) =>
         Customize(template, profile, false, 0, token);
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, bool powerCut, uint vccin,
-        CancellationToken token, TurboBootAppearance? appearance = null, byte tStates = 0, byte powerTechnology = 0)
+        CancellationToken token, TurboBootAppearance? appearance = null, byte tStates = 0, byte powerTechnology = 0, byte gpuMask = 0)
     {
         token.ThrowIfCancellationRequested();
         TurboBootAppearance display = appearance ?? TurboBootAppearance.Default;
@@ -216,16 +218,17 @@ internal static class UndervoltFfsProfile
             throw new ArgumentOutOfRangeException(nameof(vccin));
         if (tStates > 2) throw new ArgumentOutOfRangeException(nameof(tStates));
         if (powerTechnology > 3) throw new ArgumentOutOfRangeException(nameof(powerTechnology));
+        if (gpuMask > 7) throw new ArgumentOutOfRangeException(nameof(gpuMask));
         if (!profile.Enabled && !powerCut && display == TurboBootAppearance.Default &&
-            tStates == 0 && powerTechnology == 0) return template;
+            tStates == 0 && powerTechnology == 0 && gpuMask == 0) return template;
         if (!TryExpand(template, token, out byte[] expanded, out _, out _))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         int offset = ConfigOffset(expanded);
         if (offset < 0 || !expanded.AsSpan(offset, ConfigSize).SequenceEqual(new byte[ConfigSize]))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         int policy = PolicyOffset(expanded);
-        if ((tStates != 0 || powerTechnology != 0) &&
-            (policy < 0 || expanded[policy] != 0 || expanded[policy + 1] != 0))
+        if ((tStates != 0 || powerTechnology != 0 || gpuMask != 0) &&
+            (policy < 0 || expanded[policy] != 0 || expanded[policy + 1] != 0 || expanded[policy + 2] != 0))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         if (display != TurboBootAppearance.Default)
         {
@@ -242,11 +245,12 @@ internal static class UndervoltFfsProfile
         {
             expanded[policy] = tStates;
             expanded[policy + 1] = powerTechnology;
+            expanded[policy + 2] = gpuMask;
         }
         byte[] result = AmiLzmaFfsEditor.RepackFinalGuidedSection(template, expanded, token);
         if (!TryRecognize(result, template, token, out UndervoltProfile actual, out bool actualCut, out uint actualVccin,
-                out TurboBootAppearance actualDisplay) || actualDisplay != display ||
-            actual != profile || actualCut != powerCut || actualVccin != vccin)
+                out TurboBootAppearance actualDisplay, out var actualPolicy) || actualDisplay != display ||
+            actualPolicy != (tStates, powerTechnology, gpuMask) || actual != profile || actualCut != powerCut || actualVccin != vccin)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         return result;
     }
@@ -255,8 +259,16 @@ internal static class UndervoltFfsProfile
         TryRecognize(candidate, template, token, out profile, out _, out _, out _, allowLegacyOptions, legacySystemAgent);
     internal static bool TryRecognize(ReadOnlySpan<byte> candidate, byte[] template, CancellationToken token,
         out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
+        bool allowLegacyOptions = false, bool legacySystemAgent = false) =>
+        TryRecognize(candidate, template, token, out profile, out powerCut, out vccin, out appearance,
+            out _, allowLegacyOptions, legacySystemAgent);
+
+    internal static bool TryRecognize(ReadOnlySpan<byte> candidate, byte[] template, CancellationToken token,
+        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
+        out (byte TStates, byte PowerTechnology, byte GpuMask) policy,
         bool allowLegacyOptions = false, bool legacySystemAgent = false)
     {
+        policy = default;
         profile = default; powerCut = false; vccin = 0;
         appearance = TurboBootAppearance.Default;
         if (!TryExpand(candidate, token, out byte[] actual, out int offset, out int dataOffset) ||
@@ -273,7 +285,7 @@ internal static class UndervoltFfsProfile
         int displayOffset = AppearanceOffset(expected);
         if (displayOffset >= 0 && !NormalizeAppearance(actual, displayOffset, out appearance)) return false;
         int policyOffset = PolicyOffset(expected);
-        if (policyOffset >= 0 && !NormalizePolicy(actual, policyOffset)) return false;
+        if (policyOffset >= 0 && !NormalizePolicy(actual, policyOffset, out policy)) return false;
         if (!HasValidHeader(candidate) ||
             !TryNormalizeConfig(actual.AsSpan(config, ConfigSize), allowLegacyOptions, legacySystemAgent,
                 out UndervoltProfile parsed, out bool cut, out uint setpoint) ||
@@ -286,8 +298,14 @@ internal static class UndervoltFfsProfile
         => TryRecognizePreviousFingerprint(ffs, token, out profile, out _, out _, out _);
 
     internal static bool TryRecognizePreviousFingerprint(ReadOnlySpan<byte> ffs, CancellationToken token,
-        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance)
+        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance) =>
+        TryRecognizePreviousFingerprint(ffs, token, out profile, out powerCut, out vccin, out appearance, out _);
+
+    internal static bool TryRecognizePreviousFingerprint(ReadOnlySpan<byte> ffs, CancellationToken token,
+        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
+        out (byte TStates, byte PowerTechnology, byte GpuMask) policy)
     {
+        policy = default;
         profile = default;
         powerCut = false;
         vccin = 0;
@@ -303,7 +321,7 @@ internal static class UndervoltFfsProfile
         int displayOffset = AppearanceOffset(expanded);
         if (displayOffset >= 0 && !NormalizeAppearance(expanded, displayOffset, out appearance)) return false;
         int policyOffset = PolicyOffset(expanded);
-        if (policyOffset >= 0 && !NormalizePolicy(expanded, policyOffset)) return false;
+        if (policyOffset >= 0 && !NormalizePolicy(expanded, policyOffset, out policy, legacy: true)) return false;
 
         // Repacking changes the lengths, header checksum and potentially the erase polarity.
         byte[] header = ffs[..(guidedOffset + dataOffset)].ToArray();
@@ -323,7 +341,9 @@ internal static class UndervoltFfsProfile
                  "4EA8AE50C85033779E9F762410AD34261A718A68841B5CBC7BCBF56619C2DB84" or // v.38
                  "530CCD951D052F0141145F3E4579FC50FD8EF359177D21612C5638E390AA92CE" or // v.39
                  "87B4675005B4AE07072D260B99981F2824C2F8A9B54F1A2EA2ABFFBE6EBC7E4B" or // 94c27c0
-                 "90B80DF39D2B16E47F358FF7AED9F716C0E0044681323FC137813BB7F1FC105F")) // 6FA8F96F candidate
+                 "90B80DF39D2B16E47F358FF7AED9F716C0E0044681323FC137813BB7F1FC105F" or // 6FA8F96F candidate
+                 "698F74F8EDBBF4F8F17D45B022388F3667C3DB3C6A9D95AF13E17FCD8D00E8BC" or // before NVIDIA probe
+                 "F5539DAB0B828041FBF64B5F37CA7FB79718190AEF96A58E503C2C27D090A7F0")) // NVIDIA probe, before GPU mask
             return false;
         powerCut = cut;
         vccin = setpoint;

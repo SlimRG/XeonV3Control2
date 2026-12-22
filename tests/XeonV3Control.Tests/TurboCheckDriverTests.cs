@@ -777,6 +777,12 @@ public sealed class TurboCheckDriverTests
                 installed, customized, installedImage.Sha256, profile);
             Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(customizedImage));
             Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(customizedImage));
+            string gpuUpdated = Path.Combine(directory.FullName, "gpu-updated.bin");
+            BiosImage gpuImage = await TurboBoostUnlockImageUpdater.InstallFileAsync(
+                customized, gpuUpdated, customizedImage.Sha256, gpuMask: 4);
+            Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(gpuImage));
+            Assert.AreEqual((byte)4, TurboBoostUnlockImageUpdater.InstalledGpuMask(gpuImage));
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(gpuImage));
             BiosImage restored = await TurboBoostUnlockImageUpdater.RemoveFileAsync(customized, removed, customizedImage.Sha256);
             Assert.AreEqual(preparedImage.Sha256, restored.Sha256);
             Assert.IsTrue(TurboCheckDriverImageUpdater.CanRemove(restored));
