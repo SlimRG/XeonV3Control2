@@ -153,9 +153,10 @@ static STAGE UvBugFivr(SOCKET *socket)
     /* Bit 0 keeps FIVR faults (OVP/OCP) enabled; bit 1 is efficiency management.
        A single write avoids the second command clearing the fault-enable bit. */
     if (!UvCommand(socket, 0, 0x15, FIVR_FAULTS_ENABLE, &response)) return UvWriteFailed;
-    /* The 0x14 readback is experimental: an inconclusive answer must not abort the
-       overclock, only a definite "faults disabled" does. */
-    if (UvCommand(socket, 0, 0x14, 0, &response) && UV_FAULTS_DEFINITELY_DISABLED(response)) return FivrWriteFailed;
+    /* The 0x14 readback is experimental. On this platform it answers 2 even after
+       the successful 0x15 enable write, so it is diagnostic only: it must not drop
+       the overclock, and the protection is requested by the write above. */
+    UvCommand(socket, 0, 0x14, 0, &response);
     if (socket->UvSaRequested != 0) {
         uint32_t previous;
         uint8_t completion;

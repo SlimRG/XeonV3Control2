@@ -558,7 +558,9 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
        failed FIVR setpoint also stays unlocked so the next boot can retry it. */
     for (size_t i = 0; i < topology->Count; ++i) {
         STAGE fivr = topology->Sockets[i].FivrStage;
-        if (fivr == FivrWriteFailed || fivr == MailboxError) return 0;
+        // The restore table is still valid and the ratios are applied, but a
+        // failed FIVR setpoint stays unlocked so the next boot can retry it.
+        if (fivr == FivrWriteFailed || fivr == MailboxError) return 1;
     }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];

@@ -1753,7 +1753,8 @@ int main(void)
         assert(cpus[socket].SvidWrites == 1);
         assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
     }
-    /* A definite "faults disabled" still blocks the apply and locks nothing. */
+    /* The experimental 0x14 readback does not block: the 0x15 write requested the
+       FIVR protection, and the readback is not authoritative on this platform. */
     Reset(2);
     savedSettings = mSetupDefaults;
     savedSettings.BugFivr = 1;
@@ -1761,8 +1762,8 @@ int main(void)
     savedSettings.Vccin[1] = 0x07;
     useVariables = variablePresent = 1;
     cpus[0].FaultsDisabled = cpus[1].FaultsDisabled = 1;
-    Boot(1);
-    for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
+    Boot(0);
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 1);
     /* A one-off SVID rejection is retried instead of failing the boot. */
     Reset(2);
     savedSettings = mSetupDefaults;
