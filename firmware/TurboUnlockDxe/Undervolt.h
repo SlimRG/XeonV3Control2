@@ -196,6 +196,20 @@ static STAGE UvLockUncore(SOCKET *socket)
     }
     return Applied;
 }
+static int UvFivrRestore(SOCKET *socket)
+{
+    static const uint32_t fivrDomains[3] = {2, 0, 3};
+    int ok = 1;
+    if (!socket->UvFivrChanged) return 1;
+    for (size_t i = 0; i < 3; ++i) {
+        uint32_t response;
+        if (!UvCommand(NULL, fivrDomains[i], 0x11, socket->UvFivrPrevious[i], &response) ||
+            !UvCommand(NULL, fivrDomains[i], 0x10, 0, &response) ||
+            ((response ^ socket->UvFivrPrevious[i]) & UV_VERIFY_MASK) != 0) ok = 0;
+    }
+    socket->UvFivrChanged = 0;
+    return ok;
+}
 static int UvRestore(SOCKET *socket)
 {
     // A restore attempt must not replace the original failure in the report.
@@ -224,17 +238,7 @@ static int UvRestore(SOCKET *socket)
     }
     socket->UvSaChanged = 0;
     // Undo the Bug FIVR domain overrides last, so the original values win.
-    static const uint32_t fivrDomains[3] = {2, 0, 3};
-    if (socket->UvFivrChanged) {
-        // Restore SA last, after both writes that can disturb it.
-        for (size_t i = 0; i < 3; ++i) {
-            uint32_t response;
-            if (!UvCommand(NULL, fivrDomains[i], 0x11, socket->UvFivrPrevious[i], &response) ||
-                !UvCommand(NULL, fivrDomains[i], 0x10, 0, &response) ||
-                ((response ^ socket->UvFivrPrevious[i]) & UV_VERIFY_MASK) != 0) ok = 0;
-        }
-        socket->UvFivrChanged = 0;
-    }
+    if (!UvFivrRestore(socket)) ok = 0;
     return ok;
 }
 static STAGE UvApply(SOCKET *socket)

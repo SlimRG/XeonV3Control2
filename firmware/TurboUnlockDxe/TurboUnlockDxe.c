@@ -32,6 +32,7 @@ typedef struct {
     uint8_t UvFailureDomain, UvCompletion, UvFailureCommand;
     UV_COMMAND_STATUS UvFailure;
     uint8_t UvBugFivr, SvidAttempted;
+    STAGE FivrStage;
     uint8_t SvidResetRequested;
     uint32_t UvVccin;
     uint8_t UvUncoreChanged;
@@ -316,7 +317,17 @@ static void EFIAPI ApplySocket(void *context)
     if (socket->UvBugFivr) {
         socket->Stage = UvBugFivr(socket);
         if (socket->Stage == UvWriteFailed) socket->Stage = FivrWriteFailed;
-        if (socket->Stage != Applied) return;
+        socket->FivrStage = socket->Stage;
+        if (socket->Stage != Applied) {
+            // Restore the FIVR domains. A rejected SVID setpoint must not drop the
+            // overclock, but a definite "faults disabled" is a safety stop.
+            int continueAfter = socket->Stage == FivrWriteFailed && socket->UvFailure != UvCommandOk;
+            if (!UvFivrRestore(socket)) {
+                socket->Stage = RestoreFailed;
+                return;
+            }
+            if (!continueAfter) return;
+        }
     }
     socket->Stage = UvApply(socket);
     if (socket->Stage != Applied) return;
@@ -415,6 +426,7 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             socket->Changed = 0;
             socket->UvChanged = 0;
             socket->UvFailure = UvCommandOk;
+            socket->FivrStage = NotRun;
             socket->UvUncoreChanged = 0;
             socket->Stage = NotRun;
             socket->Apply = socket->Restore = NotRun;
@@ -542,7 +554,12 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
     }
     /* OC Lock on every socket only after all of them applied: the lock is
        one-way until a power cycle and would block rollback. A reachability pass
-       first: a dispatch failure must not leave an earlier socket locked. */
+       first: a dispatch failure must not leave an earlier socket locked. A
+       failed FIVR setpoint also stays unlocked so the next boot can retry it. */
+    for (size_t i = 0; i < topology->Count; ++i) {
+        STAGE fivr = topology->Sockets[i].FivrStage;
+        if (fivr == FivrWriteFailed || fivr == MailboxError) return 0;
+    }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, ReachSocket);
@@ -868,7 +885,8 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
     int showFivr = 0;
     for (size_t i = 0; error == NULL && i < topology->Count; ++i) {
         const SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (socket->UvBugFivr || socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) showFivr = 1;
+        if (socket->UvBugFivr || socket->FivrStage == FivrWriteFailed || socket->FivrStage == MailboxError ||
+            socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) showFivr = 1;
     }
     if (showFivr) {
         CHAR16 line[256];
@@ -876,13 +894,14 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
         int first = 1;
         for (size_t i = 0; i < topology->Count; ++i) {
             const SOCKET *socket = &topology->Sockets[topology->Order[i]];
-            if (!socket->UvBugFivr && socket->Stage != FivrWriteFailed && socket->Stage != MailboxError) continue;
+            STAGE fivr = socket->FivrStage != NotRun ? socket->FivrStage : socket->Stage;
+            if (!socket->UvBugFivr && fivr != FivrWriteFailed && fivr != MailboxError) continue;
             if (!first) out = Append(out, " / ");
             first = 0;
             out = Append(out, "CPU");
             out = AppendNumber(out, (uint32_t)i);
             *out++ = ' ';
-            if (socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) {
+            if (fivr == FivrWriteFailed || fivr == MailboxError) {
                 switch (socket->UvFailure) {
                     case UvCommandOk: out = Append(out, "faults unverified"); break;
                     case UvRejected:
@@ -895,11 +914,11 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
                     case UvBusyAfter: out = Append(out, "timeout"); break;
                     default: out = Append(out, ActivationStatus(socket->Stage)); break;
                 }
-            } else if (socket->Stage == Applied) {
+            } else if (fivr == Applied) {
                 out = Append(out, "ok 0x");
                 out = AppendHex(out, socket->UvVccin, 3);
             } else {
-                out = AppendActivation(out, socket, socket->Stage);
+                out = AppendActivation(out, socket, fivr);
             }
         }
         *Append(out, "\r\n") = 0;
