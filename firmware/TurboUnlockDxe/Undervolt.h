@@ -140,9 +140,13 @@ static STAGE UvBugFivr(SOCKET *socket)
         !UvCommand(socket, 2, 0x01, 0, &caps2)) return MailboxError;
     static const uint32_t fivrDomains[3] = {2, 0, 3};
     for (size_t i = 0; i < 3; ++i) {
-        uint8_t completion;
-        if (UvExchange(fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i], &completion) != UvCommandOk)
-            return UvWriteFailed;
+        uint8_t completion = 0;
+        UV_COMMAND_STATUS status = UvExchange(fivrDomains[i], 0x10, 0, &socket->UvFivrPrevious[i], &completion);
+        // Record the command so the report names the failing FIVR step.
+        socket->UvFailure = status;
+        socket->UvFailureCommand = 0x10;
+        socket->UvCompletion = completion;
+        if (status != UvCommandOk) return UvWriteFailed;
     }
     socket->UvFivrChanged = 1; // a rollback must restore these domains
     if (!UvCommand(socket, 2, 0x11, UINT32_C(0xFEA00000) | (caps2 & 0xFF), &response) ||
