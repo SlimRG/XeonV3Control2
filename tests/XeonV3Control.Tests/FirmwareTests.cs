@@ -1086,6 +1086,10 @@ public sealed class FirmwareTests
             corrupted = original.ToArray();
             corrupted.AsSpan(llut + 0x30, 4).Fill(0xFF);
             Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(corrupted));
+            // A plausible but wrong power of two is rejected by the geometry check.
+            corrupted = original.ToArray();
+            BitConverter.GetBytes(0x400000u).CopyTo(corrupted, llut + 0x30);
+            Assert.ThrowsExactly<InvalidDataException>(() => IntelEngineCleaner.Clean(corrupted));
             return;
         }
         Assert.Inconclusive("no ME image found in the dataset sample");

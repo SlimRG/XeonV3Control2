@@ -103,6 +103,7 @@ public static class IntelEngineCleaner
             ends[index] = position < 0 || position + 1 == nonzero.Count ? 0 : nonzero[position + 1];
         }
         var unremovable = new List<(uint Start, uint End)>();
+        long maxModuleEnd = 0;
         foreach (IntelEngineModule module in report.Modules)
         {
             if (module.Compression != 1) continue;
@@ -117,6 +118,7 @@ public static class IntelEngineCleaner
                     throw new InvalidDataException($"The essential module {module.Name} is below the LLUT address base.");
                 continue;
             }
+            maxModuleEnd = Math.Max(maxModuleEnd, (long)moduleBase - addressBase + moduleSize);
             int firstChunk = (int)((moduleBase - addressBase) / chunkSize);
             int lastChunk = firstChunk + (int)(moduleSize / chunkSize);
             if (!EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
@@ -126,6 +128,18 @@ public static class IntelEngineCleaner
                 throw new InvalidDataException($"The essential module {module.Name} has an invalid chunk range.");
             for (int chunk = firstChunk; chunk <= lastChunk; ++chunk)
                 if (starts[chunk] != 0) unremovable.Add((starts[chunk], ends[chunk]));
+        }
+        // The chunk size must agree with the module geometry: with D = max(d + m)
+        // and J = highest nonzero chunk, ceil(D / N) <= S <= floor((D - 1) / J).
+        int lastNonzero = -1;
+        for (int index = 0; index < (int)chunkCount; ++index)
+            if (starts[index] != 0) lastNonzero = index;
+        if (maxModuleEnd > 0 && lastNonzero > 0)
+        {
+            long minimum = (maxModuleEnd + chunkCount - 1) / chunkCount;
+            long maximum = (maxModuleEnd - 1) / lastNonzero;
+            if (chunkSize < minimum || chunkSize > maximum)
+                throw new InvalidDataException("The LLUT chunk size is inconsistent with the module layout.");
         }
         for (int index = 0; index < (int)chunkCount; ++index)
         {
