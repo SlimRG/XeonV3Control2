@@ -106,7 +106,13 @@ public static class IntelEngineCleaner
             if (header < 0 || header > output.Length - 0x60) continue;
             uint moduleBase = BitConverter.ToUInt32(output[(header + 0x34)..]);
             uint moduleSize = BitConverter.ToUInt32(output[(header + 0x3C)..]);
-            if (moduleBase < addressBase) continue;
+            if (moduleBase < addressBase)
+            {
+                // Fail closed for essential modules: their chunks must never be erased.
+                if (EssentialModules.Contains(module.Name, StringComparer.Ordinal))
+                    throw new InvalidDataException($"The essential module {module.Name} is below the LLUT address base.");
+                continue;
+            }
             int firstChunk = (int)((moduleBase - addressBase) / chunkSize);
             int lastChunk = firstChunk + (int)(moduleSize / chunkSize);
             if (!EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
@@ -163,9 +169,13 @@ public static class IntelEngineCleaner
     {
         if (header.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(header));
         // The checksum byte is $FPT + 0xB: 0x0B without a pre-header, 0x1B with it.
-        int checksum = header.StartsWith("$FPT"u8) ? 0x0B : 0x1B;
+        bool direct = header.StartsWith("$FPT"u8);
+        int checksum = direct ? 0x0B : 0x1B;
+        // Without a pre-header the parser validates the 0x20-byte header;
+        // me_cleaner sums 0x30 bytes for the pre-header layout.
+        int length = direct ? 0x20 : 0x30;
         int sum = 0;
-        for (int index = 0; index < 0x30; ++index)
+        for (int index = 0; index < length; ++index)
             if (index != checksum) sum += header[index];
         return (byte)((0x100 - (sum & 0xFF)) & 0xFF);
     }
@@ -174,7 +184,8 @@ public static class IntelEngineCleaner
     public static void CorrectFptChecksum(Span<byte> region)
     {
         if (region.Length < 0x30) throw new ArgumentException("The $FPT header is shorter than 0x30 bytes.", nameof(region));
-        int checksum = region.StartsWith("$FPT"u8) ? 0x0B : 0x1B;
+        bool direct = region.StartsWith("$FPT"u8);
+        int checksum = direct ? 0x0B : 0x1B;
         region[checksum] = 0;
         region[checksum] = FptHeaderChecksum(region);
     }

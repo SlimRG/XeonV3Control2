@@ -935,7 +935,8 @@ public sealed class FirmwareTests
         header[0x10] = 0x12;
         header[0x0B] = 0xAB; // stale value must be replaced ($FPT is at 0 here)
         IntelEngineCleaner.CorrectFptChecksum(header);
-        Assert.AreEqual(0, header.Aggregate(0, (sum, value) => (sum + value) & 0xFF));
+        // $FPT at 0: the checksum covers the 0x20-byte header.
+        Assert.AreEqual(0, header.AsSpan(0, 0x20).ToArray().Aggregate(0, (sum, value) => (sum + value) & 0xFF));
         byte corrected = header[0x0B];
         IntelEngineCleaner.CorrectFptChecksum(header);
         Assert.AreEqual(corrected, header[0x0B]);
