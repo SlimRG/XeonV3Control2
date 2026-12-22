@@ -53,8 +53,67 @@ public static class IntelEngineCleaner
                 throw new InvalidDataException($"The module {module.Name} is outside the Engine region.");
             Array.Fill(output, byte.MaxValue, (int)module.Offset, (int)module.Size);
         }
+        RemoveHuffmanChunks(output, report);
         CorrectFptPartitions(output);
         return output;
+    }
+
+    // me_cleaner.py:130-153, 185-243: Huffman modules share one compressed stream
+    // described by the LLUT. Chunks used by essential modules stay, the rest is erased.
+    private static void RemoveHuffmanChunks(Span<byte> output, IntelEngineFirmwareReport report)
+    {
+        IntelEngineModule? huffman = report.Modules.FirstOrDefault(module => module.Compression == 1);
+        if (huffman is null) return;
+        int llut = (int)huffman.Offset;
+        if (llut < 0 || llut > output.Length - 0x40) throw new InvalidDataException("The LLUT is outside the Engine region.");
+        uint chunkCount = BitConverter.ToUInt32(output[(llut + 4)..]);
+        ulong streamEnd = BitConverter.ToUInt32(output[(llut + 0x10)..]) + (ulong)BitConverter.ToUInt32(output[(llut + 0x14)..]);
+        uint chunkSize = BitConverter.ToUInt32(output[(llut + 0x30)..]);
+        uint addressBase = BitConverter.ToUInt32(output[(llut + 8)..]) + 0x10000000;
+        if (chunkCount == 0 || chunkSize == 0 || chunkCount > (uint)(output.Length - llut - 0x40) / 4)
+            throw new InvalidDataException("Invalid LLUT.");
+        var starts = new uint[chunkCount];
+        var ends = new uint[chunkCount];
+        var nonzero = new List<uint> { (uint)streamEnd };
+        for (int index = 0; index < (int)chunkCount; ++index)
+        {
+            ReadOnlySpan<byte> chunk = output.Slice(llut + 0x40 + index * 4, 4);
+            uint start = chunk[3] == 0x80 ? 0 : (uint)(chunk[0] | chunk[1] << 8 | chunk[2] << 16);
+            starts[index] = start;
+            if (start != 0) nonzero.Add(start);
+        }
+        nonzero.Sort();
+        for (int index = 0; index < (int)chunkCount; ++index)
+        {
+            int position = starts[index] == 0 ? -1 : nonzero.IndexOf(starts[index]);
+            ends[index] = position < 0 || position + 1 == nonzero.Count ? 0 : nonzero[position + 1];
+        }
+        var unremovable = new List<(uint Start, uint End)>();
+        foreach (IntelEngineModule module in report.Modules)
+        {
+            if (module.Compression != 1) continue;
+            int header = (int)module.HeaderOffset;
+            if (header < 0 || header > output.Length - 0x60) continue;
+            uint moduleBase = BitConverter.ToUInt32(output[(header + 0x34)..]);
+            uint moduleSize = BitConverter.ToUInt32(output[(header + 0x3C)..]);
+            if (moduleBase < addressBase) continue;
+            int firstChunk = (int)((moduleBase - addressBase) / chunkSize);
+            int lastChunk = firstChunk + (int)(moduleSize / chunkSize);
+            if (firstChunk < 0 || lastChunk >= (int)chunkCount ||
+                !EssentialModules.Contains(module.Name, StringComparer.Ordinal)) continue;
+            for (int chunk = firstChunk; chunk <= lastChunk; ++chunk)
+                if (starts[chunk] != 0) unremovable.Add((starts[chunk], ends[chunk]));
+        }
+        for (int index = 0; index < (int)chunkCount; ++index)
+        {
+            if (starts[index] == 0 || ends[index] <= starts[index]) continue;
+            bool keep = unremovable.Any(item =>
+                (item.Start <= starts[index] && starts[index] < item.End) ||
+                (item.Start < ends[index] && ends[index] <= item.End));
+            if (keep) continue;
+            int end = (int)Math.Min(ends[index], (uint)output.Length);
+            if (end > starts[index]) output.Slice((int)starts[index], end - (int)starts[index]).Fill(0xFF);
+        }
     }
 
     // me_cleaner.py:773-829: the table keeps only FTPR; every other allocated

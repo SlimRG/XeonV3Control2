@@ -968,4 +968,47 @@ public sealed class FirmwareTests
         }
         Assert.Inconclusive("no ME image found in the dataset sample");
     }
+
+    [TestMethod]
+    public void CleanMatchesTheOriginalMeCleaner()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        const string script = @"D:\Experiments\XeonV3Control2\work\reference\me_cleaner\me_cleaner.py";
+        if (!Directory.Exists(dataset) || !File.Exists(script)) Assert.Inconclusive("dataset or me_cleaner.py not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(10))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            int offset = (int)region.Offset, length = (int)region.Length;
+            byte[] actual = IntelEngineCleaner.Clean(source.AsSpan(offset, length));
+            string temp = Path.Combine(Path.GetTempPath(), "me-parity-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                string input = Path.Combine(temp, "in.bin"), output = Path.Combine(temp, "out.bin");
+                File.WriteAllBytes(input, source);
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "python", $"\"{script}\" -O \"{output}\" \"{input}\"")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                })!;
+                process.WaitForExit();
+                Assert.AreEqual(0, process.ExitCode, "me_cleaner.py failed");
+                byte[] expected = File.ReadAllBytes(output).AsSpan(offset, length).ToArray();
+                int first = Enumerable.Range(0, expected.Length).FirstOrDefault(index => expected[index] != actual[index], -1);
+                Assert.AreEqual(-1, first, $"first difference at region offset 0x{first:X}");
+            }
+            finally
+            {
+                Directory.Delete(temp, true);
+            }
+            return;
+        }
+        Assert.Inconclusive("no ME image found in the dataset sample");
+    }
 }
