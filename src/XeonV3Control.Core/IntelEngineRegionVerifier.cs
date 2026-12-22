@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Security.Cryptography;
+
 namespace XeonV3Control.Core;
 
 /// <summary>Result of validating a candidate ME region before it may be written.</summary>
@@ -35,11 +38,38 @@ public static class IntelEngineRegionVerifier
         }
         if (report.Family == IntelEngineFirmwareFamily.ManagementEngine)
         {
+            IntelEnginePartition? ftpr = report.Partitions.FirstOrDefault(partition => partition.Name == "FTPR");
+            if (ftpr is null || !VerifyManifestSignature(region, (int)ftpr.Offset))
+                issues.Add("The FTPR manifest signature is invalid.");
             if (report.ModuleCount == 0) issues.Add("The FTPR module directory is missing.");
             if (!report.Modules.Any(module => module.Name == "BUP"))
                 issues.Add("The BUP module needed to boot ME is missing.");
             if (string.IsNullOrEmpty(report.Version)) issues.Add("The ME version is missing.");
         }
         return new IntelEngineVerification(issues.Count == 0, report, issues);
+    }
+
+    // Same check as me_cleaner.py:247-264: the RSA-decrypted signature must end
+    // with the SHA-256 of the manifest header and body.
+    private static bool VerifyManifestSignature(ReadOnlySpan<byte> region, int ftpr)
+    {
+        const int headerBytes = 0x80, keyBytes = 0x100;
+        if (ftpr < 0 || ftpr > region.Length - (headerBytes + keyBytes + 4 + keyBytes)) return false;
+        ReadOnlySpan<byte> header = region.Slice(ftpr, headerBytes);
+        BigInteger modulus = new(region.Slice(ftpr + headerBytes, keyBytes), isUnsigned: true, isBigEndian: false);
+        uint exponent = BitConverter.ToUInt32(region[(ftpr + headerBytes + keyBytes)..]);
+        BigInteger signature = new(region.Slice(ftpr + headerBytes + keyBytes + 4, keyBytes), isUnsigned: true, isBigEndian: false);
+        long headerLength = (long)BitConverter.ToUInt32(header[4..]) * 4;
+        long manifestLength = (long)BitConverter.ToUInt32(header[0x18..]) * 4;
+        if (modulus.IsZero || exponent == 0 || headerLength < headerBytes ||
+            manifestLength > region.Length - ftpr || headerLength > manifestLength) return false;
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(header);
+        hash.AppendData(region.Slice(ftpr + (int)headerLength, (int)(manifestLength - headerLength)));
+        string digest = Convert.ToHexString(hash.GetHashAndReset());
+        BigInteger decrypted = BigInteger.ModPow(signature, exponent, modulus);
+        string decryptedHex = Convert.ToHexString(
+            decrypted.ToByteArray(isUnsigned: true, isBigEndian: true)).TrimStart('0');
+        return decryptedHex.EndsWith(digest, StringComparison.OrdinalIgnoreCase);
     }
 }
