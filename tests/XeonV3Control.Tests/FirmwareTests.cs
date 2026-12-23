@@ -1292,6 +1292,44 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void WritePlannerAcceptsADifferentValidEngineAsUpdate()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        var first = new Dictionary<IntelEngineFirmwareFamily, byte[]>();
+        var second = new Dictionary<IntelEngineFirmwareFamily, byte[]>();
+        foreach (string file in Directory.GetFiles(dataset, "*.bin"))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            IntelEngineFirmwareFamily family = report.Family;
+            if (family is not (IntelEngineFirmwareFamily.ManagementEngine or
+                IntelEngineFirmwareFamily.ServerPlatformServices) || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] bytes = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            if (!first.TryGetValue(family, out byte[]? current))
+            {
+                first[family] = bytes;
+            }
+            else if (bytes.Length == current.Length &&
+                     !bytes.AsSpan().SequenceEqual(current) &&
+                     !second.ContainsKey(family))
+            {
+                second[family] = bytes;
+            }
+            if (second.Count == 2) break;
+        }
+        if (second.Count != 2) Assert.Inconclusive("no two distinct Engine images per family in the dataset");
+        foreach ((IntelEngineFirmwareFamily family, byte[] target) in second)
+        {
+            IntelEngineWritePlan plan = IntelEngineWritePlanner.Plan(first[family], target);
+            Assert.IsTrue(plan.CanWrite, $"{family}: {string.Join("; ", plan.Issues)}");
+            CollectionAssert.AreEqual(target, plan.Target);
+        }
+    }
+
+    [TestMethod]
     public void WritePlannerPreparesACleanedSpsRegion()
     {
         const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
