@@ -360,6 +360,17 @@ def main() -> int:
             str(qr_obj),
         )
         objects.append(str(qr_obj))
+        shim_obj = out / "RuntimeShims.obj"
+        command(
+            *compile_flags,
+            "-fno-builtin",
+            "-O1",
+            "-c",
+            str(driver_dir / "RuntimeShims.c"),
+            "-o",
+            str(shim_obj),
+        )
+        objects.append(str(shim_obj))
     command(
         args.lld,
         "/subsystem:efi_boot_service_driver,0.0",

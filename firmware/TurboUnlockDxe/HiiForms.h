@@ -215,6 +215,24 @@ static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS 
                 }
             }
         }
+        if (opcode == 0x07 && opLength >= 14) {
+            const CHAR16 *prompt = HiiStringLookup(strings, HiiRead16(op + 2));
+            for (size_t t = 0; t < targetCount; ++t) {
+                if (policies[t].Found || !HiiPromptMatches(&targets[t], prompt)) continue;
+                uint16_t storeId = HiiRead16(op + 8);
+                uint16_t offset = HiiRead16(op + 10);
+                size_t width = (size_t)1 << (op[12] & 0x03);
+                for (size_t s = 0; s < storeCount; ++s) {
+                    if (stores[s].Id != storeId || offset + width > stores[s].Size ||
+                        !HiiEqualText(stores[s].Name, targets[t].VarStore, 10))
+                        continue;
+                    policies[t].Found = 1;
+                    policies[t].Guid = stores[s].Guid;
+                    policies[t].Offset = offset;
+                    policies[t].Width = (uint8_t)width;
+                }
+            }
+        }
         cursor += opLength;
     }
     return 1;

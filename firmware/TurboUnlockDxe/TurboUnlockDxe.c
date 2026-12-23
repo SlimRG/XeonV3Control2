@@ -769,6 +769,8 @@ typedef struct {
 static BOOT_RESULT mLastBootResult;
 static TOPOLOGY mLastBootTopology;
 #endif
+/* Memory timings read from IntelSetup at boot, for the diagnostic QR. */
+static char mMemoryTimings[160];
 
 typedef struct {
     EFI_TEXT_OUTPUT *Console;
@@ -981,6 +983,13 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
             out = AppendWatts(out, socket->RaplLimit >> 32, exponent);
             out = Append(out, " W");
         }
+        *Append(out, "\r\n") = 0;
+        EmitDiagnosticLine(output, line);
+    }
+    if (mMemoryTimings[0] != 0) {
+        CHAR16 line[192];
+        CHAR16 *out = line;
+        for (const char *c = mMemoryTimings; *c != 0; ++c) *out++ = (CHAR16)*c;
         *Append(out, "\r\n") = 0;
         EmitDiagnosticLine(output, line);
     }

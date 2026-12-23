@@ -1506,6 +1506,13 @@ static void HiiPutOneOf(uint16_t prompt, uint16_t question, uint16_t offset,
     HiiPut(0x29); HiiPut(2);
 }
 
+static void HiiPutNumeric(uint16_t prompt, uint16_t question, uint16_t offset, uint8_t flags)
+{
+    HiiPut(0x07); HiiPut(16);
+    HiiPut16(prompt); HiiPut16(0); HiiPut16(question); HiiPut16(1); HiiPut16(offset);
+    HiiPut(flags); HiiPut(0); HiiPut(0xFF); HiiPut(0);
+}
+
 static void BuildHiiList(void)
 {
     hiiCursor = 20; // package list header
@@ -1525,6 +1532,7 @@ static void BuildHiiList(void)
     HiiPut(0x14); HiiPutText("PERF_P_LIMIT");
     HiiPut(0x14); HiiPutText("FIVR Efficiency Management");
     HiiPut(0x14); HiiPutText("FIVR Faults");
+    HiiPut(0x14); HiiPutText("CAS Latency");
     HiiPut(0x00);
     size_t stringsEnd = hiiCursor;
     HiiAlign();
@@ -1544,6 +1552,7 @@ static void BuildHiiList(void)
     HiiPutOneOf(7, 0x102, 0x1360, (const uint16_t[]){2}, (const uint8_t[]){0}, 1);
     HiiPutOneOf(8, 0x103, 0x1691, (const uint16_t[]){2, 3}, (const uint8_t[]){0, 1}, 2);
     HiiPutOneOf(9, 0x104, 0x1690, (const uint16_t[]){3, 2}, (const uint8_t[]){1, 0}, 2);
+    HiiPutNumeric(10, 0x105, 0x1238, 0);
     size_t formsEnd = hiiCursor;
     HiiAlign();
 
@@ -1573,27 +1582,30 @@ static void TestHiiForms(void)
     static const char *const tStatesPrompts[] = {"ACPI T-States"};
     static const char *const powerPrompts[] = {"Power Technology"};
     static const char *const missingPrompts[] = {"Missing Question"};
+    static const char *const casPrompts[] = {"CAS Latency"};
     static const char *const tStatesLabels[] = {"disable", "enable"};
     static const char *const powerLabels[] = {"disable", "energy efficient", "custom"};
-    const HII_POLICY_TARGET targets[3] = {
+    const HII_POLICY_TARGET targets[4] = {
         {tStatesPrompts, 1, "IntelSetup", tStatesLabels, 2},
         {powerPrompts, 1, "IntelSetup", powerLabels, 3},
         {missingPrompts, 1, "IntelSetup", powerLabels, 3},
+        {casPrompts, 1, "IntelSetup", NULL, 0},
     };
-    HII_POLICY policies[3] = {0};
+    HII_POLICY policies[4] = {0};
     HII_STRINGS debugStrings;
     assert(HiiStringsInit(&debugStrings, hiiList + hiiStringsOffset, hiiStringsLength));
     assert(HiiStringMatches(HiiStringLookup(&debugStrings, 1), "ACPI T-States"));
     assert(HiiStringMatches(HiiStringLookup(&debugStrings, 4), "Power Technology"));
     assert(HiiStringMatches(HiiStringLookup(&debugStrings, 6), "Energy Efficient"));
-    assert(HiiReadPolicy(hiiList + hiiFormsOffset, hiiFormsLength, &debugStrings, targets, 3, policies));
-    assert(HiiFindPolicy(hiiList, hiiCursor, targets, 3, policies));
+    assert(HiiReadPolicy(hiiList + hiiFormsOffset, hiiFormsLength, &debugStrings, targets, 4, policies));
+    assert(HiiFindPolicy(hiiList, hiiCursor, targets, 4, policies));
     assert(policies[0].Found && policies[0].Offset == 0xAB && policies[0].Width == 1);
     assert(policies[0].OptionValues[0] == 0 && policies[0].OptionValues[1] == 1);
     assert(policies[1].Found && policies[1].Offset == 0x137B);
     assert(policies[1].OptionValues[0] == 0 && policies[1].OptionValues[1] == 1 &&
         policies[1].OptionValues[2] == 2);
     assert(!policies[2].Found);
+    assert(policies[3].Found && policies[3].Offset == 0x1238 && policies[3].Width == 1);
     for (size_t i = 0; i < 8; ++i) assert(policies[0].Guid.Data4[i] == hiiGuid.Data4[i]);
     assert(policies[0].Guid.Data1 == hiiGuid.Data1 && policies[0].Guid.Data2 == hiiGuid.Data2 &&
            policies[0].Guid.Data3 == hiiGuid.Data3);
@@ -1638,6 +1650,7 @@ static void TestHiiPolicy(void)
     intelSetupSaved[0xAB] = 1;     // Enable
     intelSetupSaved[0x137B] = 2;   // Custom
     intelSetupSaved[0x1360] = 1;   // PERF_P_LIMIT enabled
+    intelSetupSaved[0x1238] = 15;  // CAS Latency for the diagnostic line
     intelSetupSaved[0x1690] = 1;   // FIVR Faults enabled
     intelSetupSaved[0x1691] = 1;   // FIVR efficiency management enabled
     intelSetupPresent = 1;
@@ -1655,6 +1668,7 @@ static void TestHiiPolicy(void)
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0);
     assert(intelSetupSaved[0xAB] == 0 && intelSetupSaved[0x137B] == 1 && intelSetupSaved[0x1360] == 0);
     assert(intelSetupSaved[0x1691] == 0 && intelSetupWrites == 4);
+    assert(strstr(mMemoryTimings, "RAM: ") == mMemoryTimings && strstr(mMemoryTimings, "CL=15") != NULL);
     // Values already match: read back but write nothing.
     assert(SetupPolicyFromHii(&testHii, &boot, &runtime, &settings) == 0 && intelSetupWrites == 4);
 

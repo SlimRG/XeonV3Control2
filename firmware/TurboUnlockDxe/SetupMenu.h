@@ -268,6 +268,10 @@ static const char *const mPolicyPowerLabels[] = {"disable", "energy efficient", 
 static const char *const mPolicyPerfLabels[] = {"disable"};
 static const char *const mPolicyFivrLabels[] = {"disable"};
 static const char *const mPolicyFaultsLabels[] = {"enable"};
+static const char *const mTimingPrompts[] = {"CAS Latency", "tRCD", "tRP", "tRAS", "tRFC", "tWR",
+    "Command Timing", "Refresh Rate"};
+static const char *const mTimingLabels[] = {"CL", "tRCD", "tRP", "tRAS", "tRFC", "tWR", "CMD", "REF"};
+enum { TimingCount = 8 };
 
 static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
 {
@@ -277,7 +281,59 @@ static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
     targets[3] = (HII_POLICY_TARGET){mPolicyFivrPrompts, 1, "IntelSetup", mPolicyFivrLabels, 1};
     // Guard: the efficiency setting is only touched while the OVP/OCP protection is on.
     targets[4] = (HII_POLICY_TARGET){mPolicyFaultsPrompts, 1, "IntelSetup", mPolicyFaultsLabels, 1};
-    return 5;
+    // Read-only: the current memory timings for the boot diagnostics.
+    for (size_t i = 0; i < TimingCount; ++i)
+        targets[5 + i] = (HII_POLICY_TARGET){&mTimingPrompts[i], 1, "IntelSetup", NULL, 0};
+    return 5 + TimingCount;
+}
+
+static char *AppendDecimal(char *out, uint32_t value)
+{
+    char digits[10];
+    size_t count = 0;
+    do {
+        digits[count++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (count != 0) *out++ = digits[--count];
+    return out;
+}
+
+/* Formats the live timing values into mMemoryTimings (declared by TurboUnlockDxe.c). */
+static void SetupFormatMemoryTimings(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policies, size_t first, size_t count)
+{
+    mMemoryTimings[0] = 0;
+    const HII_POLICY *location = NULL;
+    for (size_t i = first; i < first + count; ++i)
+        if (policies[i].Found) { location = &policies[i]; break; }
+    if (location == NULL) return;
+    size_t size = 0;
+    uint32_t attributes = 0;
+    if (runtime->GetVariable(mIntelSetupName, &location->Guid, &attributes, &size, NULL) != EFI_BUFFER_TOO_SMALL ||
+        size == 0) return;
+    uint8_t *data = NULL;
+    if (boot->AllocatePool(4, size, (void **)&data) != EFI_SUCCESS || data == NULL) return;
+    if (runtime->GetVariable(mIntelSetupName, &location->Guid, &attributes, &size, data) == EFI_SUCCESS) {
+        char *out = mMemoryTimings;
+        const char prefix[] = "RAM: ";
+        for (size_t i = 0; i < sizeof(prefix) - 1; ++i) *out++ = prefix[i];
+        for (size_t i = 0; i < count && out + 12 < mMemoryTimings + sizeof(mMemoryTimings); ++i) {
+            const HII_POLICY *policy = &policies[first + i];
+            if (!policy->Found || policy->Offset + policy->Width > size) continue;
+            uint32_t value = 0;
+            for (size_t b = 0; b < policy->Width; ++b)
+                value |= (uint32_t)data[policy->Offset + b] << (8 * b);
+            if (value == 0) continue;
+            if (out != mMemoryTimings + sizeof(prefix) - 1) *out++ = ' ';
+            for (const char *label = mTimingLabels[i]; *label != 0; ++label) *out++ = *label;
+            *out++ = '=';
+            out = AppendDecimal(out, value);
+        }
+        *out = 0;
+        if (out == mMemoryTimings + sizeof(prefix) - 1) mMemoryTimings[0] = 0;
+    }
+    boot->FreePool(data);
 }
 
 /* Reads, and optionally updates, one policy byte in the IntelSetup variable. */
@@ -323,7 +379,7 @@ static int SetupApplyPolicy(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runti
 static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
     SETUP_SETTINGS *settings)
 {
-    HII_POLICY_TARGET targets[5];
+    HII_POLICY_TARGET targets[5 + TimingCount];
     size_t targetCount = SetupPolicyTargets(targets);
     if (hii == NULL || boot == NULL || runtime == NULL ||
         hii->ListPackageLists == NULL || hii->ExportPackageLists == NULL) return 0;
@@ -349,7 +405,7 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
             status = hii->ExportPackageLists(hii, handles[i], &size, buffer);
         }
         if (!EFI_ERROR(status)) {
-            HII_POLICY policies[5] = {0};
+            HII_POLICY policies[5 + TimingCount] = {0};
             if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
                 for (size_t p = 0; p < 3; ++p) {
                     if (!policies[p].Found) continue;
@@ -371,6 +427,7 @@ static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RU
                             &settings->FivrEfficiency, 0, mSetupDefaults.FivrEfficiency,
                             targets[3].OptionCount);
                 }
+                SetupFormatMemoryTimings(boot, runtime, policies, 5, TimingCount);
             }
         }
         boot->FreePool(buffer);
