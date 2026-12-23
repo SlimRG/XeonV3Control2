@@ -909,5 +909,9 @@
   "FlashingCleanedIntelMe": "Backing up SPI and writing cleaned ME",
   "IntelMeRegionInvalid": "The ME region failed structure, BUP or FTPR signature verification, or is not supported ME firmware.",
   "IntelMeCleanFlashConfirm": "A verified full SPI backup was saved to {0}. Writing the cleaned ME directly to SPI is irreversible without restoring the original firmware. Power loss or a write failure can leave the board unusable. Do not remove power or run another firmware utility during the operation. Continue?",
-  "IntelMeCleanFlashCompleted": "ME written and verified. Changed sectors: {0}. SHA-256: {1}. SPI backup: {2}."
+  "IntelMeCleanFlashCompleted": "ME written and verified. Changed sectors: {0}. SHA-256: {1}. SPI backup: {2}.",
+  "IntelMeUpdateFromFile": "Update Engine from file",
+  "IntelMeUpdateFileFilter": "Engine firmware",
+  "IntelMeUpdateConfirm": "A verified full SPI backup was saved to {0}. Writing the selected Engine firmware directly to SPI is irreversible without restoring the original firmware. Power loss or a write failure can leave the board unusable. Do not remove power or run another firmware utility during the operation. Continue?",
+  "IntelMeUpdateCompleted": "Engine written and verified. Changed sectors: {0}. SHA-256: {1}. SPI backup: {2}."
 }

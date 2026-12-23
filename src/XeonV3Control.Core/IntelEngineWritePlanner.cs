@@ -5,11 +5,16 @@ public sealed record IntelEngineWritePlan(bool CanWrite, byte[] Target, IReadOnl
 
 /// <summary>
 /// Prepares an Intel Engine region for writing: validates the current and target
-/// regions and optionally applies the me_cleaner-compatible cleanup. The actual
-/// SPI write stays in X99SpiFlasher, which re-checks FRAP/PR rights.
+/// regions and optionally applies the supported cleanup (me_cleaner for ME 9.x,
+/// selective SPS cleanup). The actual SPI write stays in X99SpiFlasher, which
+/// re-checks FRAP/PR rights.
 /// </summary>
 public static class IntelEngineWritePlanner
 {
+    /// <summary>The conservative default for SPS: the first candidate module only.</summary>
+    public static IReadOnlySet<string> DefaultSpsRemoval { get; } =
+        new HashSet<string>(StringComparer.Ordinal) { "NM" };
+
     public static IntelEngineWritePlan Plan(ReadOnlySpan<byte> current, ReadOnlySpan<byte> target,
         CancellationToken token = default)
     {
@@ -25,15 +30,37 @@ public static class IntelEngineWritePlanner
         return new(issues.Count == 0, target.ToArray(), issues);
     }
 
-    /// <summary>Prepares a cleaned copy of the current ME region (me_cleaner logic).</summary>
-    public static IntelEngineWritePlan PlanCleaned(ReadOnlySpan<byte> current, CancellationToken token = default)
+    /// <summary>Prepares a cleaned copy of the current Engine region.</summary>
+    public static IntelEngineWritePlan PlanCleaned(ReadOnlySpan<byte> current, CancellationToken token = default) =>
+        PlanCleaned(current, null, token);
+
+    /// <summary>
+    /// Prepares a cleaned copy of the current Engine region. ME 9.x uses the
+    /// me_cleaner-compatible cleanup; SPS 3.x removes only the requested candidate
+    /// modules (NM by default). The manifest is never rewritten, so the RSA
+    /// signature of the current region stays valid.
+    /// </summary>
+    public static IntelEngineWritePlan PlanCleaned(ReadOnlySpan<byte> current,
+        IReadOnlySet<string>? remove, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        IntelEngineVerification currentCheck = IntelEngineRegionVerifier.Verify(current, token);
         byte[] cleaned;
         try
         {
-            cleaned = IntelEngineCleaner.Clean(current, token);
+            cleaned = currentCheck.Report.Family switch
+            {
+                IntelEngineFirmwareFamily.ManagementEngine => IntelEngineCleaner.Clean(current, token),
+                IntelEngineFirmwareFamily.ServerPlatformServices =>
+                    SpsCleaner.Clean(current, remove ?? DefaultSpsRemoval, token),
+                _ => throw new InvalidDataException("The Engine family is not supported for cleanup.")
+            };
         }
         catch (InvalidDataException error)
+        {
+            return new(false, [], [error.Message]);
+        }
+        catch (ArgumentException error)
         {
             return new(false, [], [error.Message]);
         }

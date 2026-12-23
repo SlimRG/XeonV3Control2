@@ -1276,6 +1276,78 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void EngineUpdateSourceAcceptsBareRegionOrFullImage()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        BiosImage bios = BiosImageLoader.Analyze(source);
+        FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+        byte[] expected = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+
+        CollectionAssert.AreEqual(expected, IntelEngineUpdateSource.Resolve(source, (int)region.Length));
+        CollectionAssert.AreEqual(expected, IntelEngineUpdateSource.Resolve(expected, (int)region.Length));
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            IntelEngineUpdateSource.Resolve(source, (int)region.Length + 0x1000));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            IntelEngineUpdateSource.Resolve(source, 0));
+    }
+
+    [TestMethod]
+    public void WritePlannerPreparesACleanedSpsRegion()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin"))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ServerPlatformServices || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] current = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            IntelEngineWritePlan cleaned = IntelEngineWritePlanner.PlanCleaned(current);
+            Assert.IsTrue(cleaned.CanWrite, string.Join("; ", cleaned.Issues));
+            Assert.AreEqual(current.Length, cleaned.Target.Length);
+            CollectionAssert.AreEqual(SpsCleaner.Clean(current, new HashSet<string> { "NM" }), cleaned.Target);
+            // Cleaning an already cleaned region is idempotent.
+            IntelEngineWritePlan again = IntelEngineWritePlanner.PlanCleaned(cleaned.Target);
+            Assert.IsTrue(again.CanWrite, string.Join("; ", again.Issues));
+            CollectionAssert.AreEqual(cleaned.Target, again.Target);
+            // Unknown removal sets are refused for SPS.
+            Assert.IsFalse(IntelEngineWritePlanner.PlanCleaned(current,
+                new HashSet<string> { "KERNEL" }).CanWrite);
+            return;
+        }
+        Assert.Inconclusive("no SPS image found in the dataset sample");
+    }
+
+    [TestMethod]
+    public void WritePlannerRejectsATargetFromAnotherEngineFamily()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        byte[]? me = null;
+        byte[]? sps = null;
+        foreach (string file in Directory.GetFiles(dataset, "*.bin"))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family is not (IntelEngineFirmwareFamily.ManagementEngine or
+                IntelEngineFirmwareFamily.ServerPlatformServices) || report.Modules.Count == 0) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] regionBytes = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            if (report.Family == IntelEngineFirmwareFamily.ManagementEngine) me ??= regionBytes;
+            else sps ??= regionBytes;
+            if (me is not null && sps is not null) break;
+        }
+        if (me is null || sps is null) Assert.Inconclusive("no ME and SPS pair found in the dataset sample");
+        IntelEngineWritePlan crossed = IntelEngineWritePlanner.Plan(me, sps);
+        Assert.IsFalse(crossed.CanWrite);
+        Assert.IsTrue(crossed.Issues.Any(issue => issue.Contains("Engine family", StringComparison.Ordinal)),
+            string.Join("; ", crossed.Issues));
+    }
+
+    [TestMethod]
     public void CleanRejectsACorruptedHuffmanChunkRange()
     {
         const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";

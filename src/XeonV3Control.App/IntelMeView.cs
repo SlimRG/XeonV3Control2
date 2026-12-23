@@ -173,12 +173,55 @@ public sealed partial class MainWindow
                 await FlashCleanedIntelMeAsync(image, cleaned);
             }
         };
+        var update = new Button
+        {
+            Content = text["IntelMeUpdateFromFile"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        update.Click += async (_, _) => await UpdateIntelEngineFromFileAsync(image);
         card.Children.Add(prepare);
         card.Children.Add(export);
         card.Children.Add(flash);
+        card.Children.Add(update);
     }
 
-    private async Task FlashCleanedIntelMeAsync(BiosImage image, byte[] cleaned)
+    private async Task UpdateIntelEngineFromFileAsync(BiosImage image)
+    {
+        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
+        {
+            return;
+        }
+        try
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            string? path = SystemFileOpenDialog.PickSingleFile(hwnd,
+                [new SystemFileOpenDialog.Filter(text["IntelMeUpdateFileFilter"], [".bin", ".rom", ".fd"])]);
+            if (path is null || operation is not null || !ReferenceEquals(activeImage, image))
+            {
+                return;
+            }
+            FlashRegion? region = image.Regions.SingleOrDefault(item =>
+                item.Kind == FlashRegionKind.ME && item.WithinImage && item.Offset >= 0 && item.Length > 0);
+            if (region is null)
+            {
+                return;
+            }
+            byte[] target = IntelEngineUpdateSource.Resolve(File.ReadAllBytes(path), (int)region.Length);
+            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
+                "IntelMeUpdateCompleted");
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+        }
+    }
+
+    private async Task FlashCleanedIntelMeAsync(BiosImage image, byte[] cleaned) =>
+        await FlashIntelEngineAsync(image, cleaned, "IntelMeCleanFlash", "IntelMeCleanFlashConfirm",
+            "IntelMeCleanFlashCompleted");
+
+    private async Task FlashIntelEngineAsync(BiosImage image, byte[] target, string titleKey, string confirmKey,
+        string completedKey)
     {
         if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
         {
@@ -198,6 +241,13 @@ public sealed partial class MainWindow
                 IntelMeNoticeBar.IsOpen = false;
                 byte[] source = await BiosImageLoader.ReadVerifiedBytesAsync(image, token);
                 FlashRegion sourceRegion = image.Regions.Single(region => region.Kind == FlashRegionKind.ME);
+                IntelEngineWritePlan plan = IntelEngineWritePlanner.Plan(
+                    source.AsSpan((int)sourceRegion.Offset, (int)sourceRegion.Length), target, token);
+                if (!plan.CanWrite)
+                {
+                    throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
+                        new InvalidDataException(string.Join(Environment.NewLine, plan.Issues)));
+                }
                 var reporter = new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
                 using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
                 if (!gate.WaitOne(0))
@@ -226,14 +276,14 @@ public sealed partial class MainWindow
                     SetNotice(IntelMeNoticeBar, text["IntelMeCleanSaved"], backupPath, InfoBarSeverity.Success);
                     var dialog = new ContentDialog
                     {
-                        Title = text["IntelMeCleanFlash"],
+                        Title = text[titleKey],
                         Content = new TextBlock
                         {
-                            Text = string.Format(text.Culture, text["IntelMeCleanFlashConfirm"], backupPath),
+                            Text = string.Format(text.Culture, text[confirmKey], backupPath),
                             TextWrapping = TextWrapping.Wrap,
                             IsTextSelectionEnabled = true
                         },
-                        PrimaryButtonText = text["IntelMeCleanFlash"],
+                        PrimaryButtonText = text[titleKey],
                         CloseButtonText = text["Cancel"],
                         DefaultButton = ContentDialogButton.Close
                     };
@@ -248,10 +298,10 @@ public sealed partial class MainWindow
                     FirmwareRegionFlashResult result = await Task.Run(() =>
                     {
                         using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                        return new X99SpiFlasher(driver).FlashEngineRegion(source, image, cleaned, reporter, token);
+                        return new X99SpiFlasher(driver).FlashEngineRegion(source, image, plan.Target, reporter, token);
                     }, token);
                     SetNotice(IntelMeNoticeBar, text["Completed"],
-                        string.Format(text.Culture, text["IntelMeCleanFlashCompleted"], result.ChangedSectors,
+                        string.Format(text.Culture, text[completedKey], result.ChangedSectors,
                             result.RegionSha256, backupPath), InfoBarSeverity.Success);
                 }
                 finally
