@@ -1229,4 +1229,16 @@ public sealed class FirmwareTests
         Array.Fill(erased, byte.MaxValue);
         Assert.IsTrue(IntelEngineFirmwareInspector.IsUnallocatedPartition(erased));
     }
+
+    [TestMethod]
+    public void SpsModulesAreClassifiedConservatively()
+    {
+        Assert.AreEqual(SpsModuleClass.Essential, SpsModuleClassifier.Classify("BUP"));
+        Assert.AreEqual(SpsModuleClass.Essential, SpsModuleClassifier.Classify("KERNEL"));
+        Assert.AreEqual(SpsModuleClass.CandidateRemovable, SpsModuleClassifier.Classify("NM"));
+        Assert.AreEqual(SpsModuleClass.CandidateRemovable, SpsModuleClassifier.Classify("PTASCUPS"));
+        Assert.AreEqual(SpsModuleClass.CandidateRemovable, SpsModuleClassifier.Classify("MCTP"));
+        // An unknown module must be kept.
+        Assert.AreEqual(SpsModuleClass.Essential, SpsModuleClassifier.Classify("SOMETHING_NEW"));
+    }
 }
