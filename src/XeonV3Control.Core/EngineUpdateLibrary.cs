@@ -7,6 +7,10 @@ public sealed record EngineUpdatePackage(string Family, string Version, string O
 public sealed record MeUpdatePackage(string Family, string Version, string FtprResource,
     string NftpResource, string MdmvResource);
 
+/// <summary>The update packages that apply to one Engine family.</summary>
+public sealed record EngineUpdateChoices(IReadOnlyList<EngineUpdatePackage> Sps,
+    IReadOnlyList<MeUpdatePackage> Me);
+
 /// <summary>
 /// Firmware images shipped with the application for Engine updates. Only Intel
 /// code partitions are embedded: the board configuration partitions (MFS, MFSB,
@@ -28,6 +32,14 @@ public static class EngineUpdateLibrary
             "XeonV3Control.Core.Firmware.Engine.ME.9.1.40.1000_NFTP.bin",
             "XeonV3Control.Core.Firmware.Engine.ME.9.1.40.1000_MDMV.bin")
     ]);
+
+    /// <summary>Branches never share update images: ME and SPS have different partition layouts.</summary>
+    public static EngineUpdateChoices PackagesFor(IntelEngineFirmwareFamily family) => family switch
+    {
+        IntelEngineFirmwareFamily.ServerPlatformServices => new(SpsPackages, []),
+        IntelEngineFirmwareFamily.ManagementEngine => new([], MePackages),
+        _ => new([], [])
+    };
 
     public static byte[] Load(string resourceName)
     {

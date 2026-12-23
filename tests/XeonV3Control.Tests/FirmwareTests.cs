@@ -504,6 +504,30 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public async Task SpsMeCleanerDisablesEverythingExceptFtpr()
+    {
+        byte[] current = await ReadSpsFixtureRegionAsync();
+        IntelEngineFirmwareReport before = IntelEngineFirmwareInspector.InspectRegion(current, 0);
+        IntelEnginePartition ftpr = before.Partitions.Single(partition => partition.Name == "FTPR");
+
+        byte[] disabled = SpsMeCleaner.Disable(current);
+
+        IntelEngineFirmwareReport after = IntelEngineFirmwareInspector.InspectRegion(disabled, 0);
+        Assert.AreEqual(1, after.PartitionCount);
+        Assert.AreEqual("FTPR", after.Partitions.Single().Name);
+        Assert.IsTrue(current.AsSpan((int)ftpr.Offset, (int)ftpr.Size)
+            .SequenceEqual(disabled.AsSpan((int)ftpr.Offset, (int)ftpr.Size)));
+        foreach (IntelEnginePartition partition in before.Partitions.Where(item => item.Name != "FTPR"))
+        {
+            Assert.IsTrue(disabled.AsSpan((int)partition.Offset, (int)partition.Size)
+                .IndexOfAnyExcept(byte.MaxValue) < 0, partition.Name);
+        }
+        int sum = 0;
+        foreach (byte value in disabled.AsSpan(0, 0x30)) sum += value;
+        Assert.AreEqual(0, sum & 0xFF);
+    }
+
+    [TestMethod]
     public async Task SpsUpdateBuilderRoundTripsCurrentPartitions()
     {
         byte[] current = await ReadSpsFixtureRegionAsync();
@@ -648,6 +672,20 @@ public sealed class FirmwareTests
             return;
         }
         Assert.Inconclusive("no compatible ME base image found");
+    }
+
+    [TestMethod]
+    public void EngineUpdateLibraryOffersOnlyTheMatchingBranch()
+    {
+        EngineUpdateChoices sps = EngineUpdateLibrary.PackagesFor(IntelEngineFirmwareFamily.ServerPlatformServices);
+        Assert.AreEqual(1, sps.Sps.Count);
+        Assert.AreEqual(0, sps.Me.Count);
+        EngineUpdateChoices me = EngineUpdateLibrary.PackagesFor(IntelEngineFirmwareFamily.ManagementEngine);
+        Assert.AreEqual(0, me.Sps.Count);
+        Assert.AreEqual(1, me.Me.Count);
+        EngineUpdateChoices unknown = EngineUpdateLibrary.PackagesFor(IntelEngineFirmwareFamily.Unknown);
+        Assert.AreEqual(0, unknown.Sps.Count);
+        Assert.AreEqual(0, unknown.Me.Count);
     }
 
     [TestMethod]

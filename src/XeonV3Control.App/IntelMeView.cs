@@ -183,7 +183,8 @@ public sealed partial class MainWindow
         card.Children.Add(export);
         card.Children.Add(flash);
         card.Children.Add(update);
-        foreach (EngineUpdatePackage package in EngineUpdateLibrary.SpsPackages)
+        EngineUpdateChoices choices = EngineUpdateLibrary.PackagesFor(image.IntelEngineFirmware.Family);
+        foreach (EngineUpdatePackage package in choices.Sps)
         {
             var embedded = new Button
             {
@@ -193,18 +194,15 @@ public sealed partial class MainWindow
             embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedAsync(image, package);
             card.Children.Add(embedded);
         }
-        if (image.IntelEngineFirmware.Family == IntelEngineFirmwareFamily.ManagementEngine)
+        foreach (MeUpdatePackage package in choices.Me)
         {
-            foreach (MeUpdatePackage package in EngineUpdateLibrary.MePackages)
+            var embedded = new Button
             {
-                var embedded = new Button
-                {
-                    Content = string.Format(text.Culture, text["IntelMeUpdateEmbeddedMe"], package.Version),
-                    HorizontalAlignment = HorizontalAlignment.Left
-                };
-                embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedMeAsync(image, package);
-                card.Children.Add(embedded);
-            }
+                Content = string.Format(text.Culture, text["IntelMeUpdateEmbeddedMe"], package.Version),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedMeAsync(image, package);
+            card.Children.Add(embedded);
         }
     }
 
