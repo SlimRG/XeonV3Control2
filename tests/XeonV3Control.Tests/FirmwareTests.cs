@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XeonV3Control.Core;
 
@@ -672,6 +673,36 @@ public sealed class FirmwareTests
             return;
         }
         Assert.Inconclusive("no compatible ME base image found");
+    }
+
+    [TestMethod]
+    public void AmiNvramParsesTheSetupStore()
+    {
+        byte[] store = new byte[0x80];
+        store.AsSpan().Fill(0xFF);
+        WriteNvarEntry(store, 0x00, "StdDefaults", [1, 2, 3, 4]);
+        WriteNvarEntry(store, 0x30, "IntelSetup", Enumerable.Range(0, 0x20).Select(index => (byte)index).ToArray());
+
+        IReadOnlyDictionary<string, byte[]> variables = AmiNvram.ParseStore(store);
+
+        Assert.IsTrue(variables.ContainsKey("StdDefaults"));
+        Assert.IsTrue(variables.ContainsKey("IntelSetup"));
+        CollectionAssert.AreEqual(Enumerable.Range(0, 0x20).Select(index => (byte)index).ToArray(),
+            variables["IntelSetup"]);
+        // A record with a size beyond the store is not trusted.
+        BinaryPrimitives.WriteUInt16LittleEndian(store.AsSpan(0x34), 0xFFFF);
+        Assert.IsFalse(AmiNvram.ParseStore(store).ContainsKey("IntelSetup"));
+    }
+
+    private static void WriteNvarEntry(byte[] store, int offset, string name, byte[] data)
+    {
+        int size = 11 + name.Length + 1 + data.Length;
+        "NVAR"u8.CopyTo(store.AsSpan(offset));
+        BinaryPrimitives.WriteUInt16LittleEndian(store.AsSpan(offset + 4), (ushort)size);
+        store.AsSpan(offset + 6, 5).Fill(0xFF);
+        Encoding.ASCII.GetBytes(name).CopyTo(store, offset + 11);
+        store[offset + 11 + name.Length] = 0;
+        data.CopyTo(store, offset + 11 + name.Length + 1);
     }
 
     [TestMethod]

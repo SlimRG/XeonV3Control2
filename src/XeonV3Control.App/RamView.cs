@@ -35,6 +35,8 @@ public sealed partial class MainWindow
         }
 
         StackPanel controls = Card(RamResults, text["RamControlsTitle"]);
+        IReadOnlyDictionary<string, byte[]> nvram = AmiNvram.ReadVariables(source, image);
+        nvram.TryGetValue("IntelSetup", out byte[]? setup);
         if (report.Controls.Count == 0)
         {
             controls.Children.Add(Label(text["RamControlsNone"]));
@@ -45,6 +47,14 @@ public sealed partial class MainWindow
                 $"{control.StoreName}+0x{control.Offset:X}";
             if (control.Hidden) value += " / " + (control.SuppressPatchable
                 ? text["RamPatchable"] : text["RamHidden"]);
+            if (setup is not null && control.Offset + control.Width <= setup.Length)
+            {
+                uint raw = 0;
+                for (int index = 0; index < control.Width; ++index)
+                    raw |= (uint)setup[control.Offset + index] << (8 * index);
+                value += $" / {text["RamCurrent"]} " +
+                    (raw == 0 ? text["RamAuto"] : raw.ToString(text.Culture));
+            }
             AddRow(controls, control.Prompt, value);
         }
 

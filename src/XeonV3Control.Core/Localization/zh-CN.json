@@ -328,6 +328,8 @@
   "RamFlashConfirm": "已验证的完整 SPI 备份已保存至 {0}。直接将解锁后的 BIOS 写入 SPI 在未恢复原始固件前不可逆。断电或写入失败可能导致主板无法使用。是否继续？",
   "RamFlashCompleted": "BIOS 已写入并验证。更改的扇区数：{0}。SHA-256：{1}。SPI 备份：{2}。",
   "FlashingRamImage": "正在备份 SPI 并写入解锁的 RAM 镜像",
+  "RamCurrent": "当前",
+  "RamAuto": "自动",
   "RamNumaTitle": "NUMA",
   "RamNumaNone": "NUMA 信息不可用。",
   "RamNumaNode": "节点 {0}",
