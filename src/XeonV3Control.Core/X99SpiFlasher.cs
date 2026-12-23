@@ -254,13 +254,30 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         CancellationToken cancellationToken = default) =>
         FlashEngineCore(targetImageBytes, targetImage, engineRegion, null, progress, cancellationToken);
 
+    /// <summary>
+    /// Writes an Engine region without verifying the firmware structure of the payload
+    /// or of the live region. Layout, SPI protections, the live region identity and
+    /// every written sector are still checked. This exists only for deliberate recovery
+    /// experiments (for example an intentionally disabled Engine); never use it for an
+    /// ordinary update.
+    /// </summary>
+    public FirmwareRegionFlashResult FlashEngineRegionUnverified(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        ReadOnlySpan<byte> engineRegion,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        FlashEngineCore(targetImageBytes, targetImage, engineRegion, null, progress, cancellationToken,
+            verifyEngineFirmware: false);
+
     private FirmwareRegionFlashResult FlashEngineCore(
         ReadOnlySpan<byte> targetImageBytes,
         BiosImage targetImage,
         ReadOnlySpan<byte> engineRegion,
         TpmBiosRepairEngineDonor? donor,
         IProgress<double>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyEngineFirmware = true)
     {
         UefiDriverMutationPlanner.EnsureImageMatches(targetImageBytes, targetImage);
         BiosImageLoader.EnsureValidBiosImage(targetImage);
@@ -290,7 +307,14 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             throw new InvalidDataException(OperationError.FlashLayoutMismatch);
         }
-        if (donor is null)
+        if (donor is not null)
+        {
+            if (!TpmBiosRepairPlanner.IsExactEngineDonor(targetEngine, donor))
+            {
+                throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
+            }
+        }
+        else if (verifyEngineFirmware)
         {
             IntelEngineVerification verification = IntelEngineRegionVerifier.Verify(targetEngine, cancellationToken);
             if (!verification.Valid || verification.Report.Family == IntelEngineFirmwareFamily.Unknown)
@@ -298,10 +322,6 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
                     new InvalidDataException(string.Join(Environment.NewLine, verification.Issues)));
             }
-        }
-        else if (!TpmBiosRepairPlanner.IsExactEngineDonor(targetEngine, donor))
-        {
-            throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
         }
 
         byte[] currentBios = new byte[biosLength];
@@ -319,10 +339,14 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             {
                 throw new IOException(OperationError.FlashSourceChanged);
             }
-            IntelEngineVerification sourceVerification = IntelEngineRegionVerifier.Verify(currentEngine, cancellationToken);
-            if (!sourceVerification.Valid || sourceVerification.Report.Family == IntelEngineFirmwareFamily.Unknown)
+            if (verifyEngineFirmware)
             {
-                throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+                IntelEngineVerification sourceVerification =
+                    IntelEngineRegionVerifier.Verify(currentEngine, cancellationToken);
+                if (!sourceVerification.Valid || sourceVerification.Report.Family == IntelEngineFirmwareFamily.Unknown)
+                {
+                    throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+                }
             }
         }
         else if (!TpmBiosRepairPlanner.IsKnownLiveEngineSource(currentEngine, donor))
