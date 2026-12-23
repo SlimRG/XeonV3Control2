@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XeonV3Control.Core;
 
@@ -1150,6 +1151,105 @@ public sealed class SpiTests
         CollectionAssert.AreEqual(source, registers.Flash);
     }
 
+    [TestMethod]
+    public async Task CleanedEngineFlasherWritesOnlyVerifiedMeRegion()
+    {
+        byte[] source = await CreateSignedMeImageAsync();
+        BiosImage image = BiosImageLoader.Analyze(source);
+        IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
+            source.AsSpan((int)WritableRegisters.EngineStart, WritableRegisters.EngineLength));
+        Assert.IsTrue(plan.CanWrite, string.Join(Environment.NewLine, plan.Issues));
+        var registers = new WritableRegisters(source) { BiosControl = 0x08 };
+
+        FirmwareRegionFlashResult result = new X99SpiFlasher(registers).FlashEngineRegion(source, image, plan.Target);
+
+        Assert.AreEqual(FlashRegionKind.ME, result.Region);
+        Assert.IsTrue(result.ChangedSectors > 0);
+        Assert.AreEqual((byte)0x08, registers.BiosControl);
+        byte[] expected = source.ToArray();
+        plan.Target.CopyTo(expected, (int)WritableRegisters.EngineStart);
+        CollectionAssert.AreEqual(expected, registers.Flash);
+    }
+
+    [TestMethod]
+    [DataRow("signature")]
+    [DataRow("length")]
+    [DataRow("read")]
+    [DataRow("write")]
+    [DataRow("protected")]
+    [DataRow("stale")]
+    public async Task CleanedEngineFlasherRefusesUnsafeInputsBeforeErase(string failure)
+    {
+        byte[] source = await CreateSignedMeImageAsync();
+        BiosImage image = BiosImageLoader.Analyze(source);
+        IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
+            source.AsSpan((int)WritableRegisters.EngineStart, WritableRegisters.EngineLength));
+        Assert.IsTrue(plan.CanWrite, string.Join(Environment.NewLine, plan.Issues));
+        byte[] target = plan.Target;
+        var registers = new WritableRegisters(source);
+        switch (failure)
+        {
+            case "signature":
+                IntelEnginePartition ftpr = IntelEngineRegionVerifier.Verify(target).Report.Partitions.Single(p => p.Name == "FTPR");
+                target[(int)ftpr.Offset + 0x184] ^= 1;
+                Assert.IsFalse(IntelEngineRegionVerifier.Verify(target).Valid);
+                break;
+            case "length":
+                Array.Resize(ref target, target.Length - 4096);
+                break;
+            case "read":
+                registers.Permissions &= ~(1u << (int)FlashRegionKind.ME);
+                break;
+            case "write":
+                registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.ME));
+                break;
+            case "protected":
+                registers.ProtectedRanges[0] = EncodeProtectedRange(WritableRegisters.EngineStart, WritableRegisters.EngineEndExclusive);
+                break;
+            case "stale":
+                registers.Flash[(int)WritableRegisters.EngineStart] ^= 1;
+                break;
+        }
+        byte[] before = registers.Flash.ToArray();
+        string expected = failure switch
+        {
+            "signature" => OperationError.IntelMeRegionInvalid,
+            "length" => OperationError.FlashLayoutMismatch,
+            "stale" => OperationError.FlashSourceChanged,
+            _ => OperationError.WriteProtected
+        };
+        Exception error = failure is "signature" or "length"
+            ? Assert.Throws<InvalidDataException>(() => new X99SpiFlasher(registers).FlashEngineRegion(source, image, target))
+            : Assert.Throws<IOException>(() => new X99SpiFlasher(registers).FlashEngineRegion(source, image, target));
+        Assert.AreEqual(expected, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(before, registers.Flash);
+    }
+
+    private static async Task<byte[]> CreateSignedMeImageAsync()
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        byte[] engine = FirmwareTests.SyntheticIntelEngine(0x10, 2);
+        FirmwareTests.AddSyntheticMe9Modules(engine);
+        // Use a test RSA key and an uncompressed BUP module. The cleaner may erase UPDATE and MFS,
+        // while the signed FTPR manifest and BUP remain intact.
+        Span<byte> ftpr = engine.AsSpan(0x100, 0x800);
+        ftpr.Slice(0x294, 16).Clear();
+        "BUP"u8.CopyTo(ftpr[0x294..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[0x2E0..], 0);
+        using RSA rsa = RSA.Create(2048);
+        RSAParameters key = rsa.ExportParameters(false);
+        key.Modulus!.Reverse().ToArray().CopyTo(ftpr[0x80..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(ftpr[0x180..], 65537);
+        byte[] signed = [.. ftpr[..0x80], .. ftpr[0x284..0x350]];
+        byte[] signature = rsa.SignData(signed, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        signature.Reverse().ToArray().CopyTo(ftpr[0x184..]);
+        source.AsSpan((int)WritableRegisters.EngineStart, WritableRegisters.EngineLength).Fill(0xFF);
+        engine.CopyTo(source, (int)WritableRegisters.EngineStart);
+        return source;
+    }
+
     private static uint EncodeRegion(uint start, uint endExclusive)
     {
         uint startField = start >> X99Platform.Spi.RegionAddressShift;
@@ -1251,6 +1351,14 @@ public sealed class SpiTests
             {
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
                 return EncodeRegion(EngineStart, EngineEndExclusive);
+            }
+            if (offset == X99Platform.Spi.FlashDescriptorRegionRegister)
+            {
+                return EncodeRegion(0, EngineStart);
+            }
+            if (offset is X99Platform.Spi.GigabitEthernetRegionRegister or X99Platform.Spi.PlatformDataRegionRegister)
+            {
+                return 0x7FFF;
             }
             if (offset >= X99Platform.Spi.ProtectedRange0Register &&
                 offset <= X99Platform.Spi.ProtectedRange4Register)

@@ -25,7 +25,7 @@ public sealed record LiveIntelEngineFirmwareReport(
 
 /// <summary>
 /// Fail-closed Wellsburg hardware-sequencing writer. Normal flashing is BIOS-region only.
-/// The TPM repair path may additionally write only the exact descriptor-defined Intel Engine region,
+/// Engine operations may additionally write only the exact descriptor-defined Intel Engine region,
 /// and only after board/image, FRAP, protected-range and source-state preflight. Descriptor, GbE and PDR
 /// writes remain unsupported; FRAP, protected-range and chipset lock registers are never changed.
 /// </summary>
@@ -242,23 +242,64 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
         }
+        return FlashEngineCore(targetImageBytes, targetImage, default, donor, progress, cancellationToken);
+    }
+
+    /// <summary>Writes a verified ME payload prepared from the supplied source image.</summary>
+    public FirmwareRegionFlashResult FlashEngineRegion(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        ReadOnlySpan<byte> engineRegion,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        FlashEngineCore(targetImageBytes, targetImage, engineRegion, null, progress, cancellationToken);
+
+    private FirmwareRegionFlashResult FlashEngineCore(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        ReadOnlySpan<byte> engineRegion,
+        TpmBiosRepairEngineDonor? donor,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken)
+    {
         UefiDriverMutationPlanner.EnsureImageMatches(targetImageBytes, targetImage);
+        BiosImageLoader.EnsureValidBiosImage(targetImage);
         EnsureControllerReady();
 
+        var reader = new X99SpiReader(registers);
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> regionMap = reader.ReadRegionMap();
         (uint biosStart, int biosLength) = ReadFlashRegion(X99Platform.Spi.BiosRegionRegister);
         (uint engineStart, int engineLength) = ReadFlashRegion(X99Platform.Spi.ManagementEngineRegionRegister);
         if ((engineStart & (SectorBytes - 1)) != 0 || engineLength <= 0 || engineLength % SectorBytes != 0 ||
-            engineStart >= biosStart)
+            engineStart >= biosStart || (long)engineStart + engineLength > biosStart ||
+            !regionMap.Any(region => region.Kind == FlashRegionKind.BIOS &&
+                region.Start == biosStart && region.Length == biosLength) ||
+            !regionMap.Any(region => region.Kind == FlashRegionKind.ME &&
+                region.Start == engineStart && region.Length == engineLength))
         {
             throw new InvalidDataException(OperationError.FlashLayoutMismatch);
         }
 
         byte[] targetBios = SelectTargetRegion(
             targetImageBytes, targetImage, FlashRegionKind.BIOS, biosStart, biosLength);
-        byte[] targetEngine = SelectTargetRegion(
+        byte[] sourceEngine = SelectTargetRegion(
             targetImageBytes, targetImage, FlashRegionKind.ME, engineStart, engineLength);
+        byte[] targetEngine = donor is null ? engineRegion.ToArray() : sourceEngine;
 
-        if (!TpmBiosRepairPlanner.IsExactEngineDonor(targetEngine, donor))
+        if (targetEngine.Length != engineLength)
+        {
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+        }
+        if (donor is null)
+        {
+            IntelEngineVerification verification = IntelEngineRegionVerifier.Verify(targetEngine, cancellationToken);
+            if (!verification.Valid || verification.Report.Family != IntelEngineFirmwareFamily.ManagementEngine)
+            {
+                throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
+                    new InvalidDataException(string.Join(Environment.NewLine, verification.Issues)));
+            }
+        }
+        else if (!TpmBiosRepairPlanner.IsExactEngineDonor(targetEngine, donor))
         {
             throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
         }
@@ -272,7 +313,19 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
         byte[] currentEngine = new byte[engineLength];
         ReadRange(engineStart, currentEngine, cancellationToken);
-        if (!TpmBiosRepairPlanner.IsKnownLiveEngineSource(currentEngine, donor))
+        if (donor is null)
+        {
+            if (!currentEngine.AsSpan().SequenceEqual(sourceEngine))
+            {
+                throw new IOException(OperationError.FlashSourceChanged);
+            }
+            IntelEngineVerification sourceVerification = IntelEngineRegionVerifier.Verify(currentEngine, cancellationToken);
+            if (!sourceVerification.Valid || sourceVerification.Report.Family != IntelEngineFirmwareFamily.ManagementEngine)
+            {
+                throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+            }
+        }
+        else if (!TpmBiosRepairPlanner.IsKnownLiveEngineSource(currentEngine, donor))
         {
             throw new InvalidDataException(TpmBiosRepairReason.EngineVersionUnsupported);
         }
@@ -319,6 +372,10 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             // when FRAP already grants host read/write access and no PR0-PR4 range protects
             // the sector. Once erase starts, finish and verify the current sector before
             // observing cancellation or protection drift.
+            if (!reader.ReadRegionMap().SequenceEqual(regionMap))
+            {
+                throw new IOException(OperationError.FlashProtectionStateChanged);
+            }
             EnsureProtectionConfigurationUnchanged(protectionSnapshot);
             Erase4K(absolute, CancellationToken.None);
 

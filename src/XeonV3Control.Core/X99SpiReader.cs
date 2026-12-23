@@ -177,7 +177,7 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
         }
     }
 
-    private IReadOnlyList<SpiRegionDefinition> ReadRegionMap()
+    internal IReadOnlyList<SpiRegionDefinition> ReadRegionMap()
     {
         var regions = new List<SpiRegionDefinition>(X99Platform.Spi.FlashRegionCount);
         for (int index = 0; index < X99Platform.Spi.FlashRegionCount; index++)
@@ -545,7 +545,7 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
         }
     }
 
-    private sealed record SpiRegionDefinition(int Index, FlashRegionKind Kind, uint Start, int Length);
+    internal sealed record SpiRegionDefinition(int Index, FlashRegionKind Kind, uint Start, int Length);
 
     private sealed class SpiRegionAccessDeniedException : IOException
     {

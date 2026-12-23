@@ -904,5 +904,10 @@
   "IntelMeCleanCanWrite": "可写入",
   "IntelMeCleanNoRegion": "镜像中没有可读取的 Engine 区域。",
   "IntelMeCleanExport": "导出已清理的 ME",
-  "IntelMeCleanSaved": "已保存到"
+  "IntelMeCleanSaved": "已保存到",
+  "IntelMeCleanFlash": "写入已清理的 ME",
+  "FlashingCleanedIntelMe": "正在备份 SPI 并写入已清理的 ME",
+  "IntelMeRegionInvalid": "ME 区域未通过结构、BUP 或 FTPR 签名验证，或包含不受支持的 ME 固件。",
+  "IntelMeCleanFlashConfirm": "已验证的完整 SPI 备份已保存至 {0}。直接写入已清理的 ME 后，必须恢复原始固件才能撤销操作。断电或写入失败可能导致主板无法使用。操作期间请勿断电或运行其他固件工具。是否继续？",
+  "IntelMeCleanFlashCompleted": "ME 已写入并验证。更改的扇区数：{0}。SHA-256：{1}。SPI 备份：{2}。"
 }

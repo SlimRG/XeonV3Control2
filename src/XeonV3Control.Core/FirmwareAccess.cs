@@ -41,7 +41,8 @@ public static class VerifiedDump
         IFirmwareReader reader,
         string destination,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        FirmwareReadScope? requiredScope = null)
     {
         if (!reader.Capabilities.CanRead)
         {
@@ -55,6 +56,10 @@ public static class VerifiedDump
                 cancellationToken));
             cancellationToken.ThrowIfCancellationRequested();
             ValidateSnapshot(first);
+            if (requiredScope is not null && first.Scope != requiredScope)
+            {
+                throw new IOException(OperationError.ReadProtected);
+            }
 
             FirmwareReadSnapshot second = reader.ReadFirmware(
                 new InlineProgress(p => progress?.Report(ReadPassProgressWeight + p * ReadPassProgressWeight)),

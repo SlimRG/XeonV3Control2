@@ -57,6 +57,7 @@ public static class OperationError
     public const string UnsafePlatformKeyRemovalUnsupported = nameof(UnsafePlatformKeyRemovalUnsupported);
     public const string CertificateVerification = nameof(CertificateVerification);
     public const string OutputVerification = nameof(OutputVerification);
+    public const string IntelMeRegionInvalid = nameof(IntelMeRegionInvalid);
     public const string SecureBootSpace = nameof(SecureBootSpace);
     public const string DriverHash = nameof(DriverHash);
     public const string DriverSignature = nameof(DriverSignature);

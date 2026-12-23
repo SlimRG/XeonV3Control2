@@ -183,9 +183,14 @@ require('x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="False"' in intel_m
 for reason in ("MissingRegion", "UnreadableRegion", "Placeholder", "NotIntelSpi"):
     require(f'IntelEngineAvailability.{reason} => "IntelMeUnavailable{reason}"' in intel_me_view,
             f"Intel ME notice reason missing: {reason}")
-for token in ("ShowIntelEngineRepairCard", "FlashEngine", "LoadConfiguredMe9FullImage"):
+for token in ("ShowIntelEngineRepairCard", "FlashEngine(", "LoadConfiguredMe9FullImage"):
     require(token in tpm_view, f"TPM page lost Engine operation: {token}")
     require(token not in intel_me_view, f"Intel ME page still owns Engine operation: {token}")
+require(".FlashEngineRegion(" in intel_me_view and "requiredScope: FirmwareReadScope.FullSpi" in intel_me_view and
+        intel_me_view.index("VerifiedDump.CreateAsync") < intel_me_view.index("ShowDialogAsync(dialog)") <
+        intel_me_view.index(".FlashEngineRegion("), "Cleaned ME requires full backup and confirmation before flashing")
+require("SetNotice(IntelMeNoticeBar, title, message, severity);" in main_window,
+        "Cleaned ME operation notice routing missing")
 require("ShowIntelEngineRepairCard(TpmResults);" in tpm_view and
         "if (!HasUsableIntelEngineRegion())" in tpm_view,
         "TPM repair placement or Engine provenance gate missing")

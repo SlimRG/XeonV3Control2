@@ -204,7 +204,14 @@ public sealed class UiSourceContractTests
             "ME usability must follow preserved dump-region provenance, not the transient source enum.");
         StringAssert.Contains(view, "EngineFamilyText(image.IntelEngineFirmware.Family)");
         Assert.IsFalse(view.Contains("ShowIntelEngineRepairCard", StringComparison.Ordinal));
-        Assert.IsFalse(view.Contains("FlashEngine", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains(".FlashEngine(", StringComparison.Ordinal));
+        StringAssert.Contains(view, ".FlashEngineRegion(");
+        StringAssert.Contains(view, "requiredScope: FirmwareReadScope.FullSpi");
+        Assert.IsTrue(view.IndexOf("VerifiedDump.CreateAsync", StringComparison.Ordinal) <
+            view.IndexOf("ShowDialogAsync(dialog)", StringComparison.Ordinal));
+        Assert.IsTrue(view.IndexOf("ShowDialogAsync(dialog)", StringComparison.Ordinal) <
+            view.IndexOf(".FlashEngineRegion(", StringComparison.Ordinal));
+        StringAssert.Contains(main, "SetNotice(IntelMeNoticeBar, title, message, severity);");
         Assert.IsFalse(view.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
         StringAssert.Contains(tpm, "X99SpiFlasher(driver).FlashEngine");

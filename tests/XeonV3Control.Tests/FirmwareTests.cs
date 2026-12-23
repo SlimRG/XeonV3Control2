@@ -379,7 +379,7 @@ public sealed class FirmwareTests
         Assert.AreEqual(report.ModuleCount, entry.ModuleCount);
     }
 
-    private static byte[] SyntheticIntelEngine(int fptOffset, int count)
+    internal static byte[] SyntheticIntelEngine(int fptOffset, int count)
     {
         byte[] engine = new byte[0x1000];
         Span<byte> header = engine.AsSpan(fptOffset, 0x20);
@@ -416,7 +416,7 @@ public sealed class FirmwareTests
         engine[fptOffset + 0x0B] = unchecked((byte)-checksum);
     }
 
-    private static void AddSyntheticMe9Modules(byte[] engine)
+    internal static void AddSyntheticMe9Modules(byte[] engine)
     {
         Span<byte> ftpr = engine.AsSpan(0x100, 0x800);
         BinaryPrimitives.WriteUInt32LittleEndian(ftpr[4..], 0x284 / 4);
@@ -749,6 +749,18 @@ public sealed class FirmwareTests
         {
             File.Delete(path);
         }
+    }
+
+    [TestMethod]
+    public async Task FullSpiBackupRequiredRejectsBiosOnlyDump()
+    {
+        string path = TemporaryBiosPath();
+        var provider = new Reader(Image(), Image());
+        IOException error = await Assert.ThrowsAsync<IOException>(() =>
+            VerifiedDump.CreateAsync(provider, path, requiredScope: FirmwareReadScope.FullSpi));
+        Assert.AreEqual(OperationError.ReadProtected, error.Message);
+        Assert.AreEqual(1, provider.Reads);
+        Assert.IsFalse(File.Exists(path));
     }
 
     [TestMethod]

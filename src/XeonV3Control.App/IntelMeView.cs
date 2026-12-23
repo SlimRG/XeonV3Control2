@@ -1,4 +1,5 @@
 using XeonV3Control.App.Hardware;
+using System.Security.Cryptography;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using XeonV3Control.Core;
@@ -114,11 +115,18 @@ public sealed partial class MainWindow
             Content = text["IntelMeCleanPrepare"],
             HorizontalAlignment = HorizontalAlignment.Left
         };
+        var flash = new Button
+        {
+            Content = text["IntelMeCleanFlash"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsEnabled = false
+        };
         prepare.Click += (_, _) =>
         {
             values.Children.Clear();
             cleaned = null;
             export.IsEnabled = false;
+            flash.IsEnabled = false;
             try
             {
                 FlashRegion? region = image.Regions.SingleOrDefault(item =>
@@ -129,12 +137,17 @@ public sealed partial class MainWindow
                     return;
                 }
                 byte[] source = File.ReadAllBytes(path);
+                if (!string.Equals(Convert.ToHexString(SHA256.HashData(source)), image.Sha256, StringComparison.Ordinal))
+                {
+                    throw new IOException(OperationError.OutputVerification);
+                }
                 IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
                     source.AsSpan((int)region.Offset, (int)region.Length));
                 AddRow(values, text["IntelMeCleanCanWrite"], plan.CanWrite.ToString(text.Culture));
                 foreach (string issue in plan.Issues) values.Children.Add(Label(issue));
                 cleaned = plan.CanWrite ? plan.Target : null;
                 export.IsEnabled = cleaned is not null;
+                flash.IsEnabled = cleaned is not null;
             }
             catch (Exception error)
             {
@@ -153,8 +166,104 @@ public sealed partial class MainWindow
             File.WriteAllBytes(path, cleaned);
             AddRow(values, text["IntelMeCleanSaved"], path);
         };
+        flash.Click += async (_, _) =>
+        {
+            if (cleaned is not null)
+            {
+                await FlashCleanedIntelMeAsync(image, cleaned);
+            }
+        };
         card.Children.Add(prepare);
         card.Children.Add(export);
+        card.Children.Add(flash);
+    }
+
+    private async Task FlashCleanedIntelMeAsync(BiosImage image, byte[] cleaned)
+    {
+        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
+        {
+            return;
+        }
+        try
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            string? destination = SystemFileSaveDialog.PickFile(hwnd,
+                $"spi-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bin", text["BiosImageFilter"], ".bin");
+            if (string.IsNullOrWhiteSpace(destination) || operation is not null || !ReferenceEquals(activeImage, image))
+            {
+                return;
+            }
+            await RunOperation(async token =>
+            {
+                IntelMeNoticeBar.IsOpen = false;
+                byte[] source = await BiosImageLoader.ReadVerifiedBytesAsync(image, token);
+                FlashRegion sourceRegion = image.Regions.Single(region => region.Kind == FlashRegionKind.ME);
+                var reporter = new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
+                using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
+                if (!gate.WaitOne(0))
+                {
+                    throw new IOException(OperationError.SpiBusy);
+                }
+                try
+                {
+                    VerifiedFirmwareDump backup = await Task.Run(async () =>
+                    {
+                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
+                        return await VerifiedDump.CreateAsync(new X99SpiReader(driver), destination, reporter, token,
+                            requiredScope: FirmwareReadScope.FullSpi);
+                    }, token);
+                    // Keep the verified recovery file available throughout confirmation and flashing.
+                    using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
+                    byte[] backupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                    FlashRegion backupRegion = backup.Image.Regions.Single(region => region.Kind == FlashRegionKind.ME);
+                    if (sourceRegion.Offset != backupRegion.Offset || sourceRegion.Length != backupRegion.Length ||
+                        !source.AsSpan((int)sourceRegion.Offset, (int)sourceRegion.Length).SequenceEqual(
+                            backupBytes.AsSpan((int)backupRegion.Offset, (int)backupRegion.Length)))
+                    {
+                        throw new IOException(OperationError.FlashSourceChanged);
+                    }
+                    string backupPath = backup.Image.FilePath;
+                    SetNotice(IntelMeNoticeBar, text["IntelMeCleanSaved"], backupPath, InfoBarSeverity.Success);
+                    var dialog = new ContentDialog
+                    {
+                        Title = text["IntelMeCleanFlash"],
+                        Content = new TextBlock
+                        {
+                            Text = string.Format(text.Culture, text["IntelMeCleanFlashConfirm"], backupPath),
+                            TextWrapping = TextWrapping.Wrap,
+                            IsTextSelectionEnabled = true
+                        },
+                        PrimaryButtonText = text["IntelMeCleanFlash"],
+                        CloseButtonText = text["Cancel"],
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary)
+                    {
+                        return;
+                    }
+                    token.ThrowIfCancellationRequested();
+                    // Verify that the persisted recovery image still exists and matches the verified dump.
+                    await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                    Progress.Value = 0;
+                    FirmwareRegionFlashResult result = await Task.Run(() =>
+                    {
+                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
+                        return new X99SpiFlasher(driver).FlashEngineRegion(source, image, cleaned, reporter, token);
+                    }, token);
+                    SetNotice(IntelMeNoticeBar, text["Completed"],
+                        string.Format(text.Culture, text["IntelMeCleanFlashCompleted"], result.ChangedSectors,
+                            result.RegionSha256, backupPath), InfoBarSeverity.Success);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, UiOperationKind.FlashingCleanedIntelMe);
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+        }
     }
 
     private void ShowSpiProtection(StackPanel parent)

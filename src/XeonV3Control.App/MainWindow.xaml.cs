@@ -82,6 +82,7 @@ public sealed partial class MainWindow : Window
         LoadingIntelEngineDonor,
         PreparingIntelEngineImage,
         FlashingIntelEngine,
+        FlashingCleanedIntelMe,
         PreparingTurboBoost,
         InstallingTurboBoostUnlock,
         MeasuringTurboBoostComparison,
@@ -1581,6 +1582,7 @@ public sealed partial class MainWindow : Window
         BusyPanel.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = operationKind is not (
             UiOperationKind.Dumping or UiOperationKind.FlashingImage or UiOperationKind.FlashingIntelEngine or
+            UiOperationKind.FlashingCleanedIntelMe or
             UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
@@ -1693,6 +1695,11 @@ public sealed partial class MainWindow : Window
             UiOperationKind.UpdatingSmartFan)
         {
             SetNotice(PersonalizationNoticeBar, title, message, severity);
+            return;
+        }
+        if (operationKind == UiOperationKind.FlashingCleanedIntelMe)
+        {
+            SetNotice(IntelMeNoticeBar, title, message, severity);
             return;
         }
         if (operationKind is UiOperationKind.LoadingIntelEngineDonor or
