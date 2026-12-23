@@ -95,6 +95,16 @@ if (args is ["--engine-write-raw", var rawPath, var rawBackup])
     return WriteEngineRegionRaw(rawPath, rawBackup);
 }
 
+if (args is ["--bios-install-unlock", var biosOutput, var biosBackup])
+{
+    return InstallUnlockDriver(biosOutput, biosBackup);
+}
+
+if (args is ["--bios-write", var biosImage, var biosWriteBackup])
+{
+    return WriteBiosRegion(biosImage, biosWriteBackup);
+}
+
 if (args is ["--fansensors"])
 {
     try
@@ -617,6 +627,89 @@ static int WriteMeClean(string backupPath)
             Backup = Path.GetFullPath(backupPath),
             RegionStart = $"0x{region.Offset:X8}",
             RegionLength = region.Length,
+            Result = result.ToString()
+        }, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int WriteBiosRegion(string imagePath, string backupPath)
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
+        FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
+        File.WriteAllBytes(Path.GetFullPath(backupPath), snapshot.Data);
+        byte[] target = File.ReadAllBytes(imagePath);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var progress = new Progress<double>(value => Console.Error.WriteLine($"progress {value:P0}"));
+        FirmwareFlashResult result = new X99SpiFlasher(driver)
+            .FlashBios(target, targetImage, progress, timeout.Token);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            Backup = Path.GetFullPath(backupPath),
+            Target = Path.GetFullPath(imagePath),
+            Result = result.ToString()
+        }, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int InstallUnlockDriver(string outputImage, string backupPath)
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
+        FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
+        File.WriteAllBytes(Path.GetFullPath(backupPath), snapshot.Data);
+        BiosImage source = BiosImageLoader.Analyze(snapshot.Data);
+        TurboBoostSetupPlan setupPlan = TurboBoostSetupImageUpdater.Plan(snapshot.Data, source, timeout.Token);
+        byte[] preparedBytes = snapshot.Data;
+        BiosImage prepared = source;
+        if (setupPlan.CanExecute)
+        {
+            preparedBytes = TurboBoostSetupImageUpdater.Apply(snapshot.Data, setupPlan, timeout.Token);
+            prepared = BiosImageLoader.Analyze(preparedBytes);
+        }
+        else if (setupPlan.Reason != TurboCheckDriverReason.None &&
+            setupPlan.Reason != TurboCheckDriverReason.AlreadyCurrent)
+        {
+            Console.Error.WriteLine($"Setup preparation is not possible: {setupPlan.Reason}");
+            return ProbePolicy.FailureExitCode;
+        }
+        string input = Path.Combine(Path.GetTempPath(), $"unlock-input-{Guid.NewGuid():N}.bin");
+        string output = Path.GetFullPath(outputImage);
+        try
+        {
+            File.WriteAllBytes(input, preparedBytes);
+            TurboBoostUnlockImageUpdater.InstallFileAsync(input, output, prepared.Sha256)
+                .GetAwaiter().GetResult();
+        }
+        finally
+        {
+            File.Delete(input);
+        }
+        byte[] updated = File.ReadAllBytes(output);
+        BiosImage updatedImage = BiosImageLoader.Analyze(updated);
+        var progress = new Progress<double>(value => Console.Error.WriteLine($"progress {value:P0}"));
+        FirmwareFlashResult result = new X99SpiFlasher(driver)
+            .FlashBios(updated, updatedImage, progress, timeout.Token);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            Backup = Path.GetFullPath(backupPath),
+            Target = output,
             Result = result.ToString()
         }, ProbePolicy.JsonOptions));
         return ProbePolicy.SuccessExitCode;

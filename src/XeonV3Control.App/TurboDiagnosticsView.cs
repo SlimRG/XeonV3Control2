@@ -6,6 +6,7 @@ using QRCoder;
 using Windows.Storage.Streams;
 using XeonV3Control.App.Hardware;
 using XeonV3Control.Core;
+using Color = System.Drawing.Color;
 
 namespace XeonV3Control.App;
 
@@ -24,10 +25,10 @@ public sealed partial class MainWindow
         else
         {
             boot.Children.Add(Label(text["DiagnosticsBootSaved"]));
-            Image? qr = QrImage(diagnostics.Text, out int dimension);
+            Image? qr = QrImage(diagnostics.Text, out int dimension, out string? qrError);
             if (qr is null)
             {
-                boot.Children.Add(Label(text["DiagnosticsQrFailed"]));
+                boot.Children.Add(Label(text["DiagnosticsQrFailed"] + " " + qrError));
             }
             else
             {
@@ -63,28 +64,34 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Renders the QR code as a PNG-backed image; null when generation fails.</summary>
-    private static Image? QrImage(string value, out int dimension)
+    private Image? QrImage(string value, out int dimension, out string? error)
     {
         dimension = 0;
+        error = null;
         try
         {
             using var generator = new QRCodeGenerator();
             using QRCodeData data = generator.CreateQrCode(value, QRCodeGenerator.ECCLevel.L);
             dimension = data.ModuleMatrix.Count;
-            byte[] png = new PngByteQRCode(data).GetGraphic(6);
+            bool dark = Root.ActualTheme == ElementTheme.Dark;
+            Color modules = dark ? Color.FromArgb(230, 230, 230) : Color.Black;
+            Color background = dark ? Color.Black : Color.White;
+            byte[] png = new PngByteQRCode(data).GetGraphic(6, modules, background);
             var stream = new InMemoryRandomAccessStream();
-            using (Stream output = stream.AsStreamForWrite())
-            {
-                output.Write(png);
-                output.Flush();
-            }
+            // The Stream wrapper owns no resources of its own, but disposing it
+            // also closes the underlying random-access stream, so it is not disposed.
+            Stream output = stream.AsStreamForWrite();
+            output.Write(png);
+            output.Flush();
+            stream.Seek(0);
             var bitmap = new BitmapImage();
             bitmap.SetSource(stream);
-            return new Image { Source = bitmap, Width = 240, Height = 240, Stretch = Stretch.Uniform };
+            return new Image { Source = bitmap, Width = 200, Height = 200, Stretch = Stretch.Uniform };
         }
-        catch (Exception)
+        catch (Exception failure)
         {
             dimension = 0;
+            error = $"{failure.GetType().Name}: {failure.Message}";
             return null;
         }
     }

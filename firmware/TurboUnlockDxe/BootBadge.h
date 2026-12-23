@@ -163,11 +163,12 @@ static int DrawGopQr(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const uint8_t *
     size_t screenHeight = gop->Mode->Info->VerticalResolution;
     if (screenWidth == 0 || screenHeight == 0) return 0;
 
-    // Four-module quiet zone, scaled to about a third of the screen height.
+    // Four-module quiet zone, scaled to about a quarter of the screen height.
     const int quiet = 4;
     int total = count + quiet * 2;
-    int scale = (int)((screenHeight / 3) / (size_t)total);
+    int scale = (int)((screenHeight / 4) / (size_t)total);
     if (scale < 2) scale = 2;
+    if (scale > 3) scale = 3;
     if ((size_t)total * (size_t)scale + 8 > screenHeight ||
         (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
     size_t dimension = (size_t)total * (size_t)scale;
@@ -178,15 +179,15 @@ static int DrawGopQr(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const uint8_t *
     size_t stride = dimension * sizeof(GOP_PIXEL);
     if (boot->AllocatePool(4, dimension * stride, &buffer) != EFI_SUCCESS || buffer == NULL) return 0;
     GOP_PIXEL *pixels = buffer;
-    const GOP_PIXEL white = {255, 255, 255, 0}, black = {0, 0, 0, 0};
-    for (size_t i = 0; i < dimension * dimension; ++i) pixels[i] = white;
+    const GOP_PIXEL background = {0, 0, 0, 0}, module = {230, 230, 230, 0};
+    for (size_t i = 0; i < dimension * dimension; ++i) pixels[i] = background;
     for (int y = 0; y < count; ++y) {
         for (int x = 0; x < count; ++x) {
             if (!modules[y * count + x]) continue;
             for (int dy = 0; dy < scale; ++dy) {
                 GOP_PIXEL *row = &pixels[((size_t)(quiet * scale + y * scale + dy)) * dimension +
                     (size_t)quiet * scale + (size_t)x * scale];
-                for (int dx = 0; dx < scale; ++dx) row[dx] = black;
+                for (int dx = 0; dx < scale; ++dx) row[dx] = module;
             }
         }
     }

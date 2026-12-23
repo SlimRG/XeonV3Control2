@@ -22,12 +22,12 @@ public sealed partial class MainWindow
             };
             foreach (FrameworkElement child in children.SelectMany(Visit)) yield return child;
         }
-        return new[] { TurboBoostResults, TurboSettings, TurboPerformance }.SelectMany(Visit);
+        return new[] { TurboBoostResults, TurboSettings, TurboPerformance, TurboDiagnostics }.SelectMany(Visit);
     }
 
     private async Task CheckTurboTabsAsync()
     {
-        if (smokeDirectory is null || TurboTabs.TabItems.Count != 3) throw new IOException("TurboBoost tabs missing.");
+        if (smokeDirectory is null || TurboTabs.TabItems.Count != 4) throw new IOException("TurboBoost tabs missing.");
         async Task Capture(TabViewItem tab, string name)
         {
             TurboTabs.SelectedItem = tab;
@@ -43,11 +43,13 @@ public sealed partial class MainWindow
         Expander legend = TurboBoostResults.Children.OfType<Expander>().First();
         legend.IsExpanded = true;
         Root.UpdateLayout();
+        // The Diagnostics tab adds its QR image, so only require the four legend icons.
         if (TurboTabElements().OfType<Image>().Count(image =>
-            image.Source is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 }) != 4)
+            image.Source is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 }) < 4)
             throw new IOException("Boot legend is incomplete.");
         legend.IsExpanded = false;
         await Capture(TurboSettingsTab, "turbo-settings");
+        await Capture(TurboDiagnosticsTab, "turbo-diagnostics");
         await Capture(TurboPerformanceTab, "turbo-performance");
         TurboTabs.SelectedItem = TurboOverviewTab;
     }
