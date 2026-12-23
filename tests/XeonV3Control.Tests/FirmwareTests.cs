@@ -376,6 +376,119 @@ public sealed class FirmwareTests
         Assert.AreEqual(0x2009D000u, report.Modules.Single(module => module.Name == "POLICY").LoadAddress);
     }
 
+    [TestMethod]
+    public async Task OptionalDatasetSpsCleanerRemovesOnlyNmChunks()
+    {
+        string root = Environment.GetEnvironmentVariable("XEON_ME_DATASET_ROOT") ??
+            @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18";
+        string path = Path.Combine(root, "images",
+            "00CF3BF6D19A4D52DD613A5A4F4DA95A88903C09DE1DABF92820F0D830D4CFAD.rom");
+        if (!File.Exists(path))
+            Assert.Inconclusive("Optional SPS 3.x dataset image is absent.");
+
+        byte[] source = await File.ReadAllBytesAsync(path);
+        IntelEngineFirmwareReport original = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+        byte[] region = source.AsSpan((int)original.RegionOffset, (int)original.RegionLength).ToArray();
+        byte[] cleaned = SpsCleaner.Clean(region, new HashSet<string> { "NM" });
+        Assert.AreEqual(region.Length, cleaned.Length);
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(cleaned, 0);
+        AssertSps3ModuleInventory(report);
+        CollectionAssert.AreEqual(original.Modules.ToArray(), report.Modules.ToArray());
+
+        // On this fixture NM occupies virtual chunks [1348, 1580).
+        // Compute the expected physical ranges independently using the known inventory.
+        uint[] entries = ReadSpsFixtureChunkEntries(region);
+        int[] addresses = entries.Where(entry => entry != 0x80000000u)
+            .Select(entry => (int)(entry & 0xFFFFFF)).Distinct().Order().ToArray();
+        var selected = entries[1348..1580].Where(entry => entry != 0x80000000u)
+            .Select(entry => (int)(entry & 0xFFFFFF)).ToHashSet();
+        selected.ExceptWith(entries[..1348].Concat(entries[1580..]).Select(entry => (int)(entry & 0xFFFFFF)));
+        Assert.HasCount(190, selected);
+        byte[] expected = region.ToArray();
+        for (int i = 0; i < addresses.Length; i++)
+        {
+            if (!selected.Contains(addresses[i]))
+                continue;
+            int end = i + 1 == addresses.Length ? 0x165529 : addresses[i + 1];
+            expected.AsSpan(addresses[i], end - addresses[i]).Fill(byte.MaxValue);
+        }
+        Assert.IsFalse(region.AsSpan().SequenceEqual(expected));
+        CollectionAssert.AreEqual(expected, cleaned); // Includes KERNEL, POLICY and both BUP modules.
+        AssertSpsFixtureOpr1Signature(cleaned);
+        Assert.AreEqual(0, cleaned[..0x30].Sum(value => value) & 0xFF);
+        Assert.AreEqual((ushort)(~cleaned[0x30..0xF0].Sum(value => value) & 0xFFFF),
+            BinaryPrimitives.ReadUInt16LittleEndian(cleaned.AsSpan(0xF0)));
+
+        Assert.IsTrue(region.AsSpan().SequenceEqual(source.AsSpan((int)original.RegionOffset, (int)original.RegionLength)));
+        Assert.ThrowsExactly<ArgumentException>(() => SpsCleaner.Clean(region, new HashSet<string> { "KERNEL" }));
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            SpsCleaner.Clean(region, new HashSet<string> { "NM" }, new CancellationToken(true)));
+        CollectionAssert.AreEqual(region, SpsCleaner.Clean(region, new HashSet<string>()));
+        CollectionAssert.AreEqual(cleaned, SpsCleaner.Clean(cleaned, new HashSet<string> { "NM" }));
+    }
+
+    [TestMethod]
+    [DataRow(0x81844, uint.MaxValue)] // LLUT table exceeds OPR1.
+    [DataRow(0x81870, 0x800u)] // Unexpected chunk size.
+    [DataRow(0x81848, 0x10040400u)] // Shifted virtual address base.
+    [DataRow(0x81850, 0xE056Au)] // Stream extends into BUP.
+    [DataRow(0x81890, 0x40000001u)] // Chunk outside the compressed stream.
+    [DataRow(0x81180, 0u)] // Invalid RSA exponent.
+    [DataRow(0x81184, 0u)] // Invalid RSA signature.
+    [DataRow(0xF0, 0u)] // Invalid FPT checksum16.
+    public async Task SpsCleanerRejectsAmbiguousOrInvalidLayout(int offset, uint value)
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        IntelEngineFirmwareReport report = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+        byte[] region = source.AsSpan((int)report.RegionOffset, (int)report.RegionLength).ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(region.AsSpan(offset), value);
+        byte[] original = region.ToArray();
+        Assert.ThrowsExactly<InvalidDataException>(() => SpsCleaner.Clean(region, new HashSet<string> { "NM" }));
+        CollectionAssert.AreEqual(original, region);
+    }
+
+    [TestMethod]
+    public async Task SpsCleanerPreservesPhysicalChunkSharedWithKernel()
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        IntelEngineFirmwareReport report = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+        byte[] region = source.AsSpan((int)report.RegionOffset, (int)report.RegionLength).ToArray();
+        uint[] entries = ReadSpsFixtureChunkEntries(region);
+        // Redirect one of the duplicate KERNEL references to an existing NM chunk.
+        // The original physical chunk still has another reference.
+        uint nm = entries[1348..1580].First(entry => entry >> 24 == 0x40);
+        int kernelIndex = Array.FindIndex(entries, 0, 312, entry =>
+            entry >> 24 == 0x40 && entries[..312].Count(value => value == entry) > 1);
+        Assert.IsTrue(kernelIndex >= 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(region.AsSpan(0x81880 + kernelIndex * 4), nm);
+        int start = (int)(nm & 0xFFFFFF);
+        int end = entries.Where(entry => entry != 0x80000000u)
+            .Select(entry => (int)(entry & 0xFFFFFF)).Where(offset => offset > start).Min();
+        byte[] cleaned = SpsCleaner.Clean(region, new HashSet<string> { "NM" });
+        Assert.IsTrue(region.AsSpan(start, end - start).SequenceEqual(cleaned.AsSpan(start, end - start)));
+        Assert.IsFalse(region.AsSpan().SequenceEqual(cleaned));
+        AssertSpsFixtureOpr1Signature(cleaned);
+    }
+
+    private static uint[] ReadSpsFixtureChunkEntries(byte[] region) =>
+        Enumerable.Range(0, 0x6E0)
+            .Select(index => BinaryPrimitives.ReadUInt32LittleEndian(region.AsSpan(0x81880 + index * 4))).ToArray();
+
+    private static void AssertSpsFixtureOpr1Signature(byte[] region)
+    {
+        const int opr1 = 0x81000;
+        int length = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(region.AsSpan(opr1 + 0x18)) * 4);
+        using RSA rsa = RSA.Create();
+        rsa.ImportParameters(new RSAParameters
+        {
+            Modulus = region.AsSpan(opr1 + 0x80, 0x100).ToArray().Reverse().ToArray(),
+            Exponent = [0x11]
+        });
+        byte[] data = region[opr1..(opr1 + 0x80)].Concat(region[(opr1 + 0x284)..(opr1 + length)]).ToArray();
+        byte[] signature = region.AsSpan(opr1 + 0x184, 0x100).ToArray().Reverse().ToArray();
+        Assert.IsTrue(rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+    }
+
     private static void AssertSps3ModuleInventory(IntelEngineFirmwareReport report)
     {
         IntelEnginePartition ftpr = report.Partitions.Single(partition => partition.Name == "FTPR");
