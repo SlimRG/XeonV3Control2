@@ -11,7 +11,8 @@ internal sealed record HiiSetupVarStore(ushort Id, Guid Guid, ushort Size, strin
 
 /// <summary>Scope state saved while walking a forms package.</summary>
 internal readonly record struct ScopeState(Guid FormSet, ushort FormId,
-    int Suppressed, int GrayedOut, int Disabled);
+    int Suppressed, int GrayedOut, int Disabled,
+    int SuppressStart, int SuppressEnd, int SuppressOpcodes, bool SuppressSingleEqIdVal);
 
 /// <summary>A HII one-of question located in an expanded firmware module.</summary>
 internal sealed record HiiSetupQuestion(
@@ -33,7 +34,10 @@ internal sealed record HiiSetupQuestion(
     ushort QuestionId = 0,
     bool Suppressed = false,
     bool GrayedOut = false,
-    bool Disabled = false);
+    bool Disabled = false,
+    int SuppressExpressionOffset = 0,
+    int SuppressExpressionLength = 0,
+    bool SuppressIsSingleEqIdVal = false);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -147,10 +151,12 @@ internal static class AmiSetupPackageScanner
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
             List<HiiSetupOption> Options, ushort QuestionId, Guid FormSet, ushort FormId,
-            bool Suppressed, bool GrayedOut, bool Disabled)>();
+            bool Suppressed, bool GrayedOut, bool Disabled,
+            int SuppressOffset, int SuppressLength, bool SuppressSingle)>();
         Guid formSetGuid = Guid.Empty;
         ushort formId = 0;
         int suppressed = 0, grayedOut = 0, disabled = 0;
+        int suppressStart = -1, suppressEnd = -1, suppressOpcodes = 0, suppressSingle = 1;
         var saved = new Stack<ScopeState>();
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
@@ -165,19 +171,35 @@ internal static class AmiSetupPackageScanner
                 suppressed = state.Suppressed;
                 grayedOut = state.GrayedOut;
                 disabled = state.Disabled;
+                suppressStart = state.SuppressStart;
+                suppressEnd = state.SuppressEnd;
+                suppressOpcodes = state.SuppressOpcodes;
+                suppressSingle = state.SuppressSingleEqIdVal ? 1 : 0;
             }
             else if (opensScope)
             {
                 if (++depth > 64) return;
-                saved.Push(new ScopeState(formSetGuid, formId, suppressed, grayedOut, disabled));
+                saved.Push(new ScopeState(formSetGuid, formId, suppressed, grayedOut, disabled,
+                    suppressStart, suppressEnd, suppressOpcodes, suppressSingle != 0));
                 if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
                 {
                     formId = AmiHii.ReadUInt16(op[2..]);
                 }
                 // EFI_IFR_SUPPRESS_IF / GRAY_OUT_IF / DISABLE_IF scopes.
-                else if (op[0] == 0x0A) ++suppressed;
+                else if (op[0] == 0x0A) {
+                    ++suppressed;
+                    suppressStart = cursor + op.Length;
+                    suppressEnd = suppressStart;
+                    suppressOpcodes = 0;
+                    suppressSingle = 1;
+                }
                 else if (op[0] == 0x19) ++grayedOut;
                 else if (op[0] == 0x1E) ++disabled;
+            }
+            if (suppressStart >= 0 && cursor >= suppressStart && IsExpressionOpcode(op[0])) {
+                suppressEnd = cursor + op.Length;
+                ++suppressOpcodes;
+                if (op[0] != 0x12) suppressSingle = 0; // EFI_IFR_EQ_ID_VAL
             }
             // The formset opens the package; keep its GUID even when the opcode
             // does not carry a scope in this firmware.
@@ -206,7 +228,10 @@ internal static class AmiSetupPackageScanner
                         1 << (op[13] & 0x3), prompt,
                         ReadOptions(forms, cursor + op.Length, packageOffset, strings),
                         AmiHii.ReadUInt16(op[6..]), formSetGuid, formId,
-                        suppressed > 0, grayedOut > 0, disabled > 0));
+                        suppressed > 0, grayedOut > 0, disabled > 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 ? packageOffset + suppressStart : 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 ? suppressEnd - suppressStart : 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0));
                 }
             }
             cursor += op.Length;
@@ -223,9 +248,21 @@ internal static class AmiSetupPackageScanner
             matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
                 item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
                 item.Options, nestedVolume, item.FormSet, item.FormId, item.QuestionId,
-                item.Suppressed, item.GrayedOut, item.Disabled));
+                item.Suppressed, item.GrayedOut, item.Disabled,
+                item.SuppressOffset, item.SuppressLength, item.SuppressSingle));
         }
     }
+
+    // UEFI IFR operands and operators that can appear inside an expression.
+    private static bool IsExpressionOpcode(byte opcode) => opcode switch
+    {
+        0x12 or 0x13 or 0x14 or 0x15 or 0x16 or 0x17 or 0x18 => true, // Eq*/And/Or/Not/Rule
+        0x20 or 0x21 or 0x22 => true,                                 // ToLower/ToUpper/Map
+        >= 0x40 and <= 0x53 => true,                                  // refs, constants, casts, string ops
+        0x57 => true,                                                // Catenate
+        0x5D => true,                                                // Match
+        _ => false
+    };
 
     private static List<HiiSetupOption> ReadOptions(ReadOnlySpan<byte> forms, int cursor, int packageOffset,
         List<string?> strings)

@@ -314,6 +314,7 @@
   "RamTimingMenu": "Memory Timings & Voltage Override",
   "RamPresent": "存在",
   "RamHidden": "已隐藏（suppress/grayout/disable）",
+  "RamPatchable": "已隐藏，SuppressIf 条件可修正",
   "RamAbsent": "此固件中不存在",
   "RamUnlockAction": "解锁内存时序",
   "RamUnlockPending": "时序菜单存在。自动解锁尚未实现，按钮不可用。",

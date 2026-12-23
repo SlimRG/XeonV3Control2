@@ -314,6 +314,7 @@
   "RamTimingMenu": "Memory Timings & Voltage Override",
   "RamPresent": "присутнє",
   "RamHidden": "приховано (suppress/grayout/disable)",
+  "RamPatchable": "приховано, умову SuppressIf можна виправити",
   "RamAbsent": "відсутнє в цій прошивці",
   "RamUnlockAction": "Розблокувати таймінги",
   "RamUnlockPending": "Меню таймінгів є. Автоматичне розблокування ще не реалізовано, кнопка недоступна.",

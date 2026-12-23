@@ -721,6 +721,8 @@ public sealed class FirmwareTests
             MemoryTimingControl? control = report.Controls.FirstOrDefault(item => item.TimingOverride && item.Hidden);
             if (control is null) continue;
             Assert.IsTrue(control.Suppressed || control.GrayedOut || control.Disabled);
+            Assert.IsTrue(control.SuppressExpressionOffset > 0 && control.SuppressExpressionLength > 0);
+            Assert.IsTrue(control.SuppressIsSingleEqIdVal);
             Assert.IsTrue(report.Findings.Any(finding =>
                 finding.Contains("exists but is hidden", StringComparison.Ordinal)));
             return;

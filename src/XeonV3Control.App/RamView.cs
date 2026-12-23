@@ -42,7 +42,8 @@ public sealed partial class MainWindow
         {
             string value = $"0x{control.QuestionId:X4} / 0x{control.FormId:X4} / " +
                 $"{control.StoreName}+0x{control.Offset:X}";
-            if (control.Hidden) value += " / " + text["RamHidden"];
+            if (control.Hidden) value += " / " + (control.SuppressPatchable
+                ? text["RamPatchable"] : text["RamHidden"]);
             AddRow(controls, control.Prompt, value);
         }
 
