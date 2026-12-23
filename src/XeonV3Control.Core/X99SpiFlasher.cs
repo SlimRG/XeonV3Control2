@@ -293,7 +293,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         if (donor is null)
         {
             IntelEngineVerification verification = IntelEngineRegionVerifier.Verify(targetEngine, cancellationToken);
-            if (!verification.Valid || verification.Report.Family != IntelEngineFirmwareFamily.ManagementEngine)
+            if (!verification.Valid || verification.Report.Family == IntelEngineFirmwareFamily.Unknown)
             {
                 throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
                     new InvalidDataException(string.Join(Environment.NewLine, verification.Issues)));
@@ -320,7 +320,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 throw new IOException(OperationError.FlashSourceChanged);
             }
             IntelEngineVerification sourceVerification = IntelEngineRegionVerifier.Verify(currentEngine, cancellationToken);
-            if (!sourceVerification.Valid || sourceVerification.Report.Family != IntelEngineFirmwareFamily.ManagementEngine)
+            if (!sourceVerification.Valid || sourceVerification.Report.Family == IntelEngineFirmwareFamily.Unknown)
             {
                 throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
             }
