@@ -675,6 +675,73 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MemoryTesterRunsPatternsWithoutErrors()
+    {
+        byte[] buffer = new byte[1 << 20];
+
+        MemoryTestResult result = MemoryTester.Run(buffer, passes: 2);
+
+        Assert.AreEqual(0, result.Errors);
+        Assert.AreEqual(2, result.Passes);
+        Assert.AreEqual((ulong)buffer.Length * 2 * 5, result.BytesTested);
+        Assert.IsTrue(result.MegabytesPerSecond > 0);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => MemoryTester.Run(buffer, 0));
+        Assert.ThrowsExactly<ArgumentException>(() => MemoryTester.Run([]));
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            MemoryTester.Run(buffer, 1, 1, new CancellationToken(true)));
+    }
+
+    [TestMethod]
+    public void SmbiosMemoryParsesArraysAndDevices()
+    {
+        byte[] table =
+        [
+            // Type 16: physical memory array, multi-bit ECC, 64 GiB, 2 devices.
+            0x10, 0x17, 0x00, 0x01, 0x03, 0x03, 0x06,
+            0x00, 0x00, 0x00, 0x04,             // capacity 0x04000000 KB = 64 GiB
+            0xFF, 0xFF, 0x02, 0x00,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            // Type 17: 16 GiB, 72-bit over 64-bit (ECC), 2133 MT/s, running 1866.
+            0x11, 0x28, 0x00, 0x02, 0x00, 0x01, 0xFF, 0xFF, 0x48, 0x00, 0x40, 0x00,
+            0x00, 0x40, 0x09, 0x00, 0x01, 0x02, 0x1A, 0x80, 0x00, 0x55, 0x08,
+            0x03, 0x04, 0x05, 0x06, 0x02, 0, 0, 0, 0,
+            0x4A, 0x07, 0x50, 0x00, 0x50, 0x00, 0x50, 0x00,
+            (byte)'D', (byte)'I', (byte)'M', (byte)'M', (byte)'_', (byte)'A', (byte)'1', 0,
+            (byte)'B', (byte)'A', (byte)'N', (byte)'K', (byte)'_', (byte)'0', 0,
+            (byte)'S', (byte)'a', (byte)'m', (byte)'s', (byte)'u', (byte)'n', (byte)'g', 0,
+            (byte)'S', (byte)'N', (byte)'1', 0,
+            (byte)'A', (byte)'T', (byte)'1', 0,
+            (byte)'M', (byte)'3', (byte)'9', (byte)'3', (byte)'A', (byte)'2', (byte)'G', (byte)'4', (byte)'0', (byte)'D', (byte)'B', (byte)'0', 0,
+            0,
+            // End of table.
+            0x7F, 0x04, 0x00, 0x00
+        ];
+
+        SmbiosMemoryReport report = SmbiosMemory.Parse(table);
+
+        SmbiosMemoryArray array = report.Arrays.Single();
+        Assert.AreEqual(6, array.ErrorCorrection); // multi-bit ECC
+        Assert.AreEqual(65536, array.MaximumCapacityMb);
+        Assert.AreEqual(2, array.DeviceCount);
+        SmbiosMemoryDevice device = report.Devices.Single();
+        Assert.AreEqual(16384, device.SizeMb);
+        Assert.AreEqual("DIMM_A1", device.Locator);
+        Assert.AreEqual("BANK_0", device.BankLocator);
+        Assert.AreEqual("Samsung", device.Manufacturer);
+        Assert.AreEqual("M393A2G40DB0", device.PartNumber);
+        Assert.AreEqual(2133, device.SpeedMt);
+        Assert.AreEqual(1866, device.ConfiguredSpeedMt);
+        Assert.AreEqual(1866, device.EffectiveSpeedMt);
+        Assert.AreEqual(64, device.DataWidth);
+        Assert.AreEqual(72, device.TotalWidth);
+        Assert.IsTrue(device.EccCapable);
+        Assert.AreEqual(16384, report.TotalSizeMb);
+        Assert.AreEqual(6, report.ErrorCorrection);
+        // A truncated table is parsed only up to the last complete structure.
+        Assert.AreEqual(0, SmbiosMemory.Parse(table.AsSpan(0, 3)).Devices.Count);
+    }
+
+    [TestMethod]
     public void MemoryTimingAnalyzerReadsNumericTimingFields()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));

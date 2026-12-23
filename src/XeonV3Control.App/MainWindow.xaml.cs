@@ -503,6 +503,12 @@ public sealed partial class MainWindow : Window
             string ram = Path.Combine(smokeDirectory, "ram.png");
             File.WriteAllBytes(ram, []);
             await UiSmoke.CaptureAsync(Root, ram);
+            ContentScroller.ChangeView(null, ContentScroller.ScrollableHeight, null, true);
+            await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+            Root.UpdateLayout();
+            string ramBottom = Path.Combine(smokeDirectory, "ram-bottom.png");
+            File.WriteAllBytes(ramBottom, []);
+            await UiSmoke.CaptureAsync(Root, ramBottom);
 
             NavigateTo(WorkspacePage.Tpm);
             if (TpmNavigationItem.Visibility != Visibility.Visible || !TpmNavigationItem.IsEnabled ||

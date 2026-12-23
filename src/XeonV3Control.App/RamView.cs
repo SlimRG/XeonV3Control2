@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using XeonV3Control.App.Hardware;
 using XeonV3Control.Core;
 
 namespace XeonV3Control.App;
@@ -92,5 +93,86 @@ public sealed partial class MainWindow
         StackPanel more = Card(RamResults, text["RamMoreTitle"]);
         foreach (string line in text["RamMoreList"].Split('\n'))
             more.Children.Add(Label(line.TrimEnd('\r')));
+
+        ShowSystemMemory();
+        ShowNumaTopology();
+        ShowMemoryStability();
+    }
+
+    private void ShowSystemMemory()
+    {
+        StackPanel card = Card(RamResults, text["RamSystemTitle"]);
+        byte[]? table = SmbiosTableReader.Read();
+        if (table is null)
+        {
+            card.Children.Add(Label(text["RamNoSmbios"]));
+            return;
+        }
+        SmbiosMemoryReport memory = SmbiosMemory.Parse(table);
+        AddRow(card, text["RamTotalSize"], $"{memory.TotalSizeMb:N0} MB");
+        AddRow(card, text["RamEccMode"], memory.ErrorCorrection switch
+        {
+            5 => text["RamEccSingle"],
+            6 => text["RamEccMulti"],
+            3 or 4 or 0 => text["RamEccNone"],
+            _ => string.Format(text.Culture, text["RamEccOther"], memory.ErrorCorrection)
+        });
+        if (memory.Devices.Count == 0) card.Children.Add(Label(text["RamNoSmbios"]));
+        foreach (SmbiosMemoryDevice device in memory.Devices)
+        {
+            string identity = $"{device.Manufacturer} {device.PartNumber}".Trim();
+            card.Children.Add(Label($"{device.Locator}: {device.SizeMb:N0} MB / {device.EffectiveSpeedMt} MT/s" +
+                (device.EccCapable ? " / ECC" : string.Empty) +
+                (identity.Length != 0 ? $" / {identity}" : string.Empty)));
+        }
+    }
+
+    private void ShowNumaTopology()
+    {
+        StackPanel card = Card(RamResults, text["RamNumaTitle"]);
+        IReadOnlyList<NumaNode> nodes = NumaTopologyReader.Read();
+        if (nodes.Count == 0)
+        {
+            card.Children.Add(Label(text["RamNumaNone"]));
+            return;
+        }
+        foreach (NumaNode node in nodes)
+        {
+            AddRow(card, string.Format(text.Culture, text["RamNumaNode"], node.Node),
+                $"{text["RamNumaCpus"]}: {node.ProcessorCount} (0x{node.ProcessorMask:X})");
+        }
+    }
+
+    private void ShowMemoryStability()
+    {
+        StackPanel card = Card(RamResults, text["RamStabilityTitle"]);
+        card.Children.Add(Label(text["RamStabilityHint"]));
+        var run = new Button
+        {
+            Content = text["RamStabilityRun"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        TextBlock status = Label(string.Empty);
+        run.Click += async (_, _) =>
+        {
+            run.IsEnabled = false;
+            status.Text = text["RamStabilityRunning"];
+            try
+            {
+                MemoryTestResult result = await Task.Run(() => MemoryTester.Run(new byte[128 * 1024 * 1024]));
+                status.Text = string.Format(text.Culture, text["RamStabilityResult"],
+                    result.Errors, result.Passes, result.MegabytesPerSecond);
+            }
+            catch (OutOfMemoryException)
+            {
+                status.Text = text["RamStabilityNoMemory"];
+            }
+            finally
+            {
+                run.IsEnabled = true;
+            }
+        };
+        card.Children.Add(run);
+        card.Children.Add(status);
     }
 }
