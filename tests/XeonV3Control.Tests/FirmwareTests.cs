@@ -330,6 +330,20 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void IntelEngineCatalogPinsDistinctMe9Collection()
+    {
+        IntelEngineCatalogEntry[] me9 = IntelEngineCatalog.PinnedEntries
+            .Where(entry => entry.Family == "ME" && entry.Version.StartsWith("9.", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.AreEqual(15, me9.Length);
+        Assert.AreEqual(me9.Length, me9.Select(entry => entry.Sha256).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        CollectionAssert.AreEquivalent(new[] { "9.1.30.1008", "9.1.37.1002", "9.1.40.1000" },
+            me9.Select(entry => entry.Version).Distinct().ToArray());
+        Assert.IsTrue(me9.All(entry => entry.Source == "dataset" && entry.Size > 0));
+    }
+
+    [TestMethod]
     public void IntelEngineCatalogRecognizesPinnedEmbeddedX10SpsByHash()
     {
         byte[] data = TpmBiosRepairPlanner.LoadEngineDonor();
