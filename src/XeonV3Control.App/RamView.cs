@@ -85,6 +85,24 @@ public sealed partial class MainWindow
             }
         };
         unlock.Children.Add(action);
+        var write = new Button
+        {
+            Content = text["RamUnlockWrite"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsEnabled = unlockPlan.CanApply
+        };
+        write.Click += async (_, _) =>
+        {
+            try
+            {
+                await FlashUnlockedRamAsync(source, MemoryTimingUnlock.Apply(source));
+            }
+            catch (Exception error)
+            {
+                SetNotice(RamNoticeBar, text["Error"], LocalizedErrorMessage(error), InfoBarSeverity.Error);
+            }
+        };
+        unlock.Children.Add(write);
         unlock.Children.Add(Label(unlockPlan.CanApply
             ? text["RamUnlockReady"] : text["RamUnlockPending"]));
         if (!unlockPlan.CanApply && !report.TimingOverridePresent)
@@ -95,8 +113,43 @@ public sealed partial class MainWindow
             more.Children.Add(Label(line.TrimEnd('\r')));
 
         ShowSystemMemory();
+        ShowSpdModules();
         ShowNumaTopology();
         ShowMemoryStability();
+    }
+
+    private void ShowSpdModules()
+    {
+        StackPanel card = Card(RamResults, text["RamSpdTitle"]);
+        card.Children.Add(Label(text["RamSpdHint"]));
+        var open = new Button
+        {
+            Content = text["RamSpdOpen"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        var details = new StackPanel { Spacing = 4 };
+        open.Click += (_, _) =>
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            string? path = SystemFileOpenDialog.PickSingleFile(hwnd, [new("SPD dump", [".bin", ".spd", ".rom"])]);
+            if (path is null) return;
+            details.Children.Clear();
+            SpdModule? module = SpdParser.Parse(File.ReadAllBytes(path));
+            if (module is null)
+            {
+                details.Children.Add(Label(text["RamSpdInvalid"]));
+                return;
+            }
+            AddRow(details, "SPD", module.Standard);
+            AddRow(details, text["RamManufacturer"], module.Manufacturer);
+            AddRow(details, text["RamPartNumber"], module.PartNumber);
+            AddRow(details, text["RamDeviceSize"], $"{module.CapacityMb:N0} MB");
+            AddRow(details, text["RamRanks"], module.Ranks.ToString(text.Culture));
+            AddRow(details, "DRAM", module.DramManufacturer);
+            AddRow(details, "Timings", module.TimingText);
+        };
+        card.Children.Add(open);
+        card.Children.Add(details);
     }
 
     private void ShowSystemMemory()
@@ -121,7 +174,12 @@ public sealed partial class MainWindow
         foreach (SmbiosMemoryDevice device in memory.Devices)
         {
             string identity = $"{device.Manufacturer} {device.PartNumber}".Trim();
-            card.Children.Add(Label($"{device.Locator}: {device.SizeMb:N0} MB / {device.EffectiveSpeedMt} MT/s" +
+            string speed = device.ConfiguredSpeedMt != 0
+                ? $"{device.ConfiguredSpeedMt} MT/s"
+                : text["RamRunningUnknown"];
+            if (device.SpeedMt != 0 && device.SpeedMt != device.ConfiguredSpeedMt)
+                speed += " " + string.Format(text.Culture, text["RamModuleMax"], device.SpeedMt);
+            card.Children.Add(Label($"{device.Locator}: {device.SizeMb:N0} MB / {speed}" +
                 (device.EccCapable ? " / ECC" : string.Empty) +
                 (identity.Length != 0 ? $" / {identity}" : string.Empty)));
         }
@@ -174,5 +232,80 @@ public sealed partial class MainWindow
         };
         card.Children.Add(run);
         card.Children.Add(status);
+    }
+
+    private async Task FlashUnlockedRamAsync(byte[] currentImage, byte[] unlocked)
+    {
+        try
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            string? destination = SystemFileSaveDialog.PickFile(hwnd,
+                $"spi-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bin",
+                text["BiosImageFilter"], ".bin");
+            if (string.IsNullOrWhiteSpace(destination)) return;
+            await RunOperation(async token =>
+            {
+                RamNoticeBar.IsOpen = false;
+                using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
+                if (!gate.WaitOne(0))
+                {
+                    throw new IOException(OperationError.SpiBusy);
+                }
+                try
+                {
+                    var reporter = new Progress<double>(value =>
+                        Progress.Value = value * UiDesign.ProgressPercentageScale);
+                    VerifiedFirmwareDump backup = await Task.Run(async () =>
+                    {
+                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
+                        return await VerifiedDump.CreateAsync(new X99SpiReader(driver), destination, reporter, token,
+                            requiredScope: FirmwareReadScope.FullSpi);
+                    }, token);
+                    // Keep the verified recovery file available throughout confirmation and flashing.
+                    using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
+                    byte[] backupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                    if (!backupBytes.AsSpan().SequenceEqual(currentImage))
+                    {
+                        throw new IOException(OperationError.FlashSourceChanged);
+                    }
+                    string backupPath = backup.Image.FilePath;
+                    SetNotice(RamNoticeBar, text["IntelMeCleanSaved"], backupPath, InfoBarSeverity.Success);
+                    var dialog = new ContentDialog
+                    {
+                        Title = text["RamUnlockWrite"],
+                        Content = new TextBlock
+                        {
+                            Text = string.Format(text.Culture, text["RamFlashConfirm"], backupPath),
+                            TextWrapping = TextWrapping.Wrap,
+                            IsTextSelectionEnabled = true
+                        },
+                        PrimaryButtonText = text["RamUnlockWrite"],
+                        CloseButtonText = text["Cancel"],
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+                    token.ThrowIfCancellationRequested();
+                    await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                    Progress.Value = 0;
+                    FirmwareFlashResult result = await Task.Run(() =>
+                    {
+                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
+                        return new X99SpiFlasher(driver).FlashBios(
+                            unlocked, BiosImageLoader.Analyze(unlocked), reporter, token);
+                    }, token);
+                    SetNotice(RamNoticeBar, text["Completed"],
+                        string.Format(text.Culture, text["RamFlashCompleted"], result.ChangedSectors,
+                            result.BiosSha256, backupPath), InfoBarSeverity.Success);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, UiOperationKind.FlashingRamImage);
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.FlashingRamImage, error);
+        }
     }
 }

@@ -90,7 +90,8 @@ public sealed partial class MainWindow : Window
         TuningUndervolt,
         UpdatingTurboCheckDriver,
         SavingImage,
-        FlashingImage
+        FlashingImage,
+        FlashingRamImage
     }
 
 
@@ -1626,6 +1627,7 @@ public sealed partial class MainWindow : Window
         Progress.IsIndeterminate = operationKind is not (
             UiOperationKind.Dumping or UiOperationKind.FlashingImage or UiOperationKind.FlashingIntelEngine or
             UiOperationKind.FlashingCleanedIntelMe or
+            UiOperationKind.FlashingRamImage or
             UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
@@ -1743,6 +1745,11 @@ public sealed partial class MainWindow : Window
         if (operationKind == UiOperationKind.FlashingCleanedIntelMe)
         {
             SetNotice(IntelMeNoticeBar, title, message, severity);
+            return;
+        }
+        if (operationKind == UiOperationKind.FlashingRamImage)
+        {
+            SetNotice(RamNoticeBar, title, message, severity);
             return;
         }
         if (operationKind is UiOperationKind.LoadingIntelEngineDonor or
