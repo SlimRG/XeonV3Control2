@@ -105,6 +105,11 @@ if (args is ["--bios-write", var biosImage, var biosWriteBackup])
     return WriteBiosRegion(biosImage, biosWriteBackup);
 }
 
+if (args is ["--nvram-diff", var beforeDump, var afterDump])
+{
+    return DiffNvram(beforeDump, afterDump);
+}
+
 if (args is ["--fansensors"])
 {
     try
@@ -748,6 +753,39 @@ static int WriteEngineRegionRaw(string enginePath, string backupPath)
             Target = Path.GetFullPath(enginePath),
             Result = result.ToString()
         }, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
+}
+
+static int DiffNvram(string beforePath, string afterPath)
+{
+    try
+    {
+        byte[] before = File.ReadAllBytes(beforePath);
+        byte[] after = File.ReadAllBytes(afterPath);
+        var beforeVariables = AmiNvram.ReadVariables(before, BiosImageLoader.Analyze(before));
+        var afterVariables = AmiNvram.ReadVariables(after, BiosImageLoader.Analyze(after));
+        var report = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        foreach (string name in beforeVariables.Keys.Intersect(afterVariables.Keys, StringComparer.Ordinal))
+        {
+            byte[] first = beforeVariables[name];
+            byte[] second = afterVariables[name];
+            var offsets = new List<string>();
+            int common = Math.Min(first.Length, second.Length);
+            for (int index = 0; index < common && offsets.Count < 64; ++index)
+            {
+                if (first[index] != second[index])
+                    offsets.Add($"0x{index:X}:0x{first[index]:X2}->0x{second[index]:X2}");
+            }
+            if (offsets.Count != 0 || first.Length != second.Length)
+                report[name] = new { Before = first.Length, After = second.Length, Changes = offsets };
+        }
+        Console.WriteLine(JsonSerializer.Serialize(report, ProbePolicy.JsonOptions));
         return ProbePolicy.SuccessExitCode;
     }
     catch (Exception error)

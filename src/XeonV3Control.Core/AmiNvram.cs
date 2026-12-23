@@ -18,19 +18,17 @@ public static class AmiNvram
     {
         ArgumentNullException.ThrowIfNull(bios);
         var variables = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (FirmwareVolume volume in bios.Volumes)
+        if (AmiLzmaFfsEditor.TryLocateUniqueFile(image, bios, SetupStoreGuid, token, out var located) &&
+            located.File.Offset >= 0 && located.File.Size > 0 &&
+            located.File.Offset + located.File.Size <= image.Length)
         {
-            token.ThrowIfCancellationRequested();
-            if (!UefiFfsVolumeScanner.TryReadFiles(image, volume, token, out _, out var files)) continue;
-            foreach (UefiFfsFileLocation file in files)
-            {
-                if (file.Guid != SetupStoreGuid || file.Offset < 0 || file.Size <= 0 ||
-                    file.Offset + file.Size > image.Length)
-                {
-                    continue;
-                }
-                Walk(image.Slice(file.Offset, file.Size), variables);
-            }
+            Walk(image.Slice((int)located.File.Offset, (int)located.File.Size), variables, token);
+        }
+        if (!variables.ContainsKey("IntelSetup"))
+        {
+            // Fall back to the first NVAR chain: the store may sit in a volume
+            // the FFS locator does not reach.
+            Walk(image, variables, token);
         }
         return variables;
     }
@@ -76,7 +74,8 @@ public static class AmiNvram
                 int dataLength = position + size - dataOffset;
                 if (dataLength > 0 && name.All(character => character is >= ' ' and <= '~'))
                 {
-                    variables[name] = store.Slice(dataOffset, dataLength).ToArray();
+                    // The store keeps several mirrored copies; the first is the primary one.
+                    variables.TryAdd(name, store.Slice(dataOffset, dataLength).ToArray());
                 }
             }
             position += size;
