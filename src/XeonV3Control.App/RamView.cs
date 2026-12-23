@@ -40,8 +40,10 @@ public sealed partial class MainWindow
         }
         foreach (MemoryTimingControl control in report.Controls)
         {
-            AddRow(controls, control.Prompt,
-                $"0x{control.QuestionId:X4} / 0x{control.FormId:X4} / {control.StoreName}+0x{control.Offset:X}");
+            string value = $"0x{control.QuestionId:X4} / 0x{control.FormId:X4} / " +
+                $"{control.StoreName}+0x{control.Offset:X}";
+            if (control.Hidden) value += " / " + text["RamHidden"];
+            AddRow(controls, control.Prompt, value);
         }
 
         StackPanel unlock = Card(RamResults, text["RamUnlockTitle"]);

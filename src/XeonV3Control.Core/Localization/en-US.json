@@ -313,6 +313,7 @@
   "RamUnlockTitle": "Timing unlock",
   "RamTimingMenu": "Memory Timings & Voltage Override",
   "RamPresent": "present",
+  "RamHidden": "hidden (suppress/grayout/disable)",
   "RamAbsent": "not present in this firmware",
   "RamUnlockAction": "Unlock memory timings",
   "RamUnlockPending": "The timing menu exists. Automatic unlocking is not implemented yet; the button stays disabled.",

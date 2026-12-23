@@ -9,6 +9,10 @@ internal sealed record HiiSetupOption(string Label, byte Value, int FlagsOffset,
 /// <summary>A HII varstore declared in a forms package.</summary>
 internal sealed record HiiSetupVarStore(ushort Id, Guid Guid, ushort Size, string Name);
 
+/// <summary>Scope state saved while walking a forms package.</summary>
+internal readonly record struct ScopeState(Guid FormSet, ushort FormId,
+    int Suppressed, int GrayedOut, int Disabled);
+
 /// <summary>A HII one-of question located in an expanded firmware module.</summary>
 internal sealed record HiiSetupQuestion(
     Guid FileGuid,
@@ -26,7 +30,10 @@ internal sealed record HiiSetupQuestion(
     bool Nested,
     Guid FormSetGuid = default,
     ushort FormId = 0,
-    ushort QuestionId = 0);
+    ushort QuestionId = 0,
+    bool Suppressed = false,
+    bool GrayedOut = false,
+    bool Disabled = false);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -139,10 +146,12 @@ internal static class AmiSetupPackageScanner
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
-            List<HiiSetupOption> Options, ushort QuestionId, Guid FormSet, ushort FormId)>();
+            List<HiiSetupOption> Options, ushort QuestionId, Guid FormSet, ushort FormId,
+            bool Suppressed, bool GrayedOut, bool Disabled)>();
         Guid formSetGuid = Guid.Empty;
         ushort formId = 0;
-        var saved = new Stack<(Guid FormSet, ushort FormId)>();
+        int suppressed = 0, grayedOut = 0, disabled = 0;
+        var saved = new Stack<ScopeState>();
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
         {
@@ -150,16 +159,25 @@ internal static class AmiSetupPackageScanner
             if (op[0] == 0x29)
             {
                 if (opensScope || op.Length != 2 || --depth < 0) return;
-                (formSetGuid, formId) = saved.Pop();
+                ScopeState state = saved.Pop();
+                formSetGuid = state.FormSet;
+                formId = state.FormId;
+                suppressed = state.Suppressed;
+                grayedOut = state.GrayedOut;
+                disabled = state.Disabled;
             }
             else if (opensScope)
             {
                 if (++depth > 64) return;
-                saved.Push((formSetGuid, formId));
+                saved.Push(new ScopeState(formSetGuid, formId, suppressed, grayedOut, disabled));
                 if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
                 {
                     formId = AmiHii.ReadUInt16(op[2..]);
                 }
+                // EFI_IFR_SUPPRESS_IF / GRAY_OUT_IF / DISABLE_IF scopes.
+                else if (op[0] == 0x0A) ++suppressed;
+                else if (op[0] == 0x19) ++grayedOut;
+                else if (op[0] == 0x1E) ++disabled;
             }
             // The formset opens the package; keep its GUID even when the opcode
             // does not carry a scope in this firmware.
@@ -187,7 +205,8 @@ internal static class AmiSetupPackageScanner
                     found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
                         1 << (op[13] & 0x3), prompt,
                         ReadOptions(forms, cursor + op.Length, packageOffset, strings),
-                        AmiHii.ReadUInt16(op[6..]), formSetGuid, formId));
+                        AmiHii.ReadUInt16(op[6..]), formSetGuid, formId,
+                        suppressed > 0, grayedOut > 0, disabled > 0));
                 }
             }
             cursor += op.Length;
@@ -203,7 +222,8 @@ internal static class AmiSetupPackageScanner
             }
             matches.Add(new HiiSetupQuestion(file.Guid, file.Offset, packageOffset, packageOffset + item.Question,
                 item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
-                item.Options, nestedVolume, item.FormSet, item.FormId, item.QuestionId));
+                item.Options, nestedVolume, item.FormSet, item.FormId, item.QuestionId,
+                item.Suppressed, item.GrayedOut, item.Disabled));
         }
     }
 

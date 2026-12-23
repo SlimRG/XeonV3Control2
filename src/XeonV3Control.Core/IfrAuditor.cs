@@ -2,7 +2,8 @@ namespace XeonV3Control.Core;
 
 /// <summary>One HII one-of question as seen in the image.</summary>
 public sealed record IfrQuestionAudit(Guid FormSet, ushort FormId, ushort QuestionId, string Prompt,
-    string StoreName, ushort Offset, int Width, int OptionCount, int PackageOffset = 0, int QuestionOffset = 0)
+    string StoreName, ushort Offset, int Width, int OptionCount, int PackageOffset = 0, int QuestionOffset = 0,
+    bool Suppressed = false, bool GrayedOut = false, bool Disabled = false)
 {
     /// <summary>Offset of the question opcode inside the HII forms package.</summary>
     public int PackageQuestionOffset => QuestionOffset - PackageOffset;
@@ -51,7 +52,8 @@ public static class IfrAuditor
             varStores.Select(item => item.Guid).Distinct().Count(),
             questions.Select(item => new IfrQuestionAudit(item.FormSetGuid, item.FormId, item.QuestionId,
                 item.Prompt, item.StoreName, item.Offset, item.Width, item.Options.Count,
-                item.PackageOffset, item.QuestionOffset)).ToArray(),
+                item.PackageOffset, item.QuestionOffset,
+                item.Suppressed, item.GrayedOut, item.Disabled)).ToArray(),
             issues);
     }
 

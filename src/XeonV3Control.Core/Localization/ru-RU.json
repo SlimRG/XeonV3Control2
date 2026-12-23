@@ -313,6 +313,7 @@
   "RamUnlockTitle": "Разблокировка таймингов",
   "RamTimingMenu": "Memory Timings & Voltage Override",
   "RamPresent": "присутствует",
+  "RamHidden": "скрыто (suppress/grayout/disable)",
   "RamAbsent": "в этой прошивке отсутствует",
   "RamUnlockAction": "Разблокировать тайминги",
   "RamUnlockPending": "Меню таймингов есть. Автоматическая разблокировка пока не реализована, кнопка недоступна.",

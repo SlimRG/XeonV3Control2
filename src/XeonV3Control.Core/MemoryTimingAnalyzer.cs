@@ -2,7 +2,11 @@ namespace XeonV3Control.Core;
 
 /// <summary>One memory-related HII question found in an image.</summary>
 public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, string Prompt, string StoreName,
-    ushort Offset, bool TimingOverride);
+    ushort Offset, bool TimingOverride, bool Suppressed = false, bool GrayedOut = false, bool Disabled = false)
+{
+    /// <summary>The firmware hides the control behind a suppress, gray-out or disable scope.</summary>
+    public bool Hidden => Suppressed || GrayedOut || Disabled;
+}
 
 /// <summary>Read-only inventory of memory timing controls in a BIOS image.</summary>
 public sealed record MemoryTimingReport(bool TimingOverridePresent,
@@ -34,7 +38,7 @@ public static class MemoryTimingAnalyzer
             bool timingOverride = question.Prompt.Contains("Timing", StringComparison.OrdinalIgnoreCase) &&
                 question.Prompt.Contains("Override", StringComparison.OrdinalIgnoreCase);
             controls.Add(new(question.FormId, question.QuestionId, question.Prompt, question.StoreName,
-                question.Offset, timingOverride));
+                question.Offset, timingOverride, question.Suppressed, question.GrayedOut, question.Disabled));
         }
 
         var findings = new List<string>();
@@ -42,6 +46,10 @@ public static class MemoryTimingAnalyzer
         if (!present)
         {
             findings.Add("No memory timing override control is exposed by this firmware.");
+        }
+        else if (controls.Where(control => control.TimingOverride).All(control => control.Hidden))
+        {
+            findings.Add("The memory timing override control exists but is hidden (suppress/grayout/disable).");
         }
         foreach (var group in controls.Where(control => control.TimingOverride)
             .GroupBy(control => (control.FormId, control.QuestionId)))

@@ -708,6 +708,27 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MemoryTimingAnalyzerDistinguishesAHiddenTimingOverride()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(30))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            MemoryTimingReport report;
+            try { report = MemoryTimingAnalyzer.Analyze(source); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException) { continue; }
+            MemoryTimingControl? control = report.Controls.FirstOrDefault(item => item.TimingOverride && item.Hidden);
+            if (control is null) continue;
+            Assert.IsTrue(control.Suppressed || control.GrayedOut || control.Disabled);
+            Assert.IsTrue(report.Findings.Any(finding =>
+                finding.Contains("exists but is hidden", StringComparison.Ordinal)));
+            return;
+        }
+        Assert.Inconclusive("no hidden timing override found");
+    }
+
+    [TestMethod]
     public void BootDiagnosticsParseThePublishedRecord()
     {
         byte[] payload = new byte[IntelEngineBootDiagnostics.HeaderLength + 5];
