@@ -27,7 +27,8 @@ public static class MemoryTimingAnalyzer
     private static readonly string[] Prompts =
     [
         "Memory Frequency", "Command Timing", "Memory Timings", "Timing Override",
-        "CAS Latency", "tCL", "tRFC", "tRAS", "tRP", "tRCD", "tWR", "DRAM Timing"
+        "CAS Latency", "Refresh Rate", "tCL", "tRFC", "tRAS", "tRP", "tRCD", "tWR", "tRRD",
+        "tFAW", "tWTR", "tRTP", "tREFI", "DRAM Timing"
     ];
 
     public static MemoryTimingReport Analyze(ReadOnlySpan<byte> image, CancellationToken token = default)
@@ -53,6 +54,10 @@ public static class MemoryTimingAnalyzer
         if (!present)
         {
             findings.Add("No memory timing override control is exposed by this firmware.");
+            if (controls.Count != 0)
+            {
+                findings.Add("Individual memory timing controls are present without a timing override menu.");
+            }
         }
         else if (controls.Where(control => control.TimingOverride).All(control => control.Hidden))
         {

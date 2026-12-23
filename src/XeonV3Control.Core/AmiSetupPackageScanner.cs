@@ -76,7 +76,8 @@ internal static class AmiSetupPackageScanner
     {
         var matches = new List<HiiSetupQuestion>();
         foreach (FirmwareVolume volume in bios.Volumes)
-            ScanVolume(image, volume, token, null, matches, nestedVolume: false, issues, varStores);
+            ScanVolume(image, volume, token, null, matches, nestedVolume: false, issues, varStores,
+                includeNumeric: true);
         if (LzmaFirmwareVolume.TryOpen(image, bios, token, out LzmaFirmwareVolume? nested))
         {
             ReadOnlySpan<byte> expanded = nested.Expanded;
@@ -84,7 +85,8 @@ internal static class AmiSetupPackageScanner
             {
                 var volume = new FirmwareVolume(0, expanded.Length,
                     new Guid(expanded.Slice(UefiFirmwareSpecification.FirmwareVolumeFileSystemOffset, 16)), true);
-                ScanVolume(expanded, volume, token, null, matches, nestedVolume: true, issues, varStores);
+                ScanVolume(expanded, volume, token, null, matches, nestedVolume: true, issues, varStores,
+                    includeNumeric: true);
             }
         }
         return matches;
@@ -96,7 +98,7 @@ internal static class AmiSetupPackageScanner
 
     private static void ScanVolume(ReadOnlySpan<byte> source, FirmwareVolume volume, CancellationToken token,
         string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume, List<string>? issues,
-        List<HiiSetupVarStore>? varStores)
+        List<HiiSetupVarStore>? varStores, bool includeNumeric = false)
     {
         if (!volume.HeaderChecksumValid || volume.Offset < 0 || volume.Length <= 0 ||
             volume.Offset > source.Length - volume.Length ||
@@ -131,7 +133,8 @@ internal static class AmiSetupPackageScanner
             while (AmiHii.TryFindForms(expanded, ref cursor, token, out ReadOnlySpan<byte> forms,
                        out int packageOffset, out List<string?> strings))
             {
-                ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume, issues, varStores);
+                ReadFormset(forms, packageOffset, strings, file, prompts, matches, nestedVolume, issues, varStores,
+                    includeNumeric);
             }
         }
     }
@@ -146,7 +149,7 @@ internal static class AmiSetupPackageScanner
 
     internal static void ReadFormset(ReadOnlySpan<byte> forms, int packageOffset, List<string?> strings,
         UefiFfsFileLocation file, string[]? prompts, List<HiiSetupQuestion> matches, bool nestedVolume,
-        List<string>? issues, List<HiiSetupVarStore>? varStores)
+        List<string>? issues, List<HiiSetupVarStore>? varStores, bool includeNumeric = false)
     {
         var stores = new Dictionary<ushort, (Guid Guid, ushort Size, string Name)>();
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
@@ -227,6 +230,21 @@ internal static class AmiSetupPackageScanner
                     found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
                         1 << (op[13] & 0x3), prompt,
                         ReadOptions(forms, cursor + op.Length, packageOffset, strings),
+                        AmiHii.ReadUInt16(op[6..]), formSetGuid, formId,
+                        suppressed > 0, grayedOut > 0, disabled > 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 ? packageOffset + suppressStart : 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 ? suppressEnd - suppressStart : 0,
+                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0));
+                }
+            }
+            else if (includeNumeric && op[0] == 0x07 && op.Length >= 14) // EFI_IFR_NUMERIC
+            {
+                string? prompt = AmiHii.StringAt(strings, AmiHii.ReadUInt16(op[2..]));
+                if (prompt is not null &&
+                    (prompts is null || prompts.Contains(prompt, StringComparer.OrdinalIgnoreCase)))
+                {
+                    found.Add((cursor, AmiHii.ReadUInt16(op[8..]), AmiHii.ReadUInt16(op[10..]),
+                        1 << (op[12] & 0x3), prompt, [],
                         AmiHii.ReadUInt16(op[6..]), formSetGuid, formId,
                         suppressed > 0, grayedOut > 0, disabled > 0,
                         suppressStart >= 0 && suppressOpcodes > 0 ? packageOffset + suppressStart : 0,

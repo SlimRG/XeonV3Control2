@@ -675,6 +675,17 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MemoryTimingAnalyzerReadsNumericTimingFields()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        MemoryTimingReport report = MemoryTimingAnalyzer.Analyze(source);
+
+        Assert.IsTrue(report.Controls.Any(control =>
+                control.Prompt is "tRFC" or "CAS Latency" or "tRCD" or "tRAS" or "tRRD" or "tFAW"),
+            string.Join(", ", report.Controls.Select(control => control.Prompt)));
+    }
+
+    [TestMethod]
     public void MemoryTimingAnalyzerReportsTheLoadedImage()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
