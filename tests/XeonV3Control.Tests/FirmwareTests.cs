@@ -503,6 +503,86 @@ public sealed class FirmwareTests
         Assert.IsTrue(rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
     }
 
+    [TestMethod]
+    public async Task SpsUpdateBuilderRoundTripsCurrentPartitions()
+    {
+        byte[] current = await ReadSpsFixtureRegionAsync();
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(current, 0);
+        IntelEnginePartition opr1 = report.Partitions.Single(partition => partition.Name == "OPR1");
+        IntelEnginePartition ftpr = report.Partitions.Single(partition => partition.Name == "FTPR");
+
+        byte[] rebuilt = SpsUpdateBuilder.Build(current,
+            current.AsSpan((int)opr1.Offset, (int)opr1.Size),
+            current.AsSpan((int)ftpr.Offset, (int)ftpr.Size));
+
+        CollectionAssert.AreEqual(current, rebuilt);
+    }
+
+    [TestMethod]
+    public async Task SpsUpdateBuilderInstallsRepositoryImages()
+    {
+        const string repository = @"D:\Experiments\XeonV3Control2\work\sps-repo\extracted\SPS 3 Repository r4";
+        if (!Directory.Exists(repository)) Assert.Inconclusive("SPS repository not available");
+        byte[] current = await ReadSpsFixtureRegionAsync();
+        byte[] opr = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.121_GR_PRD_OPR.bin"));
+        byte[] rec = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.121_GR_PRD_REC.bin"));
+
+        byte[] updated = SpsUpdateBuilder.Build(current, opr, rec);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(updated, 0);
+        Assert.AreEqual("3.1.3.121", report.Version);
+        Assert.IsTrue(IntelEngineRegionVerifier.Verify(updated).Valid);
+        // The board configuration partitions are preserved byte for byte.
+        foreach (string name in new[] { "MFSB", "SCA", "MFS", "ASAP" })
+        {
+            IntelEnginePartition partition = report.Partitions.Single(item => item.Name == name);
+            Assert.IsTrue(current.AsSpan((int)partition.Offset, (int)partition.Size)
+                .SequenceEqual(updated.AsSpan((int)partition.Offset, (int)partition.Size)));
+        }
+    }
+
+    [TestMethod]
+    public async Task SpsUpdateBuilderRejectsAMismatchedIncompleteOrIncompatiblePair()
+    {
+        const string repository = @"D:\Experiments\XeonV3Control2\work\sps-repo\extracted\SPS 3 Repository r4";
+        if (!Directory.Exists(repository)) Assert.Inconclusive("SPS repository not available");
+        byte[] current = await ReadSpsFixtureRegionAsync();
+        byte[] opr121 = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.121_GR_PRD_OPR.bin"));
+        byte[] rec79 = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.079_GR_PRD_REC.bin"));
+        byte[] opr131 = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.131_GR_PRD_OPR.bin"));
+        byte[] rec131 = await File.ReadAllBytesAsync(Path.Combine(repository, "03.01.03.131_GR_PRD_REC.bin"));
+
+        // OPR and REC from different versions must not be mixed.
+        Assert.ThrowsExactly<InvalidDataException>(() => SpsUpdateBuilder.Build(current, opr121, rec79));
+        // A truncated image no longer matches the partition size.
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            SpsUpdateBuilder.Build(current, opr121, rec79.AsSpan(0, rec79.Length - 0x100)));
+        // 03.01.03.131 lacks modules the SPS layout requires (ASA, ICCMOD).
+        Assert.ThrowsExactly<InvalidDataException>(() => SpsUpdateBuilder.Build(current, opr131, rec131));
+    }
+
+    [TestMethod]
+    public async Task EngineUpdateLibraryBuildsAnEmbeddedSpsUpdate()
+    {
+        byte[] current = await ReadSpsFixtureRegionAsync();
+        EngineUpdatePackage package = EngineUpdateLibrary.SpsPackages.Single();
+
+        byte[] updated = EngineUpdateLibrary.BuildSpsUpdate(current, package);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(updated, 0);
+        Assert.AreEqual("3.1.3.121", report.Version);
+        Assert.AreEqual(package.Version, report.Version);
+        Assert.IsTrue(IntelEngineRegionVerifier.Verify(updated).Valid);
+        Assert.AreEqual(current.Length, updated.Length);
+    }
+
+    private static async Task<byte[]> ReadSpsFixtureRegionAsync()
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        IntelEngineFirmwareReport report = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+        return source.AsSpan((int)report.RegionOffset, (int)report.RegionLength).ToArray();
+    }
+
     private static void AssertSps3ModuleInventory(IntelEngineFirmwareReport report)
     {
         IntelEnginePartition ftpr = report.Partitions.Single(partition => partition.Name == "FTPR");

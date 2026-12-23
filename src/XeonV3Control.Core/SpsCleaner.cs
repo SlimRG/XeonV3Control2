@@ -185,7 +185,7 @@ public static class SpsCleaner
         report.Modules.Where(module => module.HeaderOffset >= partition.Offset &&
             module.HeaderOffset < partition.Offset + partition.Size).ToArray();
 
-    private static void VerifyManifest(ReadOnlySpan<byte> manifest)
+    internal static void VerifyManifest(ReadOnlySpan<byte> manifest)
     {
         uint publicExponent = Read32(manifest, 0x180);
         if ((manifest[0x17F] & 0x80) == 0 || (manifest[0x80] & 1) == 0 ||

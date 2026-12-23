@@ -6,6 +6,7 @@
     <EmbeddedResource Include="Localization/*.json" />
     <EmbeddedResource Include="Certificates/*" />
     <EmbeddedResource Include="Firmware/*.json" />
+    <EmbeddedResource Include="Firmware/Engine/**/*.bin" />
     <EmbeddedResource Include="Firmware/DriverUpdates/*.ffs" />
     <EmbeddedResource Include="Firmware/ReBar/*.ffs" />
     <EmbeddedResource Include="Firmware/ReBar/LICENSE.txt" />

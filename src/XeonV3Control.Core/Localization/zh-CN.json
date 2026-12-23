@@ -911,6 +911,7 @@
   "IntelMeCleanFlashConfirm": "已验证的完整 SPI 备份已保存至 {0}。直接写入已清理的 ME 后，必须恢复原始固件才能撤销操作。断电或写入失败可能导致主板无法使用。操作期间请勿断电或运行其他固件工具。是否继续？",
   "IntelMeCleanFlashCompleted": "ME 已写入并验证。更改的扇区数：{0}。SHA-256：{1}。SPI 备份：{2}。",
   "IntelMeUpdateFromFile": "从文件更新 Engine",
+  "IntelMeUpdateEmbedded": "更新到 SPS {0}（内置镜像）",
   "IntelMeUpdateFileFilter": "Engine 固件",
   "IntelMeUpdateConfirm": "已验证的完整 SPI 备份已保存至 {0}。直接将所选 Engine 固件写入 SPI，在未恢复原始固件前不可逆。断电或写入失败可能导致主板无法使用。操作期间请勿断电或运行其他固件工具。是否继续？",
   "IntelMeUpdateCompleted": "Engine 已写入并验证。更改的扇区数：{0}。SHA-256：{1}。SPI 备份：{2}。"

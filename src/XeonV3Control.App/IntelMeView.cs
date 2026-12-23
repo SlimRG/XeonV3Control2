@@ -183,6 +183,52 @@ public sealed partial class MainWindow
         card.Children.Add(export);
         card.Children.Add(flash);
         card.Children.Add(update);
+        foreach (EngineUpdatePackage package in EngineUpdateLibrary.SpsPackages)
+        {
+            var embedded = new Button
+            {
+                Content = string.Format(text.Culture, text["IntelMeUpdateEmbedded"], package.Version),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedAsync(image, package);
+            card.Children.Add(embedded);
+        }
+    }
+
+    private async Task UpdateIntelEngineFromEmbeddedAsync(BiosImage image, EngineUpdatePackage package)
+    {
+        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
+        {
+            return;
+        }
+        try
+        {
+            (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+            byte[] target = EngineUpdateLibrary.BuildSpsUpdate(
+                source.AsSpan((int)region.Offset, (int)region.Length), package);
+            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
+                "IntelMeUpdateCompleted");
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+        }
+    }
+
+    private static (byte[] Source, FlashRegion Region) ReadActiveEngineSource(BiosImage image)
+    {
+        FlashRegion? region = image.Regions.SingleOrDefault(item =>
+            item.Kind == FlashRegionKind.ME && item.WithinImage && item.Offset >= 0 && item.Length > 0);
+        if (region is null || image.FilePath is not { Length: > 0 } path || !File.Exists(path))
+        {
+            throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+        }
+        byte[] source = File.ReadAllBytes(path);
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(source)), image.Sha256, StringComparison.Ordinal))
+        {
+            throw new IOException(OperationError.OutputVerification);
+        }
+        return (source, region);
     }
 
     private async Task UpdateIntelEngineFromFileAsync(BiosImage image)
