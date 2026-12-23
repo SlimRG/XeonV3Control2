@@ -239,12 +239,16 @@ static int HiiReadPolicy(const uint8_t *forms, size_t length, const HII_STRINGS 
 }
 
 /* Parses one exported HII package list. Policies not found stay zeroed. */
+#define HII_MAX_FORMS 16
 static int HiiFindPolicy(const uint8_t *list, size_t size, const HII_POLICY_TARGET *targets,
     size_t targetCount, HII_POLICY *policies)
 {
     if (list == NULL || size < 24) return 0;
-    const uint8_t *forms = NULL;
-    size_t formsLength = 0;
+    // A package list can carry several forms packages (one per form); the timing
+    // questions are not necessarily in the first one.
+    const uint8_t *formsPackages[HII_MAX_FORMS];
+    size_t formsLengths[HII_MAX_FORMS];
+    size_t formsCount = 0;
     const uint8_t *stringsPackage = NULL;
     size_t stringsLength = 0;
     size_t cursor = 20;
@@ -253,9 +257,9 @@ static int HiiFindPolicy(const uint8_t *list, size_t size, const HII_POLICY_TARG
         uint8_t type = list[cursor + 3];
         if (length < 4 || length > size - cursor) break;
         const uint8_t *package = list + cursor;
-        if (type == HII_PACKAGE_FORMS && forms == NULL) {
-            forms = package;
-            formsLength = length;
+        if (type == HII_PACKAGE_FORMS && formsCount < HII_MAX_FORMS) {
+            formsPackages[formsCount] = package;
+            formsLengths[formsCount++] = length;
         }
         if (type == HII_PACKAGE_STRINGS && stringsPackage == NULL && length > 52 &&
             HiiEqualBytes(package + 46, (const uint8_t *)"en-US", 5) && package[51] == 0) {
@@ -265,10 +269,12 @@ static int HiiFindPolicy(const uint8_t *list, size_t size, const HII_POLICY_TARG
         cursor += length;
         if (cursor & 3) cursor = (cursor + 3) & ~(size_t)3;
     }
-    if (forms == NULL || stringsPackage == NULL) return 0;
+    if (formsCount == 0 || stringsPackage == NULL) return 0;
     HII_STRINGS strings;
     if (!HiiStringsInit(&strings, stringsPackage, stringsLength)) return 0;
-    return HiiReadPolicy(forms, formsLength, &strings, targets, targetCount, policies);
+    for (size_t i = 0; i < formsCount; ++i)
+        if (!HiiReadPolicy(formsPackages[i], formsLengths[i], &strings, targets, targetCount, policies)) return 0;
+    return 1;
 }
 
 #endif
