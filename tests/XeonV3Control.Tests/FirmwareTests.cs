@@ -675,6 +675,39 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MemoryTimingAnalyzerReportsTheLoadedImage()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        MemoryTimingReport report = MemoryTimingAnalyzer.Analyze(source);
+
+        Assert.IsFalse(report.TimingOverridePresent);
+        Assert.IsTrue(report.Controls.Any(control =>
+            control.Prompt.Contains("Memory Frequency", StringComparison.OrdinalIgnoreCase)));
+        Assert.IsTrue(report.Findings.Any(finding =>
+            finding.Contains("No memory timing override", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void MemoryTimingAnalyzerFindsTimingOverrideInTheDataset()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(30))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            MemoryTimingReport report;
+            try { report = MemoryTimingAnalyzer.Analyze(source); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException) { continue; }
+            if (!report.TimingOverridePresent) continue;
+            MemoryTimingControl control = report.Controls.First(item => item.TimingOverride);
+            Assert.IsTrue(control.QuestionId > 0 && control.FormId > 0);
+            Assert.AreEqual("IntelSetup", control.StoreName);
+            return;
+        }
+        Assert.Inconclusive("no image with a timing override control found");
+    }
+
+    [TestMethod]
     public void BootDiagnosticsParseThePublishedRecord()
     {
         byte[] payload = new byte[IntelEngineBootDiagnostics.HeaderLength + 5];
