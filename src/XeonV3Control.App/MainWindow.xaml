@@ -101,6 +101,14 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
+                    x:Name="RamNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE950;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
                     x:Name="PersonalizationNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
@@ -380,6 +388,22 @@
                                         <StackPanel x:Name="TurboDiagnostics" Spacing="{StaticResource LayoutResultsSpacing}" />
                                     </TabViewItem>
                                 </TabView>
+                            </StackPanel>
+
+                            <StackPanel
+                                x:Name="RamPage"
+                                Visibility="Collapsed"
+                                Spacing="{StaticResource LayoutPageSpacing}">
+                                <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                    <TextBlock x:Name="RamHeading" Style="{StaticResource PageHeadingTextStyle}" />
+                                    <TextBlock
+                                        x:Name="RamSubtitle"
+                                        TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                                <InfoBar x:Name="RamNoticeBar" IsOpen="False" IsClosable="True" />
+                                <StackPanel x:Name="RamResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
                             <StackPanel

@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
         Drivers,
         ReBar,
         TurboBoost,
+        Ram,
         Personalization,
         IntelMe,
         Tpm,
@@ -144,6 +145,7 @@ public sealed partial class MainWindow : Window
         SetNavigationItemText(SecureBootNavigationItem, text["NavSecureBoot"]);
         SetNavigationItemText(DriversNavigationItem, text["NavDrivers"]);
         SetNavigationItemText(ReBarNavigationItem, text["NavReBar"]);
+        SetNavigationItemText(RamNavigationItem, text["NavRam"]);
         SetNavigationItemText(TurboBoostNavigationItem, text["NavTurboBoostUnlock"]);
         SetNavigationItemText(PersonalizationNavigationItem, text["NavPersonalization"]);
         SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"]);
@@ -169,6 +171,8 @@ public sealed partial class MainWindow : Window
         ReBarSubtitle.Text = text["ReBarSubtitle"];
         TurboBoostHeading.Text = text["TurboBoostTitle"];
         TurboBoostSubtitle.Text = text["TurboBoostSubtitle"];
+        RamHeading.Text = text["RamTitle"];
+        RamSubtitle.Text = text["RamSubtitle"];
         TurboOverviewTab.Header = text["TurboOverviewTab"];
         TurboSettingsTab.Header = text["TurboSettingsTab"];
         TurboPerformanceTab.Header = text["TurboPerformanceTab"];
@@ -255,6 +259,7 @@ public sealed partial class MainWindow : Window
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
+                RamNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
                 IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
                 TpmNavigationItem.Visibility != Visibility.Collapsed ||
@@ -354,11 +359,13 @@ public sealed partial class MainWindow : Window
             if (AnalysisPage.Visibility != Visibility.Visible || SourcePage.Visibility != Visibility.Collapsed ||
                 AnalysisNavigationItem.Visibility != Visibility.Visible || SecureBootNavigationItem.Visibility != Visibility.Visible ||
                 DriversNavigationItem.Visibility != Visibility.Visible || TurboBoostNavigationItem.Visibility != Visibility.Visible ||
+                RamNavigationItem.Visibility != Visibility.Visible ||
                 ReBarNavigationItem.Visibility != Visibility.Visible ||
                 PersonalizationNavigationItem.Visibility != Visibility.Visible ||
                 TpmNavigationItem.Visibility != Visibility.Visible || SaveNavigationItem.Visibility != Visibility.Visible ||
                 !AnalysisNavigationItem.IsEnabled || !SecureBootNavigationItem.IsEnabled || !DriversNavigationItem.IsEnabled ||
                 !TurboBoostNavigationItem.IsEnabled || !PersonalizationNavigationItem.IsEnabled ||
+                !RamNavigationItem.IsEnabled ||
                 !TpmNavigationItem.IsEnabled || !SaveNavigationItem.IsEnabled ||
                 !ReferenceEquals(ShellNavigation.SelectedItem, AnalysisNavigationItem) ||
                 CurrentFileLabel.Visibility != Visibility.Visible || CurrentImageContextLabel.Visibility != Visibility.Collapsed ||
@@ -484,6 +491,19 @@ public sealed partial class MainWindow : Window
                 throw new IOException("Intel ME page failed.");
             }
 
+            NavigateTo(WorkspacePage.Ram);
+            if (RamPage.Visibility != Visibility.Visible ||
+                !ReferenceEquals(ShellNavigation.SelectedItem, RamNavigationItem) ||
+                RamResults.Children.Count == 0)
+            {
+                throw new IOException("RAM page failed.");
+            }
+            await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+            Root.UpdateLayout();
+            string ram = Path.Combine(smokeDirectory, "ram.png");
+            File.WriteAllBytes(ram, []);
+            await UiSmoke.CaptureAsync(Root, ram);
+
             NavigateTo(WorkspacePage.Tpm);
             if (TpmNavigationItem.Visibility != Visibility.Visible || !TpmNavigationItem.IsEnabled ||
                 TpmPage.Visibility != Visibility.Visible || AnalysisPage.Visibility != Visibility.Collapsed ||
@@ -591,6 +611,7 @@ public sealed partial class MainWindow : Window
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
+                RamNavigationItem.Visibility != Visibility.Collapsed ||
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
                 IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
                 TpmNavigationItem.Visibility != Visibility.Collapsed ||
@@ -706,6 +727,10 @@ public sealed partial class MainWindow : Window
         {
             page = WorkspacePage.TurboBoost;
         }
+        else if (ReferenceEquals(args.SelectedItem, RamNavigationItem))
+        {
+            page = WorkspacePage.Ram;
+        }
         else if (ReferenceEquals(args.SelectedItem, PersonalizationNavigationItem))
         {
             page = WorkspacePage.Personalization;
@@ -811,7 +836,8 @@ public sealed partial class MainWindow : Window
         }
 
         if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.ReBar or
-            WorkspacePage.TurboBoost or WorkspacePage.Personalization or WorkspacePage.IntelMe or WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
+            WorkspacePage.TurboBoost or WorkspacePage.Ram or WorkspacePage.Personalization or WorkspacePage.IntelMe or
+            WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
         {
             page = WorkspacePage.Source;
         }
@@ -832,6 +858,12 @@ public sealed partial class MainWindow : Window
             ShowTpmDetails(image.TpmFirmware);
         }
 
+        if (page == WorkspacePage.Ram && activeImage is { } ramImage &&
+            (currentPage != page || RamResults.Children.Count == 0))
+        {
+            ShowRamDetails(ramImage);
+        }
+
         currentPage = page;
         SourcePage.Visibility = page == WorkspacePage.Source ? Visibility.Visible : Visibility.Collapsed;
         AnalysisPage.Visibility = page == WorkspacePage.Analysis ? Visibility.Visible : Visibility.Collapsed;
@@ -839,6 +871,7 @@ public sealed partial class MainWindow : Window
         DriversPage.Visibility = page == WorkspacePage.Drivers ? Visibility.Visible : Visibility.Collapsed;
         ReBarPage.Visibility = page == WorkspacePage.ReBar ? Visibility.Visible : Visibility.Collapsed;
         TurboBoostPage.Visibility = page == WorkspacePage.TurboBoost ? Visibility.Visible : Visibility.Collapsed;
+        RamPage.Visibility = page == WorkspacePage.Ram ? Visibility.Visible : Visibility.Collapsed;
         PersonalizationPage.Visibility = page == WorkspacePage.Personalization ? Visibility.Visible : Visibility.Collapsed;
         IntelMePage.Visibility = page == WorkspacePage.IntelMe ? Visibility.Visible : Visibility.Collapsed;
         TpmPage.Visibility = page == WorkspacePage.Tpm ? Visibility.Visible : Visibility.Collapsed;
@@ -865,6 +898,7 @@ public sealed partial class MainWindow : Window
                 WorkspacePage.Drivers => DriversNavigationItem,
                 WorkspacePage.ReBar => ReBarNavigationItem,
                 WorkspacePage.TurboBoost => TurboBoostNavigationItem,
+                WorkspacePage.Ram => RamNavigationItem,
                 WorkspacePage.Personalization => PersonalizationNavigationItem,
                 WorkspacePage.IntelMe => IntelMeNavigationItem,
                 WorkspacePage.Tpm => TpmNavigationItem,
@@ -910,6 +944,7 @@ public sealed partial class MainWindow : Window
         DriversNavigationItem.Visibility = imageNavigationVisibility;
         ReBarNavigationItem.Visibility = imageNavigationVisibility;
         TurboBoostNavigationItem.Visibility = imageNavigationVisibility;
+        RamNavigationItem.Visibility = imageNavigationVisibility;
         PersonalizationNavigationItem.Visibility = imageNavigationVisibility;
         IntelMeNavigationItem.Visibility = imageNavigationVisibility;
         TpmNavigationItem.Visibility = TpmUiEnabled ? imageNavigationVisibility : Visibility.Collapsed;
@@ -950,6 +985,7 @@ public sealed partial class MainWindow : Window
         DriversNavigationItem.IsEnabled = idle && imageAvailable;
         ReBarNavigationItem.IsEnabled = idle && imageAvailable;
         TurboBoostNavigationItem.IsEnabled = idle && imageAvailable;
+        RamNavigationItem.IsEnabled = idle && imageAvailable;
         PersonalizationNavigationItem.IsEnabled = idle && imageAvailable;
         IntelMeNavigationItem.IsEnabled = idle && imageAvailable;
         TpmNavigationItem.IsEnabled = TpmUiEnabled && idle && imageAvailable;
