@@ -48,16 +48,6 @@ public sealed partial class MainWindow
             throw new IOException("Boot legend is incomplete.");
         legend.IsExpanded = false;
         await Capture(TurboSettingsTab, "turbo-settings");
-        ComboBox mode = TurboTabElements().OfType<ComboBox>().Single(box => Equals(box.Header, text["TurboDisplayMode"]));
-        ComboBox duration = TurboTabElements().OfType<ComboBox>().Single(box => Equals(box.Header, text["TurboDuration"]));
-        int original = mode.SelectedIndex;
-        foreach (int index in new[] { 1, 0, 1, original })
-        {
-            mode.SelectedIndex = index;
-            if ((duration.Visibility == Visibility.Visible) != (index == 0) ||
-                bootAppearance.Compact != (index == 1))
-                throw new IOException("Invalid boot duration visibility.");
-        }
         await Capture(TurboPerformanceTab, "turbo-performance");
         TurboTabs.SelectedItem = TurboOverviewTab;
     }

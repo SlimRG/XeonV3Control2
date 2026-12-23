@@ -200,7 +200,7 @@ internal static class UndervoltFfsProfile
     {
         expanded = []; guidedOffset = guidedDataOffset = 0;
         // The known templates are small and contain just DEPEX and a final LZMA section.
-        return ffs.Length is >= 64 and <= 32768 &&
+        return ffs.Length is >= 64 and <= 65536 &&
             AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(ffs, token, out expanded,
                 out guidedOffset, out int size, out guidedDataOffset) && guidedOffset + size == ffs.Length;
     }

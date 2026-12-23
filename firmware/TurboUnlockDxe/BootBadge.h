@@ -150,4 +150,68 @@ static void DrawTextBadge(EFI_TEXT_OUTPUT *console, BADGE_STATUS status)
     console->SetCursorPosition(console, (size_t)previous.CursorColumn, (size_t)previous.CursorRow);
 }
 
+static int DrawGopQr(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const uint8_t *modules, int count)
+{
+    void *interface = NULL;
+    if (handle == NULL || boot->HandleProtocol == NULL ||
+        boot->AllocatePool == NULL || boot->FreePool == NULL) return 0;
+    if (boot->HandleProtocol(handle, &mGopGuid, &interface) != EFI_SUCCESS) return 0;
+    GOP *gop = interface;
+    if (gop == NULL || gop->Blt == NULL || gop->Mode == NULL || gop->Mode->Info == NULL ||
+        gop->Mode->InfoSize < sizeof(GOP_INFO)) return 0;
+    size_t screenWidth = gop->Mode->Info->HorizontalResolution;
+    size_t screenHeight = gop->Mode->Info->VerticalResolution;
+    if (screenWidth == 0 || screenHeight == 0) return 0;
+
+    // Four-module quiet zone, scaled to about a third of the screen height.
+    const int quiet = 4;
+    int total = count + quiet * 2;
+    int scale = (int)((screenHeight / 3) / (size_t)total);
+    if (scale < 2) scale = 2;
+    if ((size_t)total * (size_t)scale + 8 > screenHeight ||
+        (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
+    size_t dimension = (size_t)total * (size_t)scale;
+    size_t margin = (size_t)scale * 2;
+    if (dimension + margin > screenWidth || dimension + margin > screenHeight) return 0;
+
+    void *buffer = NULL;
+    size_t stride = dimension * sizeof(GOP_PIXEL);
+    if (boot->AllocatePool(4, dimension * stride, &buffer) != EFI_SUCCESS || buffer == NULL) return 0;
+    GOP_PIXEL *pixels = buffer;
+    const GOP_PIXEL white = {255, 255, 255, 0}, black = {0, 0, 0, 0};
+    for (size_t i = 0; i < dimension * dimension; ++i) pixels[i] = white;
+    for (int y = 0; y < count; ++y) {
+        for (int x = 0; x < count; ++x) {
+            if (!modules[y * count + x]) continue;
+            for (int dy = 0; dy < scale; ++dy) {
+                GOP_PIXEL *row = &pixels[((size_t)(quiet * scale + y * scale + dy)) * dimension +
+                    (size_t)quiet * scale + (size_t)x * scale];
+                for (int dx = 0; dx < scale; ++dx) row[dx] = black;
+            }
+        }
+    }
+    EFI_STATUS result = gop->Blt(gop, pixels, GopBltBufferToVideo, 0, 0, margin, margin,
+        dimension, dimension, stride);
+    boot->FreePool(buffer);
+    return !EFI_ERROR(result);
+}
+
+static int DrawGraphicsQr(EFI_SYSTEM_TABLE *system, const uint8_t *modules, int count)
+{
+    EFI_BOOT_SERVICES *boot = system->BootServices;
+    if (boot->HandleProtocol == NULL || boot->AllocatePool == NULL || boot->FreePool == NULL) return 0;
+    if (DrawGopQr(boot, system->ConsoleOutHandle, modules, count)) return 1;
+    if (boot->LocateHandleBuffer == NULL) return 0;
+    size_t handlesCount = 0;
+    EFI_HANDLE *handles = NULL;
+    const uint32_t byProtocol = 2;
+    if (boot->LocateHandleBuffer(byProtocol, &mGopGuid, NULL, &handlesCount, &handles) != EFI_SUCCESS ||
+        handles == NULL) return 0;
+    int drawn = 0;
+    for (size_t i = 0; i < handlesCount; ++i)
+        if (handles[i] != system->ConsoleOutHandle) drawn |= DrawGopQr(boot, handles[i], modules, count);
+    boot->FreePool(handles);
+    return drawn;
+}
+
 #endif

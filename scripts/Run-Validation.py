@@ -27,7 +27,7 @@ def native_tests(clang, temp):
     exe = temp/'turbo-unlock.exe'
     label = 'Native TurboUnlock'
     run(label + ' form', sys.executable, source.with_name('build_setup_form.py'), temp/'SetupFormData.h')
-    run(label + ' compile', clang, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', temp, source, '-o', exe)
+    run(label + ' compile', clang, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', temp, source, ROOT/'firmware/TurboUnlockDxe/qrcodegen/qrcodegen.c', '-o', exe)
     run(label + ' test', exe)
     exe = temp/'legacy-routing.exe'
     run('Native legacy routing compile', clang, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-int-to-pointer-cast', '-Wno-void-pointer-to-int-cast', ROOT/'tests/LegacyFixtures/TpmPeiObserver/tests/routing_test.c', '-o', exe)

@@ -2,6 +2,7 @@
 #include "SetupSettings.h"
 #include "VoltageMailbox.h"
 #include "BootBadge.h"
+#include "qrcodegen/qrcodegen.h"
 
 #define MSR_UNCORE_RATIO_LIMIT UINT32_C(0x620)
 #define MSR_TURBO_RATIO_LIMIT UINT32_C(0x1AD)
@@ -764,21 +765,51 @@ typedef struct {
     int Applied;
 } BOOT_RESULT;
 
-static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t pause)
+#ifdef TURBO_UNLOCK_TEST
+static BOOT_RESULT mLastBootResult;
+static TOPOLOGY mLastBootTopology;
+#endif
+
+typedef struct {
+    EFI_TEXT_OUTPUT *Console;
+    char *Text;
+    size_t TextSize, TextLength;
+} DIAGNOSTIC_OUTPUT;
+
+static void EmitDiagnosticLine(DIAGNOSTIC_OUTPUT *output, const CHAR16 *line)
+{
+    if (output->Console != NULL && output->Console->OutputString != NULL)
+        output->Console->OutputString(output->Console, (CHAR16 *)line);
+    if (output->Text == NULL) return;
+    for (const CHAR16 *c = line; *c != 0 && output->TextLength + 1 < output->TextSize; ++c) {
+        if (*c == '\r') continue;
+        output->Text[output->TextLength++] = (char)(*c < 0x80 ? *c : '?');
+    }
+    output->Text[output->TextLength] = 0;
+}
+
+static int EncodeQrText(const char *text, uint8_t *qr, uint8_t *temp)
+{
+    // Byte mode only: the diagnostic text is ASCII, and this avoids linking the
+    // numeric/alphanumeric/kanji segment encoders of the text API.
+    size_t length = 0;
+    while (text[length] != 0) ++length;
+    if (length >= qrcodegen_BUFFER_LEN_MAX) return 0;
+    for (size_t i = 0; i < length; ++i) temp[i] = (uint8_t)text[i];
+    return qrcodegen_encodeBinary(temp, length, qr, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
+        qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, false) ? 1 : 0;
+}
+
+static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *output)
 {
     const TOPOLOGY *topology = result->Topology;
     const char *error = result->Error;
-    EFI_TEXT_OUTPUT *console = system->ConOut;
-    if (console == NULL || console->OutputString == NULL || console->SetCursorPosition == NULL) return;
-    if (console->ClearScreen != NULL) console->ClearScreen(console);
-    if (EFI_ERROR(console->SetCursorPosition(console, 0, 0))) return;
 
     static const char *const labels[] = {
         TURBO_UNLOCK_BANNER,
         "Check CPU: ", "Check microcode: ",
         "Check OC Lock: ", "Check MAX_RATIO: ", "Activate TurboBoost: "
     };
-    int displayed = 0;
     for (size_t row = 0; row < sizeof(labels) / sizeof(labels[0]); ++row) {
         /* Four sockets with a detailed failure status can exceed 128 characters. */
         CHAR16 line[512];
@@ -817,13 +848,13 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     if (result->S3 != NULL) {
         CHAR16 line[128];
         CHAR16 *out = Append(Append(line, "S3: "), result->S3);
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     int ok = result->Applied;
     int reportUv = mSetupBoot.Values.Undervolt == UvImage
@@ -836,14 +867,14 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
         CHAR16 line[128];
         *Append(line, mSetupSocketMismatch ? "Undervolt: skipped (socket profile mismatch)\r\n" :
             "Settings: invalid or unreadable UEFI variable\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     } else if (failure != NULL && failure->Stage == FivrWriteFailed) {
         // The profile was never attempted on this socket. Earlier changes may remain.
         CHAR16 line[128];
         CHAR16 *out = AppendNumber(Append(line, reportUv ? "Undervolt: CPU" : "CPU"), (uint32_t)failed);
         if (reportUv) out = Append(out, " profile skipped,");
         *Append(out, " state unverified\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     } else if (reportUv && mSetupBoot.Values.Enabled) {
         CHAR16 line[256];
         CHAR16 *out = Append(line, "Undervolt: ");
@@ -883,7 +914,7 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     int showFivr = 0;
     for (size_t i = 0; error == NULL && i < topology->Count; ++i) {
@@ -928,7 +959,7 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     if (error == NULL && topology->Count != 0) {
         CHAR16 line[256];
@@ -951,9 +982,8 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             out = Append(out, " W");
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
-    if (displayed && pause != 0) system->BootServices->Stall((size_t)pause * 1000000);
 }
 
 #include "SetupMenu.h"
@@ -973,22 +1003,53 @@ static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
     }
 }
 
+static void DrawDiagnosticQr(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result)
+{
+    if (result->Topology == NULL && result->Error == NULL) return;
+    // Large buffers are static: the driver never runs this concurrently and a
+    // 10 KiB stack frame would pull in the MSVC stack probe.
+    static char text[2048];
+    static uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
+    static uint8_t temp[qrcodegen_BUFFER_LEN_MAX];
+    DIAGNOSTIC_OUTPUT output = {NULL, text, sizeof(text), 0};
+    text[0] = 0;
+    RenderDiagnostics(result, &output);
+    if (!EncodeQrText(text, qr, temp)) return;
+    int size = qrcodegen_getSize(qr);
+    EFI_BOOT_SERVICES *boot = system->BootServices;
+    if (boot->AllocatePool == NULL || boot->FreePool == NULL) return;
+    uint8_t *modules = NULL;
+    if (EFI_ERROR(boot->AllocatePool(4, (size_t)size * (size_t)size, (void **)&modules)) || modules == NULL) return;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            modules[y * size + x] = qrcodegen_getModule(qr, x, y) ? 1 : 0;
+    DrawGraphicsQr(system, modules, size);
+    boot->FreePool(modules);
+}
+
 static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, const char *error, const char *s3)
 {
     BOOT_RESULT result = {topology, error, s3, error == NULL && topology->Count != 0};
     for (size_t i = 0; result.Applied && i < topology->Count; ++i)
         result.Applied = topology->Sockets[i].Stage == Applied;
     SetupBootStatus(&result);
-    if (mSetupBoot.Values.Display == DisplayCompact) {
-        BADGE_STATUS badge = BadgeGood;
-        if (mSetupSource == SetupInvalid) badge = BadgeFailed;
-        else if (!mSetupBoot.Values.Enabled) badge = BadgeDisabled;
-        else if (!result.Applied) badge = BadgeFailed;
-        else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
-        if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
+#ifdef TURBO_UNLOCK_TEST
+    // The caller may pass a stack topology; keep a copy for post-boot assertions.
+    if (result.Topology != NULL) {
+        mLastBootTopology = *result.Topology;
+        mLastBootResult = result;
+        mLastBootResult.Topology = &mLastBootTopology;
     } else {
-        Render(system, &result, mSetupBoot.Values.Pause);
+        mLastBootResult = result;
     }
+#endif
+    BADGE_STATUS badge = BadgeGood;
+    if (mSetupSource == SetupInvalid) badge = BadgeFailed;
+    else if (!mSetupBoot.Values.Enabled) badge = BadgeDisabled;
+    else if (!result.Applied) badge = BadgeFailed;
+    else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
+    if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
+    DrawDiagnosticQr(system, &result);
 }
 
 static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)

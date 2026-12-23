@@ -172,10 +172,6 @@ def generate(output):
         f"Package current limit in 1/4 A units (0 leaves the register unchanged, maximum {constants['SETUP_ICC_LIMIT']}).",
         int(constants["SETUP_ICC_LIMIT"]))
     forms += heading(" ") + heading("BOOT APPEARANCE")
-    forms += one_of(4, "Display mode", "Full shows the boot report. Compact shows S at top right.\r\n\r\nGray: disabled.\r\nTeal: applied, S3 prepared. Verify after waking.\r\nAmber: S3 not ready or CPU profile mismatch.\r\nRed: activation or settings error. Select Full for details.",
-                    ((0, "Full"), (1, "Compact")), 0)
-    forms += show_if(4, 0) + one_of(5, "Display duration", "How long to show the full report. Zero adds no delay.",
-                    tuple((value, f"{value} s") for value in (0, 2, 5, 10)), 10) + end
     forms += end + end
 
     lang = b"en-US\0"

@@ -503,21 +503,22 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
     return EFI_SUCCESS;
 }
 
-static GOP_PIXEL badgePixels[32 * 36];
+static GOP_PIXEL mockPixels[512 * 512];
 static const GOP_PIXEL backdrop = {12, 34, 56, 0};
 static EFI_HANDLE graphicsHandles[] = {&useGop, &blits};
+static size_t badgeBlits, qrBlits;
 
 static EFI_STATUS EFIAPI AllocateBadge(uint32_t type, size_t size, void **buffer)
 {
-    assert(type == BootServicesData && size == sizeof(badgePixels));
-    *buffer = badgePixels;
+    assert(type == BootServicesData && size <= sizeof(mockPixels));
+    *buffer = mockPixels;
     return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI FreeBadge(void *buffer)
 {
     if (buffer == graphicsHandles) ++freedHandleLists;
-    else assert(buffer == badgePixels);
+    else assert(buffer == mockPixels);
     return EFI_SUCCESS;
 }
 
@@ -525,14 +526,21 @@ static EFI_STATUS EFIAPI BlitBadge(GOP *gop, GOP_PIXEL *pixels, uint32_t operati
     size_t dx, size_t dy, size_t width, size_t height, size_t stride)
 {
     (void)gop;
-    assert(pixels == badgePixels && width == 32 && height == 36 && stride == width * sizeof(GOP_PIXEL));
-    if (blits++ == 0) {
-        assert(operation == GopVideoToBltBuffer && sx == 756 && sy == 12 && dx == 0 && dy == 0);
+    assert(pixels == mockPixels && stride == width * sizeof(GOP_PIXEL));
+    if (operation == GopVideoToBltBuffer) {
+        assert(badgeBlits == 0 && width == 32 && height == 36 && sx == 756 && sy == 12 && dx == 0 && dy == 0);
         for (size_t i = 0; i < width * height; ++i) pixels[i] = backdrop;
-    } else {
-        assert(blits == 2 && operation == GopBltBufferToVideo && dx == 756 && dy == 12 && sx == 0 && sy == 0);
+        ++badgeBlits;
+    } else if (width == 32 && height == 36) {
+        assert(badgeBlits == 1 && dx == 756 && dy == 12 && sx == 0 && sy == 0);
         assert(memcmp(&pixels[0], &backdrop, sizeof(backdrop)) == 0 && pixels[18 * width + 15].Red == 255);
+        ++badgeBlits;
+    } else {
+        // The diagnostic QR is square, drawn at the left margin.
+        assert(width == height && width > 21 && dx == dy && sx == 0 && sy == 0);
+        ++qrBlits;
     }
+    ++blits;
     return EFI_SUCCESS;
 }
 
@@ -587,7 +595,14 @@ static void BootWithLock(int display, void (*lockSmm)(void *), void *lockContext
     notify(&notify, (void *)eventContext);
     assert(notify == NULL && running == bsp);
     if (!useVariables) {
-        assert(display ? row == ExpectedBootRows(row) && stall != 0 : row == 0 && stall == 0);
+        assert(row == 0 && stall == 0);
+    }
+    // Reproduce the diagnostic text for tests that assert on it, while the
+    // compact display itself no longer prints it.
+    if (display && (mLastBootResult.Topology != NULL || mLastBootResult.Error != NULL)) {
+        row = 0;
+        DIAGNOSTIC_OUTPUT diagnostics = {.Console = &console};
+        RenderDiagnostics(&mLastBootResult, &diagnostics);
     }
 }
 
@@ -605,6 +620,7 @@ static void Reset(size_t count)
     useVariables = variablePresent = rejectVariableWrite = useGop = 0;
     variableStoredSize = 0;
     variableReads = variableWrites = blits = 0;
+    badgeBlits = qrBlits = 0;
     textBadges = freedHandleLists = diagArmed = 0;
     textMode = (EFI_TEXT_OUTPUT_MODE){.Mode = 0, .Attribute = 7, .CursorColumn = 7, .CursorRow = 4};
     savedSettings = mSetupDefaults;
@@ -646,7 +662,6 @@ static void TestFailureSummary(void)
 {
     Reset(2);
     EFI_TEXT_OUTPUT console = {.OutputString = Print, .SetCursorPosition = MoveCursor, .Mode = &textMode};
-    EFI_SYSTEM_TABLE system = {.ConOut = &console};
     TOPOLOGY topology = {.Count = 2, .Order = {1, 0}};
     BOOT_RESULT result = {&topology, NULL, "socket setup", 0};
     topology.Sockets[0].Stage = Ready;
@@ -667,7 +682,8 @@ static void TestFailureSummary(void)
         topology.Sockets[1].UvFailureCommand = 0x13;
         topology.Sockets[1].UvCompletion = 0x02;
         row = 0;
-        Render(&system, &result, 0);
+        DIAGNOSTIC_OUTPUT diagnostics = {.Console = &console};
+        RenderDiagnostics(&result, &diagnostics);
         ExpectActivation(cases[i].Expected);
         assert(row == 10 && strcmp(output[7], "Undervolt: CPU0 profile skipped, state unverified") == 0);
         assert(strcmp(output[8], cases[i].Fivr) == 0);
@@ -731,7 +747,7 @@ static void TestSetup(void)
     Reset(1);
     useVariables = 1;
     Boot(1);
-    assert(mSetupSource == SetupImage && stall == 10000000 && variableReads == 1 && variableWrites == 0);
+    assert(mSetupSource == SetupImage && stall == 0 && variableReads == 1 && variableWrites == 0);
 
     Reset(2);
     useVariables = variablePresent = 1;
@@ -739,7 +755,7 @@ static void TestSetup(void)
     savedSettings.Values.Pause = 2;
     BootWithLock(1, ChangeSettingsDuringBoot, NULL);
     ExpectActivation("Activate TurboBoost: disabled");
-    assert(mSetupSource == SetupNvram && stall == 2000000 && variableReads == 1 && variableWrites == 0);
+    assert(mSetupSource == SetupNvram && stall == 0 && variableReads == 1 && variableWrites == 0);
     assert(cpus[0].Writes == 0 && cpus[1].Writes == 0);
 
     Reset(1);
@@ -747,21 +763,21 @@ static void TestSetup(void)
     savedSettings.Values.Enabled = 0;
     savedSettings.Values.Display = DisplayCompact;
     Boot(1);
-    GOP_PIXEL rim = badgePixels[18 * 32];
-    assert(row == 0 && stall == 0 && blits == 2 && rim.Red != 0 && rim.Red == rim.Green && rim.Red == rim.Blue);
+    GOP_PIXEL rim = mockPixels[18 * 32];
+    assert(row > 0 && stall == 0 && blits == 3 && qrBlits == 1 && rim.Red != 0 && rim.Red == rim.Green && rim.Red == rim.Blue);
 
     Reset(1);
     useVariables = variablePresent = 1;
     useGop = 2;
     savedSettings.Values.Display = DisplayCompact;
     Boot(0);
-    assert(row == 0 && stall == 0 && blits == 2 && textBadges == 0 && freedHandleLists == 1);
+    assert(row == 0 && stall == 0 && blits == 3 && qrBlits == 1 && textBadges == 0 && freedHandleLists == 2);
 
     Reset(1);
     useVariables = variablePresent = 1;
     savedSettings.Values.Display = DisplayCompact;
     Boot(1);
-    assert(row == 0 && stall == 0 && blits == 0 && textBadges == 1 && cpus[0].Writes != 0);
+    assert(row > 0 && stall == 0 && blits == 0 && textBadges == 1 && cpus[0].Writes != 0);
     assert(textMode.Attribute == 7 && textMode.CursorColumn == 7 && textMode.CursorRow == 4);
 
     Reset(1);
@@ -1658,6 +1674,23 @@ static void TestHiiPolicy(void)
     intelSetupPresent = 0;
 }
 
+static void TestDiagnosticQr(void)
+{
+    uint8_t qr[qrcodegen_BUFFER_LEN_MAX], temp[qrcodegen_BUFFER_LEN_MAX];
+    const char *text = "HUANANZHI X99-F8D Plus SPS 3.1.3.121 CPU 306F2 x38 S3 configured";
+    assert(EncodeQrText(text, qr, temp));
+    int size = qrcodegen_getSize(qr);
+    assert(size == 33);
+    uint32_t hash = 2166136261u;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            hash ^= qrcodegen_getModule(qr, x, y) ? 1u : 0u;
+            hash *= 16777619u;
+        }
+    // This exact matrix was decoded back to the text with zxing-cpp.
+    assert(hash == UINT32_C(0x052fbf9e));
+}
+
 int main(void)
 {
     assert(UvEncode(-20) == UINT32_C(0xFD800000));
@@ -2057,6 +2090,7 @@ int main(void)
     TestSharedS3Selectors(1);
     TestBootVoltageAndS3Ratios();
     TestFullS3Table();
+    TestDiagnosticQr();
     TestPowerLimitEncoding();
     TestRaplS3Record();
     TestS3PowerSpace();

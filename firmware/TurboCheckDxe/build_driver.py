@@ -344,6 +344,22 @@ def main() -> int:
         "-o",
         str(obj),
     )
+    objects = [str(obj)]
+    if args.driver == "unlock":
+        qr_obj = out / "qrcodegen.obj"
+        command(
+            *compile_flags,
+            "-DNDEBUG",
+            "-mno-stack-arg-probe",
+            "-Oz",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-c",
+            str(driver_dir / "qrcodegen" / "qrcodegen.c"),
+            "-o",
+            str(qr_obj),
+        )
+        objects.append(str(qr_obj))
     command(
         args.lld,
         "/subsystem:efi_boot_service_driver,0.0",
@@ -360,7 +376,7 @@ def main() -> int:
         "/highentropyva:no",
         "/timestamp:0",
         f"/out:{efi}",
-        str(obj),
+        *objects,
     )
 
     pe = efi.read_bytes()

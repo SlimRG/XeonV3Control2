@@ -687,7 +687,9 @@ public sealed class TurboCheckDriverTests
         Assert.IsTrue(UefiFfsChecksum.TryRecalculate(nestedPlatform, headerSize));
 
         int padStart = UefiFfsVolumeScanner.Align(0, innerStart + platformLength, AmiSecureBootSpecification.FfsAlignmentBytes);
-        const int padSize = 32 * 1024;
+        // The unlock FFS is 32.4 KiB; the real target volume has ~1.8 MiB free, so a
+        // 32 KiB synthetic PAD was only an artifact of the previous smaller driver.
+        const int padSize = 33 * 1024;
         Span<byte> pad = inner.AsSpan(padStart, padSize);
         pad[AmiSecureBootSpecification.FfsTypeOffset] = UefiPiCode.FfsPad;
         pad[AmiSecureBootSpecification.FfsSizeOffset + 1] = padSize >> 8;

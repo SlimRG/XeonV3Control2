@@ -10,7 +10,6 @@ public sealed partial class MainWindow
     private string? undervoltFailure;
     private bool manualOffsetsChanged;
     private TurboBootAppearance bootAppearance;
-    private static readonly byte[] DisplaySeconds = [0, 2, 5, 10];
     private bool manualPowerCut;
     private double manualCore, manualCache, manualSa;
     private CpuStateSnapshot? latestCpuState, preSleepCpuState;
@@ -264,7 +263,6 @@ public sealed partial class MainWindow
         manualPanel.Children.Add(bugFivr);
         manualPanel.Children.Add(Label(text["UndervoltPowerCutWarning"]));
         manualPanel.Children.Add(Label(text["UndervoltBootOnly"]));
-        AddBootAppearance(manualPanel);
         var manualTest = new Button
         {
             Content = text["UndervoltManualTest"],
@@ -331,42 +329,6 @@ public sealed partial class MainWindow
         manualPanel.Children.Add(actions);
         manualPanel.Children.Add(Label(text["UndervoltManualWriteHint"]));
         if (writeBlockedReason is not null) manualPanel.Children.Add(Label(text[writeBlockedReason]));
-    }
-
-    private void AddBootAppearance(StackPanel panel)
-    {
-        var mode = new ComboBox
-        {
-            Header = text["TurboDisplayMode"],
-            ItemsSource = new[] { text["TurboFull"], text["TurboCompact"] },
-            SelectedIndex = bootAppearance.Compact ? 1 : 0,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var duration = new ComboBox
-        {
-            Header = text["TurboDuration"],
-            ItemsSource = DisplaySeconds.Select(seconds => string.Format(text.Culture, text["TurboSeconds"], seconds)).ToArray(),
-            SelectedIndex = Array.IndexOf(DisplaySeconds, bootAppearance.Seconds),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Visibility = bootAppearance.Compact ? Visibility.Collapsed : Visibility.Visible
-        };
-        mode.SelectionChanged += (_, _) =>
-        {
-            if (mode.SelectedIndex < 0) return;
-            bootAppearance = bootAppearance with { Compact = mode.SelectedIndex == 1 };
-            duration.Visibility = bootAppearance.Compact ? Visibility.Collapsed : Visibility.Visible;
-        };
-        duration.SelectionChanged += (_, _) =>
-        {
-            if (duration.SelectedIndex >= 0)
-                bootAppearance = bootAppearance with { Seconds = DisplaySeconds[duration.SelectedIndex] };
-        };
-        Grid controls = TurboActions();
-        controls.Children.Add(mode);
-        Grid.SetColumn(duration, 1);
-        controls.Children.Add(duration);
-        panel.Children.Add(controls);
-        panel.Children.Add(Label(text["TurboOverride"]));
     }
 
     private static int ManualValue(double value) => double.IsNaN(value) ? 0 : (int)Math.Round(value);
