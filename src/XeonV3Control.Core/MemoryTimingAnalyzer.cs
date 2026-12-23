@@ -4,13 +4,15 @@ namespace XeonV3Control.Core;
 public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, string Prompt, string StoreName,
     ushort Offset, bool TimingOverride, bool Suppressed = false, bool GrayedOut = false, bool Disabled = false,
     int SuppressExpressionOffset = 0, int SuppressExpressionLength = 0,
-    bool SuppressIsSingleEqIdVal = false, Guid FileGuid = default, int FileOffset = 0)
+    bool SuppressIsSingleEqIdVal = false, Guid FileGuid = default, int FileOffset = 0,
+    ushort SuppressQuestionId = 0)
 {
     /// <summary>The firmware hides the control behind a suppress, gray-out or disable scope.</summary>
     public bool Hidden => Suppressed || GrayedOut || Disabled;
 
-    /// <summary>The SuppressIf condition is one EqIdVal opcode and can be neutralized in place.</summary>
-    public bool SuppressPatchable => Suppressed && SuppressExpressionLength == 6 && SuppressIsSingleEqIdVal;
+    /// <summary>The SuppressIf condition is one EqIdVal that still references a real question.</summary>
+    public bool SuppressPatchable => Suppressed && SuppressExpressionLength == 6 &&
+        SuppressIsSingleEqIdVal && SuppressQuestionId != 0xFFFF;
 }
 
 /// <summary>Read-only inventory of memory timing controls in a BIOS image.</summary>
@@ -46,7 +48,8 @@ public static class MemoryTimingAnalyzer
             controls.Add(new(question.FormId, question.QuestionId, question.Prompt, question.StoreName,
                 question.Offset, timingOverride, question.Suppressed, question.GrayedOut, question.Disabled,
                 question.SuppressExpressionOffset, question.SuppressExpressionLength,
-                question.SuppressIsSingleEqIdVal, question.FileGuid, question.FileOffset));
+                question.SuppressIsSingleEqIdVal, question.FileGuid, question.FileOffset,
+                question.SuppressQuestionId));
         }
 
         var findings = new List<string>();

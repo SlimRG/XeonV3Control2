@@ -12,7 +12,8 @@ internal sealed record HiiSetupVarStore(ushort Id, Guid Guid, ushort Size, strin
 /// <summary>Scope state saved while walking a forms package.</summary>
 internal readonly record struct ScopeState(Guid FormSet, ushort FormId,
     int Suppressed, int GrayedOut, int Disabled,
-    int SuppressStart, int SuppressEnd, int SuppressOpcodes, bool SuppressSingleEqIdVal);
+    int SuppressStart, int SuppressEnd, int SuppressOpcodes, bool SuppressSingleEqIdVal,
+    ushort SuppressQuestionId);
 
 /// <summary>A HII one-of question located in an expanded firmware module.</summary>
 internal sealed record HiiSetupQuestion(
@@ -37,7 +38,8 @@ internal sealed record HiiSetupQuestion(
     bool Disabled = false,
     int SuppressExpressionOffset = 0,
     int SuppressExpressionLength = 0,
-    bool SuppressIsSingleEqIdVal = false);
+    bool SuppressIsSingleEqIdVal = false,
+    ushort SuppressQuestionId = 0);
 
 /// <summary>
 /// Searches every HII formset in the image for one-of questions by prompt text.
@@ -155,11 +157,12 @@ internal static class AmiSetupPackageScanner
         var found = new List<(int Question, ushort Store, ushort Offset, int Width, string Prompt,
             List<HiiSetupOption> Options, ushort QuestionId, Guid FormSet, ushort FormId,
             bool Suppressed, bool GrayedOut, bool Disabled,
-            int SuppressOffset, int SuppressLength, bool SuppressSingle)>();
+            int SuppressOffset, int SuppressLength, bool SuppressSingle, ushort SuppressQuestion)>();
         Guid formSetGuid = Guid.Empty;
         ushort formId = 0;
         int suppressed = 0, grayedOut = 0, disabled = 0;
         int suppressStart = -1, suppressEnd = -1, suppressOpcodes = 0, suppressSingle = 1;
+        ushort suppressQuestion = 0;
         var saved = new Stack<ScopeState>();
         int depth = 0;
         for (int cursor = AmiHii.PackageHeaderSize; cursor < forms.Length;)
@@ -178,12 +181,13 @@ internal static class AmiSetupPackageScanner
                 suppressEnd = state.SuppressEnd;
                 suppressOpcodes = state.SuppressOpcodes;
                 suppressSingle = state.SuppressSingleEqIdVal ? 1 : 0;
+                suppressQuestion = state.SuppressQuestionId;
             }
             else if (opensScope)
             {
                 if (++depth > 64) return;
                 saved.Push(new ScopeState(formSetGuid, formId, suppressed, grayedOut, disabled,
-                    suppressStart, suppressEnd, suppressOpcodes, suppressSingle != 0));
+                    suppressStart, suppressEnd, suppressOpcodes, suppressSingle != 0, suppressQuestion));
                 if (op[0] == 0x01 && op.Length >= 6) // EFI_IFR_FORM
                 {
                     formId = AmiHii.ReadUInt16(op[2..]);
@@ -195,11 +199,14 @@ internal static class AmiSetupPackageScanner
                     suppressEnd = suppressStart;
                     suppressOpcodes = 0;
                     suppressSingle = 1;
+                    suppressQuestion = 0;
                 }
                 else if (op[0] == 0x19) ++grayedOut;
                 else if (op[0] == 0x1E) ++disabled;
             }
             if (suppressStart >= 0 && cursor >= suppressStart && IsExpressionOpcode(op[0])) {
+                if (op[0] == 0x12 && op.Length >= 6 && suppressOpcodes == 0)
+                    suppressQuestion = AmiHii.ReadUInt16(op[2..]);
                 suppressEnd = cursor + op.Length;
                 ++suppressOpcodes;
                 if (op[0] != 0x12) suppressSingle = 0; // EFI_IFR_EQ_ID_VAL
@@ -234,7 +241,8 @@ internal static class AmiSetupPackageScanner
                         suppressed > 0, grayedOut > 0, disabled > 0,
                         suppressStart >= 0 && suppressOpcodes > 0 ? packageOffset + suppressStart : 0,
                         suppressStart >= 0 && suppressOpcodes > 0 ? suppressEnd - suppressStart : 0,
-                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0));
+                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0,
+                        suppressQuestion));
                 }
             }
             else if (includeNumeric && op[0] == 0x07 && op.Length >= 14) // EFI_IFR_NUMERIC
@@ -249,7 +257,8 @@ internal static class AmiSetupPackageScanner
                         suppressed > 0, grayedOut > 0, disabled > 0,
                         suppressStart >= 0 && suppressOpcodes > 0 ? packageOffset + suppressStart : 0,
                         suppressStart >= 0 && suppressOpcodes > 0 ? suppressEnd - suppressStart : 0,
-                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0));
+                        suppressStart >= 0 && suppressOpcodes > 0 && suppressSingle != 0,
+                        suppressQuestion));
                 }
             }
             cursor += op.Length;
@@ -267,7 +276,7 @@ internal static class AmiSetupPackageScanner
                 item.Store, store.Guid, store.Size, store.Name, item.Offset, item.Width, item.Prompt,
                 item.Options, nestedVolume, item.FormSet, item.FormId, item.QuestionId,
                 item.Suppressed, item.GrayedOut, item.Disabled,
-                item.SuppressOffset, item.SuppressLength, item.SuppressSingle));
+                item.SuppressOffset, item.SuppressLength, item.SuppressSingle, item.SuppressQuestion));
         }
     }
 

@@ -870,6 +870,7 @@ public sealed class FirmwareTests
             Assert.IsTrue(control.Suppressed || control.GrayedOut || control.Disabled);
             Assert.IsTrue(control.SuppressExpressionOffset > 0 && control.SuppressExpressionLength > 0);
             Assert.IsTrue(control.SuppressIsSingleEqIdVal);
+            Assert.IsTrue(control.SuppressQuestionId != 0 && control.SuppressQuestionId != 0xFFFF);
             Assert.IsTrue(report.Findings.Any(finding =>
                 finding.Contains("exists but is hidden", StringComparison.Ordinal)));
             return;
@@ -894,6 +895,9 @@ public sealed class FirmwareTests
             catch (InvalidDataException) { continue; }
             Assert.AreEqual(source.Length, unlocked.Length);
             Assert.IsFalse(unlocked.AsSpan().SequenceEqual(source));
+            // The written condition now references the impossible question id,
+            // so a second plan finds nothing patchable.
+            Assert.IsFalse(MemoryTimingUnlock.Plan(unlocked).CanApply);
             MemoryTimingReport report = MemoryTimingAnalyzer.Analyze(unlocked);
             Assert.IsTrue(report.Controls.Any(control => control.TimingOverride));
             Assert.IsTrue(BiosImageLoader.Analyze(unlocked).Regions.Count > 0);

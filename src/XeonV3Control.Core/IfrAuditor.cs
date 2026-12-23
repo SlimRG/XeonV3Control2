@@ -5,7 +5,8 @@ public sealed record IfrQuestionAudit(Guid FormSet, ushort FormId, ushort Questi
     string StoreName, ushort Offset, int Width, int OptionCount, int PackageOffset = 0, int QuestionOffset = 0,
     bool Suppressed = false, bool GrayedOut = false, bool Disabled = false,
     int SuppressExpressionOffset = 0, int SuppressExpressionLength = 0,
-    bool SuppressIsSingleEqIdVal = false, Guid FileGuid = default, int FileOffset = 0)
+    bool SuppressIsSingleEqIdVal = false, Guid FileGuid = default, int FileOffset = 0,
+    ushort SuppressQuestionId = 0)
 {
     /// <summary>Offset of the question opcode inside the HII forms package.</summary>
     public int PackageQuestionOffset => QuestionOffset - PackageOffset;
@@ -57,7 +58,7 @@ public static class IfrAuditor
                 item.PackageOffset, item.QuestionOffset,
                 item.Suppressed, item.GrayedOut, item.Disabled,
                 item.SuppressExpressionOffset, item.SuppressExpressionLength, item.SuppressIsSingleEqIdVal,
-                item.FileGuid, item.FileOffset))
+                item.FileGuid, item.FileOffset, item.SuppressQuestionId))
             .ToArray(),
             issues);
     }
