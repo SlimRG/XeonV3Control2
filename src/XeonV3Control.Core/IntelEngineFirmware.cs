@@ -33,12 +33,16 @@ public sealed record IntelEnginePartitionTable(
 public sealed record IntelEnginePartition(string Name, string? Owner, long Offset, long Size);
 
 /// <summary>
-/// ME 9.x module in FTPR. Version is the enclosing manifest version; the module header
+/// ME 9.x or SPS 3.x module. Version is the enclosing manifest version; the module header
 /// has no independent version field. Offsets are relative to the Engine region.
 /// For Huffman modules, Offset refers to the shared LLUT, not individual compressed data.
+/// SPS Huffman modules have Size = 0 in their module headers.
 /// </summary>
 public sealed record IntelEngineModule(string Name, string Version, long HeaderOffset, long Offset,
-    long Size = 0, int Compression = 0);
+    long Size = 0, int Compression = 0)
+{
+    public uint LoadAddress { get; init; }
+}
 
 public sealed record IntelEngineFirmwareReport(
     bool RegionPresent,
@@ -96,9 +100,9 @@ public static class IntelEngineFirmwareInspector
     private const int FptHeaderBytes = 0x20;
     private const int FptEntryBytes = 0x20;
     private const int FptPreHeaderBytes = 0x10;
-    private const int Me9ManifestHeaderBytes = 0x284;
-    private const int Me9ModuleTableOffset = 0x290;
-    private const int Me9ModuleHeaderBytes = 0x60;
+    private const int ModuleManifestHeaderBytes = 0x284;
+    private const int ModuleTableOffset = 0x290;
+    private const int ModuleHeaderBytes = 0x60;
 
     private static ReadOnlySpan<byte> ManifestTag => "$MN2"u8;
 
@@ -204,9 +208,16 @@ public static class IntelEngineFirmwareInspector
                 : IntelEngineFirmwareFamily.Unknown;
 
         IntelEnginePartitionTable? partitionTable = ReadPartitionTable(engine, out var partitions);
-        IReadOnlyList<IntelEngineModule> modules = family == IntelEngineFirmwareFamily.ManagementEngine
-            ? ReadMe9Modules(engine, regionOffset, partitions, manifests)
-            : [];
+        IReadOnlyList<IntelEngineModule> modules = family switch
+        {
+            IntelEngineFirmwareFamily.ManagementEngine => ReadPartitionModules(
+                engine, regionOffset, partitions, manifests, "FTPR", "FTPR"u8, 9),
+            IntelEngineFirmwareFamily.ServerPlatformServices => ReadPartitionModules(
+                engine, regionOffset, partitions, manifests, "FTPR", "FTPR"u8, 3)
+                .Concat(ReadPartitionModules(engine, regionOffset, partitions, manifests, "OPR1", "OPGR"u8, 3))
+                .ToArray(),
+            _ => []
+        };
 
         return new IntelEngineFirmwareReport(
             true,
@@ -280,35 +291,38 @@ public static class IntelEngineFirmwareInspector
         return new IntelEnginePartitionTable(offset, header[8], header[9], header[10], count);
     }
 
-    private static IReadOnlyList<IntelEngineModule> ReadMe9Modules(
+    private static IReadOnlyList<IntelEngineModule> ReadPartitionModules(
         ReadOnlySpan<byte> engine,
         long regionOffset,
         IReadOnlyList<IntelEnginePartition> partitions,
-        IReadOnlyList<IntelEngineManifest> manifests)
+        IReadOnlyList<IntelEngineManifest> manifests,
+        string partitionName,
+        ReadOnlySpan<byte> manifestName,
+        ushort majorVersion)
     {
-        // Ambiguous FTPR instances cannot establish a unique module inventory.
-        IntelEnginePartition[] bootPartitions = partitions.Where(item => item.Name == "FTPR").ToArray();
-        if (bootPartitions.Length != 1)
+        // Ambiguous partition instances cannot establish a unique module inventory.
+        IntelEnginePartition[] matches = partitions.Where(item => item.Name == partitionName).ToArray();
+        if (matches.Length != 1)
         {
             return [];
         }
-        IntelEnginePartition boot = bootPartitions[0];
+        IntelEnginePartition entry = matches[0];
         IntelEngineManifest? manifest = manifests.FirstOrDefault(item =>
-            item.Offset == regionOffset + boot.Offset && item.Major == 9);
-        if (manifest is null || boot.Size < Me9ModuleTableOffset)
+            item.Offset == regionOffset + entry.Offset && item.Major == majorVersion);
+        if (manifest is null || entry.Size < ModuleTableOffset)
         {
             return [];
         }
 
-        ReadOnlySpan<byte> partition = engine.Slice((int)boot.Offset, (int)boot.Size);
+        ReadOnlySpan<byte> partition = engine.Slice((int)entry.Offset, (int)entry.Size);
         uint headerWords = BinaryPrimitives.ReadUInt32LittleEndian(partition[4..]);
         uint manifestWords = BinaryPrimitives.ReadUInt32LittleEndian(partition[0x18..]);
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(partition[0x20..]);
         ulong manifestBytes = (ulong)manifestWords * sizeof(uint);
-        if (headerWords != Me9ManifestHeaderBytes / sizeof(uint) ||
-            manifestBytes > (ulong)partition.Length || manifestBytes < Me9ModuleTableOffset ||
-            count == 0 || count > (manifestBytes - Me9ModuleTableOffset) / Me9ModuleHeaderBytes ||
-            !partition.Slice(Me9ManifestHeaderBytes, 4).SequenceEqual("FTPR"u8))
+        if (headerWords != ModuleManifestHeaderBytes / sizeof(uint) ||
+            manifestBytes > (ulong)partition.Length || manifestBytes < ModuleTableOffset ||
+            count == 0 || count > (manifestBytes - ModuleTableOffset) / ModuleHeaderBytes ||
+            !partition.Slice(ModuleManifestHeaderBytes, 4).SequenceEqual(manifestName))
         {
             return [];
         }
@@ -316,17 +330,19 @@ public static class IntelEngineFirmwareInspector
         var result = new List<IntelEngineModule>();
         for (int index = 0; index < count; index++)
         {
-            int headerOffset = Me9ModuleTableOffset + index * Me9ModuleHeaderBytes;
-            ReadOnlySpan<byte> header = partition.Slice(headerOffset, Me9ModuleHeaderBytes);
+            int headerOffset = ModuleTableOffset + index * ModuleHeaderBytes;
+            ReadOnlySpan<byte> header = partition.Slice(headerOffset, ModuleHeaderBytes);
             if (!header.StartsWith("$MME"u8))
             {
                 return [];
             }
             string? name = ReadAsciiName(header.Slice(4, 16));
+            uint loadAddress = BinaryPrimitives.ReadUInt32LittleEndian(header[0x34..]);
             uint offset = BinaryPrimitives.ReadUInt32LittleEndian(header[0x38..]);
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[0x40..]);
             uint compression = (BinaryPrimitives.ReadUInt32LittleEndian(header[0x50..]) >> 4) & 7;
-            if (name is null || offset < manifestBytes || offset >= partition.Length || size == 0)
+            if (name is null || offset < manifestBytes || offset >= partition.Length ||
+                (size == 0 && (majorVersion != 3 || compression != 1)))
             {
                 return [];
             }
@@ -343,8 +359,11 @@ public static class IntelEngineFirmwareInspector
             {
                 return [];
             }
-            result.Add(new IntelEngineModule(name, manifest.Version, boot.Offset + headerOffset,
-                boot.Offset + offset, (long)size, (int)compression));
+            result.Add(new IntelEngineModule(name, manifest.Version, entry.Offset + headerOffset,
+                entry.Offset + offset, (long)size, (int)compression)
+            {
+                LoadAddress = loadAddress
+            });
         }
         return result.AsReadOnly();
     }

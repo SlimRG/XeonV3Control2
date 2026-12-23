@@ -94,7 +94,7 @@ public sealed class FirmwareTests
         Assert.AreEqual(6, image.IntelEngineFirmware.PartitionCount);
         Assert.AreEqual(new IntelEnginePartition("FTPR", null, 0x21000, 0x20000),
             image.IntelEngineFirmware.Partitions.Single(partition => partition.Name == "FTPR"));
-        Assert.AreEqual(0, image.IntelEngineFirmware.ModuleCount);
+        AssertSps3ModuleInventory(image.IntelEngineFirmware);
     }
 
     [TestMethod]
@@ -294,7 +294,7 @@ public sealed class FirmwareTests
         Assert.IsTrue(entry.Sha256.All(Uri.IsHexDigit));
         Assert.AreEqual(path, entry.Source);
         Assert.AreEqual(6, entry.PartitionCount);
-        Assert.AreEqual(0, entry.ModuleCount);
+        Assert.AreEqual(14, entry.ModuleCount);
         FlashRegion region = bios.Regions.Single(region => region.Kind == FlashRegionKind.ME);
         Assert.AreEqual(region.Length, (long)entry.Size);
         Assert.AreEqual(Convert.ToHexString(SHA256.HashData(data.AsSpan((int)region.Offset, entry.Size))),
@@ -343,7 +343,81 @@ public sealed class FirmwareTests
         Assert.AreEqual(report.Version, pinned.Version);
         Assert.AreEqual(data.Length, pinned.Size);
         Assert.AreEqual(report.PartitionCount, pinned.PartitionCount);
-        Assert.AreEqual(report.ModuleCount, pinned.ModuleCount);
+        // The pinned catalog predates SPS module parsing; verify the live inventory separately.
+        Assert.AreEqual(0, pinned.ModuleCount);
+        AssertSps3ModuleInventory(report);
+    }
+
+    [TestMethod]
+    public async Task OptionalDatasetIntelSps3ImageHasRealPartitionAndModuleInventory()
+    {
+        string root = Environment.GetEnvironmentVariable("XEON_ME_DATASET_ROOT") ??
+            @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18";
+        string path = Path.Combine(root, "images",
+            "00CF3BF6D19A4D52DD613A5A4F4DA95A88903C09DE1DABF92820F0D830D4CFAD.rom");
+        if (!File.Exists(path))
+        {
+            Assert.Inconclusive("Optional SPS 3.x dataset image is absent.");
+        }
+
+        byte[] source = await File.ReadAllBytesAsync(path);
+        IntelEngineFirmwareReport report = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+
+        Assert.AreEqual(IntelEngineFirmwareFamily.ServerPlatformServices, report.Family);
+        Assert.AreEqual("3.1.3.72", report.Version);
+        Assert.AreEqual(new IntelEnginePartitionTable(0x10, 0x20, 0x10, 0x30, 6), report.PartitionTable);
+        Assert.AreEqual(6, report.PartitionCount);
+        AssertSps3ModuleInventory(report);
+        Assert.AreEqual(new IntelEngineModule("BUP", "3.1.3.72", 0x21290, 0x2135C, 0x17000, 0)
+        {
+            LoadAddress = 0x20300000
+        }, report.Modules.Single(module => module.HeaderOffset == 0x21290));
+        Assert.AreEqual(0x20040000u, report.Modules.Single(module => module.Name == "KERNEL").LoadAddress);
+        Assert.AreEqual(0x2009D000u, report.Modules.Single(module => module.Name == "POLICY").LoadAddress);
+    }
+
+    private static void AssertSps3ModuleInventory(IntelEngineFirmwareReport report)
+    {
+        IntelEnginePartition ftpr = report.Partitions.Single(partition => partition.Name == "FTPR");
+        IntelEnginePartition opr1 = report.Partitions.Single(partition => partition.Name == "OPR1");
+        IntelEngineModule[] bootModules = report.Modules.Where(module =>
+            module.HeaderOffset >= ftpr.Offset && module.HeaderOffset < ftpr.Offset + ftpr.Size).ToArray();
+        IntelEngineModule[] operationalModules = report.Modules.Where(module =>
+            module.HeaderOffset >= opr1.Offset && module.HeaderOffset < opr1.Offset + opr1.Size).ToArray();
+
+        Assert.AreEqual(14, report.ModuleCount);
+        Assert.HasCount(1, bootModules);
+        Assert.AreEqual("BUP", bootModules[0].Name);
+        Assert.HasCount(13, operationalModules);
+        CollectionAssert.AreEquivalent(new[] { "BUP", "KERNEL", "POLICY", "HOSTCOMM", "ICCMOD", "ASA",
+            "HOTHAM", "BASEEXT", "SC", "NM", "DENGATE", "PTASCUPS", "MCTP" },
+            operationalModules.Select(module => module.Name).ToArray());
+        IntelEngineModule[] huffman = operationalModules.Where(module => module.Compression == 1).ToArray();
+        Assert.HasCount(12, huffman);
+        Assert.IsTrue(huffman.All(module => module.Size == 0 && module.Offset == opr1.Offset + 0x840));
+        Assert.IsTrue(report.Modules.All(module => module.LoadAddress != 0));
+    }
+
+    [TestMethod]
+    [DataRow(0x81000 + 0x18, uint.MaxValue)] // Manifest extends beyond OPR1.
+    [DataRow(0x81000 + 0x20, 14u)] // Module table extends beyond the manifest.
+    [DataRow(0x81000 + 0x290 + 0x40, 0u)] // Uncompressed BUP cannot have zero size.
+    [DataRow(0x81000 + 0x2F0 + 0x38, 0x200000u)] // Huffman offset outside OPR1.
+    [DataRow(0x81840, 0u)] // Missing LLUT signature.
+    public async Task CorruptSps3OperationalModuleInventoryFailsClosed(int offset, uint value)
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        IntelEngineFirmwareReport original = BiosImageLoader.Analyze(source).IntelEngineFirmware;
+        AssertSps3ModuleInventory(original);
+        byte[] engine = source.AsSpan((int)original.RegionOffset, (int)original.RegionLength).ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(engine.AsSpan(offset), value);
+
+        IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(engine, original.RegionOffset);
+
+        Assert.AreEqual(IntelEngineFirmwareFamily.ServerPlatformServices, report.Family);
+        Assert.HasCount(1, report.Modules);
+        Assert.AreEqual("BUP", report.Modules[0].Name);
+        Assert.AreEqual(0x21290L, report.Modules[0].HeaderOffset);
     }
 
     [TestMethod]
