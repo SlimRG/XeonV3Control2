@@ -33,6 +33,7 @@ public sealed partial class MainWindow
         TurboBoostResults.Children.Clear();
         TurboSettings.Children.Clear();
         TurboPerformance.Children.Clear();
+        TurboDiagnostics.Children.Clear();
         // Keep the user's tab across re-renders; the overview is the XAML default.
         if (TurboTabs.SelectedItem is null) TurboTabs.SelectedItem = TurboOverviewTab;
     }
@@ -58,6 +59,7 @@ public sealed partial class MainWindow
         string? version = TurboBoostUnlockImageUpdater.InstalledDriverVersion(image);
         TurboBoostSubtitle.Text = string.IsNullOrWhiteSpace(version) ? text["TurboBoostSubtitle"] : $"DXE {version}";
         ShowTurboImageCard(image);
+        RenderEngineDiagnostics(image);
         ShowTurboBoostUndervolt();
         ShowTurboBoostComparison();
         AddCpuStateReader(image);

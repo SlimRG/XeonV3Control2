@@ -51,6 +51,7 @@
     <EmbeddedResource Include="Assets/XeonV3Control.ico" LogicalName="XeonV3Control.window-icon" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+    <PackageReference Include="QRCoder" />
     <PackageReference Include="System.IO.FileSystem.AccessControl" />
     <ProjectReference Include="../XeonV3Control.Core/XeonV3Control.Core.csproj" />
     <EmbeddedResource Include="../../third_party/ThrottleStop/ThrottleStop_x64.sys" LogicalName="ThrottleStop.driver" />

@@ -61,6 +61,8 @@ static size_t variableReads, variableWrites, blits, textBadges, freedHandleLists
 static S3_TABLE_DUMP savedTableDump;
 static EFI_TEXT_OUTPUT_MODE textMode;
 static SETUP_SETTINGS savedSettings;
+static BOOT_DIAGNOSTIC savedDiagnostic;
+static size_t savedDiagnosticSize, diagWrites;
 enum { EfiPageSize = 4096 };
 typedef struct {
     S3_CPU_DATA Data, OtherData;
@@ -492,6 +494,14 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         ++intelSetupWrites;
         return EFI_SUCCESS;
     }
+    if (name == mDiagName) {
+        assert(guid == &mDiagGuid && attributes == DIAG_ATTRIBUTES &&
+            size >= 8 && size <= sizeof(BOOT_DIAGNOSTIC));
+        memcpy(&savedDiagnostic, data, size);
+        savedDiagnosticSize = size;
+        ++diagWrites;
+        return EFI_SUCCESS;
+    }
     assert(name == mSetupName && guid == &mSetupGuid);
     ++variableWrites;
     if (rejectVariableWrite) return EFI_DEVICE_ERROR;
@@ -622,6 +632,9 @@ static void Reset(size_t count)
     variableReads = variableWrites = blits = 0;
     badgeBlits = qrBlits = 0;
     textBadges = freedHandleLists = diagArmed = 0;
+    diagWrites = 0;
+    savedDiagnosticSize = 0;
+    memset(&savedDiagnostic, 0, sizeof(savedDiagnostic));
     textMode = (EFI_TEXT_OUTPUT_MODE){.Mode = 0, .Attribute = 7, .CursorColumn = 7, .CursorRow = 4};
     savedSettings = mSetupDefaults;
     mS3Status = S3Waiting;
@@ -1691,6 +1704,19 @@ static void TestDiagnosticQr(void)
     assert(hash == UINT32_C(0x052fbf9e));
 }
 
+static void TestDiagnosticPublication(void)
+{
+    Reset(2);
+    useVariables = variablePresent = 1;
+    Boot(1);
+    assert(diagWrites > 0);
+    assert(savedDiagnostic.Magic == BOOT_DIAGNOSTIC_MAGIC && savedDiagnostic.Version == 1);
+    assert(savedDiagnosticSize == 8 + savedDiagnostic.Length);
+    assert(strstr(savedDiagnostic.Text, "Check CPU:") != NULL);
+    assert(strstr(savedDiagnostic.Text, "Activate TurboBoost:") != NULL);
+    assert(strstr(savedDiagnostic.Text, "S3:") != NULL);
+}
+
 int main(void)
 {
     assert(UvEncode(-20) == UINT32_C(0xFD800000));
@@ -2091,6 +2117,7 @@ int main(void)
     TestBootVoltageAndS3Ratios();
     TestFullS3Table();
     TestDiagnosticQr();
+    TestDiagnosticPublication();
     TestPowerLimitEncoding();
     TestRaplS3Record();
     TestS3PowerSpace();

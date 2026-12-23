@@ -675,6 +675,26 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void BootDiagnosticsParseThePublishedRecord()
+    {
+        byte[] payload = new byte[IntelEngineBootDiagnostics.HeaderLength + 5];
+        BinaryPrimitives.WriteUInt32LittleEndian(payload, IntelEngineBootDiagnostics.Magic);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(4), IntelEngineBootDiagnostics.Version);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6), 5);
+        "hello"u8.CopyTo(payload.AsSpan(IntelEngineBootDiagnostics.HeaderLength));
+
+        Assert.IsTrue(IntelEngineBootDiagnostics.TryParse(payload, out string text));
+        Assert.AreEqual("hello", text);
+        // A truncated record, a wrong magic and a zero length are all rejected.
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload.AsSpan(0, 9), out _));
+        payload[0] ^= 0xFF;
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
+        payload[0] ^= 0xFF;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6), 0);
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
+    }
+
+    [TestMethod]
     public void EngineUpdateLibraryOffersOnlyTheMatchingBranch()
     {
         EngineUpdateChoices sps = EngineUpdateLibrary.PackagesFor(IntelEngineFirmwareFamily.ServerPlatformServices);

@@ -376,6 +376,9 @@
                                     <TabViewItem x:Name="TurboPerformanceTab" IsClosable="False">
                                         <StackPanel x:Name="TurboPerformance" Spacing="{StaticResource LayoutResultsSpacing}" />
                                     </TabViewItem>
+                                    <TabViewItem x:Name="TurboDiagnosticsTab" IsClosable="False">
+                                        <StackPanel x:Name="TurboDiagnostics" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                    </TabViewItem>
                                 </TabView>
                             </StackPanel>
 

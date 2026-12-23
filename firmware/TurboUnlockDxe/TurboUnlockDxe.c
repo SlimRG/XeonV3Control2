@@ -986,6 +986,40 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
     }
 }
 
+/* Boot diagnostics are published for the Windows application, which reads UEFI
+ * variables through GetFirmwareEnvironmentVariable. The QR code is regenerated
+ * from this text, so only the text is stored. */
+static const EFI_GUID mDiagGuid = {0x2F6A1D83, 0x4C57, 0x4E8B, {
+    0xA9, 0x14, 0x7E, 0x62, 0x35, 0xD8, 0xB1, 0x90}};
+static const CHAR16 mDiagName[] = {'X', 'V', '3', 'B', 'o', 'o', 't', 'D', 'i', 'a', 'g', 0};
+#define DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
+    EFI_VARIABLE_RUNTIME_ACCESS)
+
+typedef struct {
+    uint32_t Magic;
+    uint16_t Version;
+    uint16_t Length;
+    char Text[1024];
+} BOOT_DIAGNOSTIC;
+
+#define BOOT_DIAGNOSTIC_MAGIC UINT32_C(0x44335856) /* "XV3D" */
+
+static void PublishDiagnostics(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result)
+{
+    EFI_RUNTIME_SERVICES *runtime = system->RuntimeServices;
+    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    if (result->Topology == NULL && result->Error == NULL) return;
+    static BOOT_DIAGNOSTIC record;
+    DIAGNOSTIC_OUTPUT output = {NULL, record.Text, sizeof(record.Text), 0};
+    record.Magic = BOOT_DIAGNOSTIC_MAGIC;
+    record.Version = 1;
+    record.Text[0] = 0;
+    RenderDiagnostics(result, &output);
+    record.Length = (uint16_t)output.TextLength;
+    runtime->SetVariable(mDiagName, &mDiagGuid, DIAG_ATTRIBUTES,
+        8 + output.TextLength, &record);
+}
+
 #include "SetupMenu.h"
 
 static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
@@ -1050,6 +1084,7 @@ static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, c
     else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
     if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
     DrawDiagnosticQr(system, &result);
+    PublishDiagnostics(system, &result);
 }
 
 static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)

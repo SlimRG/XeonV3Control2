@@ -172,6 +172,7 @@ public sealed partial class MainWindow : Window
         TurboOverviewTab.Header = text["TurboOverviewTab"];
         TurboSettingsTab.Header = text["TurboSettingsTab"];
         TurboPerformanceTab.Header = text["TurboPerformanceTab"];
+        TurboDiagnosticsTab.Header = text["TurboDiagnosticsTab"];
         PersonalizationHeading.Text = text["PersonalizationTitle"];
         PersonalizationSubtitle.Text = text["PersonalizationSubtitle"];
         IntelMeHeading.Text = text["IntelMeTitle"];
