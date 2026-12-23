@@ -80,6 +80,11 @@ if (args is ["--me-clean-check"])
     return CheckMeClean();
 }
 
+if (args is ["--me-clean-write", var backupPath])
+{
+    return WriteMeClean(backupPath);
+}
+
 if (args is ["--fansensors"])
 {
     try
@@ -580,6 +585,37 @@ static ulong PollMailbox(ThrottleStopDriver driver)
         if ((response & (1UL << 63)) == 0) return response;
     }
     return response;
+}
+
+static int WriteMeClean(string backupPath)
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
+        FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
+        File.WriteAllBytes(Path.GetFullPath(backupPath), snapshot.Data);
+        BiosImage image = BiosImageLoader.Analyze(snapshot.Data);
+        FlashRegion region = image.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+        ReadOnlySpan<byte> engine = snapshot.Data.AsSpan((int)region.Offset, (int)region.Length);
+        byte[] cleaned = SpsCleaner.Clean(engine, new HashSet<string> { "NM" }, timeout.Token);
+        var progress = new Progress<double>(value => Console.Error.WriteLine($"progress {value:P0}"));
+        FirmwareRegionFlashResult result = new X99SpiFlasher(driver)
+            .FlashEngineRegion(snapshot.Data, image, cleaned, progress, timeout.Token);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            Backup = Path.GetFullPath(backupPath),
+            RegionStart = $"0x{region.Offset:X8}",
+            RegionLength = region.Length,
+            Result = result.ToString()
+        }, ProbePolicy.JsonOptions));
+        return ProbePolicy.SuccessExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
 }
 
 static int CheckMeClean()
