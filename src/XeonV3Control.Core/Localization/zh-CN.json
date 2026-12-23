@@ -318,6 +318,8 @@
   "RamAbsent": "此固件中不存在",
   "RamUnlockAction": "解锁内存时序",
   "RamUnlockPending": "时序菜单存在。自动解锁尚未实现，按钮不可用。",
+  "RamUnlockReady": "可以在原位置中和 SuppressIf 条件；解锁后的镜像将保存为文件，供 Save 页面写入。",
+  "RamUnlockedSaved": "解锁后的镜像已保存到",
   "RamUnlockNothing": "此固件没有可解锁的时序菜单。",
   "RamMoreTitle": "内存还能做什么",
   "RamMoreList": "频率和 Command Rate\n主要时序：tCL、tRCD、tRP、tRAS、tRFC、tWR、tFAW\n次要和第三时序\nDRAM/VCCSA/VCCIO 电压\nXMP 和自定义配置\n读取 SPD：厂商、rank、ECC、出厂时序\nECC/RDIMM/LRDIMM 模式和错误报告\nNUMA 和交织\n内存映射：保留区和 MMIO 区域\n稳定性测试和错误日志",

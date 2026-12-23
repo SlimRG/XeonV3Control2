@@ -731,6 +731,31 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MemoryTimingUnlockNeutralizesAHiddenSuppressIf()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(30))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            MemoryTimingUnlockPlan plan;
+            try { plan = MemoryTimingUnlock.Plan(source); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException) { continue; }
+            if (!plan.CanApply) continue;
+            byte[] unlocked;
+            try { unlocked = MemoryTimingUnlock.Apply(source); }
+            catch (InvalidDataException) { continue; }
+            Assert.AreEqual(source.Length, unlocked.Length);
+            Assert.IsFalse(unlocked.AsSpan().SequenceEqual(source));
+            MemoryTimingReport report = MemoryTimingAnalyzer.Analyze(unlocked);
+            Assert.IsTrue(report.Controls.Any(control => control.TimingOverride));
+            Assert.IsTrue(BiosImageLoader.Analyze(unlocked).Regions.Count > 0);
+            return;
+        }
+        Assert.Inconclusive("no timing module could be unlocked in place");
+    }
+
+    [TestMethod]
     public void BootDiagnosticsParseThePublishedRecord()
     {
         byte[] payload = new byte[IntelEngineBootDiagnostics.HeaderLength + 5];

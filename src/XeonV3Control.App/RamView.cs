@@ -51,16 +51,43 @@ public sealed partial class MainWindow
         AddRow(unlock, text["RamTimingMenu"],
             report.TimingOverridePresent ? text["RamPresent"] : text["RamAbsent"]);
         foreach (string finding in report.Findings) unlock.Children.Add(Label(finding));
+        MemoryTimingUnlockPlan unlockPlan;
+        try
+        {
+            unlockPlan = MemoryTimingUnlock.Plan(source);
+        }
+        catch (Exception error)
+        {
+            unlockPlan = new(false, LocalizedErrorMessage(error), 0, []);
+        }
         var action = new Button
         {
             Content = text["RamUnlockAction"],
             HorizontalAlignment = HorizontalAlignment.Left,
-            // Unlocking needs the SuppressIf/GrayOutIf analysis; never edit firmware blindly.
-            IsEnabled = false
+            IsEnabled = unlockPlan.CanApply
+        };
+        action.Click += async (_, _) =>
+        {
+            try
+            {
+                byte[] unlocked = MemoryTimingUnlock.Apply(source);
+                nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                string? path = SystemFileSaveDialog.PickFile(hwnd,
+                    $"ram-unlocked-{DateTime.Now:yyyyMMdd-HHmmss}.bin", text["BiosImageFilter"], ".bin");
+                if (path is null) return;
+                File.WriteAllBytes(path, unlocked);
+                AddRow(unlock, text["RamUnlockedSaved"], path);
+            }
+            catch (Exception error)
+            {
+                SetNotice(RamNoticeBar, text["Error"], LocalizedErrorMessage(error), InfoBarSeverity.Error);
+            }
         };
         unlock.Children.Add(action);
-        unlock.Children.Add(Label(report.TimingOverridePresent
-            ? text["RamUnlockPending"] : text["RamUnlockNothing"]));
+        unlock.Children.Add(Label(unlockPlan.CanApply
+            ? text["RamUnlockReady"] : text["RamUnlockPending"]));
+        if (!unlockPlan.CanApply && !report.TimingOverridePresent)
+            unlock.Children.Add(Label(text["RamUnlockNothing"]));
 
         StackPanel more = Card(RamResults, text["RamMoreTitle"]);
         foreach (string line in text["RamMoreList"].Split('\n'))

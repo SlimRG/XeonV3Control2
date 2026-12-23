@@ -318,6 +318,8 @@
   "RamAbsent": "not present in this firmware",
   "RamUnlockAction": "Unlock memory timings",
   "RamUnlockPending": "The timing menu exists. Automatic unlocking is not implemented yet; the button stays disabled.",
+  "RamUnlockReady": "The SuppressIf condition can be neutralized in place; the unlocked image is saved as a file for the Save page.",
+  "RamUnlockedSaved": "Unlocked image saved to",
   "RamUnlockNothing": "This firmware has no timing menu to unlock.",
   "RamMoreTitle": "What else can be done with RAM",
   "RamMoreList": "Frequency and Command Rate\nPrimary timings: tCL, tRCD, tRP, tRAS, tRFC, tWR, tFAW\nSecondary and tertiary timings\nDRAM/VCCSA/VCCIO voltages\nXMP and custom profiles\nSPD reading: vendor, rank, ECC, factory timings\nECC/RDIMM/LRDIMM modes and error reports\nNUMA and interleaving\nMemory map: reserved and MMIO ranges\nStability tests and error logging",
