@@ -193,6 +193,39 @@ public sealed partial class MainWindow
             embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedAsync(image, package);
             card.Children.Add(embedded);
         }
+        if (image.IntelEngineFirmware.Family == IntelEngineFirmwareFamily.ManagementEngine)
+        {
+            foreach (MeUpdatePackage package in EngineUpdateLibrary.MePackages)
+            {
+                var embedded = new Button
+                {
+                    Content = string.Format(text.Culture, text["IntelMeUpdateEmbeddedMe"], package.Version),
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                embedded.Click += async (_, _) => await UpdateIntelEngineFromEmbeddedMeAsync(image, package);
+                card.Children.Add(embedded);
+            }
+        }
+    }
+
+    private async Task UpdateIntelEngineFromEmbeddedMeAsync(BiosImage image, MeUpdatePackage package)
+    {
+        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
+        {
+            return;
+        }
+        try
+        {
+            (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+            byte[] target = EngineUpdateLibrary.BuildMeUpdate(
+                source.AsSpan((int)region.Offset, (int)region.Length), package);
+            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
+                "IntelMeUpdateCompleted");
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+        }
     }
 
     private async Task UpdateIntelEngineFromEmbeddedAsync(BiosImage image, EngineUpdatePackage package)

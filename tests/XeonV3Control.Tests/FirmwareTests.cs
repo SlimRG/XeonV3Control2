@@ -562,6 +562,95 @@ public sealed class FirmwareTests
     }
 
     [TestMethod]
+    public void MeUpdateBuilderReplacesOnlyCodePartitions()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        var candidates = new List<(byte[] Region, string Version)>();
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(20))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Version is not { } version ||
+                !version.StartsWith("9.", StringComparison.Ordinal)) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            candidates.Add((source.AsSpan((int)region.Offset, (int)region.Length).ToArray(), version));
+        }
+        foreach ((byte[] current, string currentVersion) in candidates)
+        {
+            IntelEngineFirmwareReport currentReport = IntelEngineFirmwareInspector.InspectRegion(current, 0);
+            foreach ((byte[] donor, string donorVersion) in candidates)
+            {
+                if (donorVersion == currentVersion) continue;
+                IntelEngineFirmwareReport donorReport = IntelEngineFirmwareInspector.InspectRegion(donor, 0);
+                var code = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+                foreach (string name in MeUpdateBuilder.CodePartitions)
+                {
+                    IntelEnginePartition partition = donorReport.Partitions.Single(item => item.Name == name);
+                    code[name] = donor.AsMemory((int)partition.Offset, (int)partition.Size);
+                }
+                byte[] updated;
+                try
+                {
+                    updated = MeUpdateBuilder.Build(current, code);
+                }
+                catch (InvalidDataException)
+                {
+                    continue;
+                }
+
+                IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.InspectRegion(updated, 0);
+                Assert.AreEqual(donorVersion, report.Version);
+                Assert.IsTrue(IntelEngineRegionVerifier.Verify(updated).Valid);
+                foreach (IntelEnginePartition partition in currentReport.Partitions.Where(item =>
+                    !MeUpdateBuilder.CodePartitions.Contains(item.Name)))
+                {
+                    Assert.IsTrue(current.AsSpan((int)partition.Offset, (int)partition.Size)
+                        .SequenceEqual(updated.AsSpan((int)partition.Offset, (int)partition.Size)));
+                }
+                // Mixing code partitions from different versions is refused.
+                code["NFTP"] = code["FTPR"];
+                Assert.ThrowsExactly<InvalidDataException>(() => MeUpdateBuilder.Build(current, code));
+                return;
+            }
+        }
+        Assert.Inconclusive("no compatible ME donor pair found");
+    }
+
+    [TestMethod]
+    public void EngineUpdateLibraryBuildsAnEmbeddedMeUpdate()
+    {
+        const string dataset = @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_extracted_2026-12-18\images";
+        if (!Directory.Exists(dataset)) Assert.Inconclusive("dataset not available");
+        MeUpdatePackage package = EngineUpdateLibrary.MePackages.Single();
+        foreach (string file in Directory.GetFiles(dataset, "*.bin").Take(20))
+        {
+            byte[] source = File.ReadAllBytes(file);
+            BiosImage bios = BiosImageLoader.Analyze(source);
+            IntelEngineFirmwareReport report = IntelEngineFirmwareInspector.Inspect(source, bios.Regions);
+            if (report.Family != IntelEngineFirmwareFamily.ManagementEngine || report.Version is not { } version ||
+                !version.StartsWith("9.", StringComparison.Ordinal) || version == package.Version) continue;
+            FlashRegion region = bios.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+            byte[] current = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            byte[] updated;
+            try
+            {
+                updated = EngineUpdateLibrary.BuildMeUpdate(current, package);
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+            IntelEngineFirmwareReport updatedReport = IntelEngineFirmwareInspector.InspectRegion(updated, 0);
+            Assert.AreEqual(package.Version, updatedReport.Version);
+            Assert.IsTrue(IntelEngineRegionVerifier.Verify(updated).Valid);
+            return;
+        }
+        Assert.Inconclusive("no compatible ME base image found");
+    }
+
+    [TestMethod]
     public async Task EngineUpdateLibraryBuildsAnEmbeddedSpsUpdate()
     {
         byte[] current = await ReadSpsFixtureRegionAsync();

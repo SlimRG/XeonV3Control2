@@ -51,7 +51,7 @@ public static class IntelEngineRegionVerifier
 
     // Same check as me_cleaner.py:247-264: the RSA-decrypted signature must end
     // with the SHA-256 of the manifest header and body.
-    private static bool VerifyManifestSignature(ReadOnlySpan<byte> region, int ftpr)
+    internal static bool VerifyManifestSignature(ReadOnlySpan<byte> region, int ftpr)
     {
         const int headerBytes = 0x80, keyBytes = 0x100;
         if (ftpr < 0 || ftpr > region.Length - (headerBytes + keyBytes + 4 + keyBytes)) return false;

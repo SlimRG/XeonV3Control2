@@ -3,10 +3,14 @@ namespace XeonV3Control.Core;
 /// <summary>An Engine update package embedded in the application.</summary>
 public sealed record EngineUpdatePackage(string Family, string Version, string OprResource, string RecResource);
 
+/// <summary>An ME 9.x update package made of the donor code partitions.</summary>
+public sealed record MeUpdatePackage(string Family, string Version, string FtprResource,
+    string NftpResource, string MdmvResource);
+
 /// <summary>
 /// Firmware images shipped with the application for Engine updates. Only Intel
 /// code partitions are embedded: the board configuration partitions (MFS, MFSB,
-/// SCA, ASAP for SPS) always stay with the board.
+/// SCA, ASAP for SPS; MFS, NV*, GLUT, EFFS, FCRS for ME) always stay with the board.
 /// </summary>
 public static class EngineUpdateLibrary
 {
@@ -15,6 +19,14 @@ public static class EngineUpdateLibrary
         new("SPS", "3.1.3.121",
             "XeonV3Control.Core.Firmware.Engine.SPS.03.01.03.121_GR_PRD_OPR.bin",
             "XeonV3Control.Core.Firmware.Engine.SPS.03.01.03.121_GR_PRD_REC.bin")
+    ]);
+
+    public static IReadOnlyList<MeUpdatePackage> MePackages { get; } = Array.AsReadOnly<MeUpdatePackage>(
+    [
+        new("ME", "9.1.40.1000",
+            "XeonV3Control.Core.Firmware.Engine.ME.9.1.40.1000_FTPR.bin",
+            "XeonV3Control.Core.Firmware.Engine.ME.9.1.40.1000_NFTP.bin",
+            "XeonV3Control.Core.Firmware.Engine.ME.9.1.40.1000_MDMV.bin")
     ]);
 
     public static byte[] Load(string resourceName)
@@ -37,5 +49,23 @@ public static class EngineUpdateLibrary
             throw new ArgumentException("The package is not an SPS update.", nameof(package));
         }
         return SpsUpdateBuilder.Build(current, Load(package.OprResource), Load(package.RecResource), token);
+    }
+
+    /// <summary>Builds a verified ME region from the current one and an embedded package.</summary>
+    public static byte[] BuildMeUpdate(ReadOnlySpan<byte> current, MeUpdatePackage package,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        if (package.Family != "ME")
+        {
+            throw new ArgumentException("The package is not an ME update.", nameof(package));
+        }
+        var code = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+        {
+            ["FTPR"] = Load(package.FtprResource),
+            ["NFTP"] = Load(package.NftpResource),
+            ["MDMV"] = Load(package.MdmvResource)
+        };
+        return MeUpdateBuilder.Build(current, code, token);
     }
 }
