@@ -163,12 +163,12 @@ static int DrawGopQr(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const uint8_t *
     size_t screenHeight = gop->Mode->Info->VerticalResolution;
     if (screenWidth == 0 || screenHeight == 0) return 0;
 
-    // Four-module quiet zone, scaled to about a quarter of the screen height.
+    // Four-module quiet zone at the smallest still readable module size.
     const int quiet = 4;
     int total = count + quiet * 2;
-    int scale = (int)((screenHeight / 4) / (size_t)total);
-    if (scale < 2) scale = 2;
-    if (scale > 3) scale = 3;
+    int scale = 2;
+    if ((size_t)total * (size_t)scale + 8 > screenHeight ||
+        (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
     if ((size_t)total * (size_t)scale + 8 > screenHeight ||
         (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
     size_t dimension = (size_t)total * (size_t)scale;

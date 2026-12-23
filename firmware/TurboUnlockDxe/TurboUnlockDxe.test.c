@@ -513,22 +513,28 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
     return EFI_SUCCESS;
 }
 
-static GOP_PIXEL mockPixels[512 * 512];
+static GOP_PIXEL badgePixels[32 * 36];
+static GOP_PIXEL qrPixels[512 * 512];
 static const GOP_PIXEL backdrop = {12, 34, 56, 0};
 static EFI_HANDLE graphicsHandles[] = {&useGop, &blits};
 static size_t badgeBlits, qrBlits;
 
 static EFI_STATUS EFIAPI AllocateBadge(uint32_t type, size_t size, void **buffer)
 {
-    assert(type == BootServicesData && size <= sizeof(mockPixels));
-    *buffer = mockPixels;
+    assert(type == BootServicesData);
+    if (size == sizeof(badgePixels)) {
+        *buffer = badgePixels;
+        return EFI_SUCCESS;
+    }
+    assert(size <= sizeof(qrPixels));
+    *buffer = qrPixels;
     return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI FreeBadge(void *buffer)
 {
     if (buffer == graphicsHandles) ++freedHandleLists;
-    else assert(buffer == mockPixels);
+    else assert(buffer == badgePixels || buffer == qrPixels);
     return EFI_SUCCESS;
 }
 
@@ -536,18 +542,19 @@ static EFI_STATUS EFIAPI BlitBadge(GOP *gop, GOP_PIXEL *pixels, uint32_t operati
     size_t dx, size_t dy, size_t width, size_t height, size_t stride)
 {
     (void)gop;
-    assert(pixels == mockPixels && stride == width * sizeof(GOP_PIXEL));
+    assert(stride == width * sizeof(GOP_PIXEL));
     if (operation == GopVideoToBltBuffer) {
-        assert(badgeBlits == 0 && width == 32 && height == 36 && sx == 756 && sy == 12 && dx == 0 && dy == 0);
+        assert(pixels == badgePixels && badgeBlits == 0 && width == 32 && height == 36 &&
+            sx == 756 && sy == 12 && dx == 0 && dy == 0);
         for (size_t i = 0; i < width * height; ++i) pixels[i] = backdrop;
         ++badgeBlits;
-    } else if (width == 32 && height == 36) {
-        assert(badgeBlits == 1 && dx == 756 && dy == 12 && sx == 0 && sy == 0);
+    } else if (pixels == badgePixels) {
+        assert(badgeBlits == 1 && width == 32 && height == 36 && dx == 756 && dy == 12 && sx == 0 && sy == 0);
         assert(memcmp(&pixels[0], &backdrop, sizeof(backdrop)) == 0 && pixels[18 * width + 15].Red == 255);
         ++badgeBlits;
     } else {
         // The diagnostic QR is square, drawn at the left margin.
-        assert(width == height && width > 21 && dx == dy && sx == 0 && sy == 0);
+        assert(pixels == qrPixels && width == height && width > 21 && dx == dy && sx == 0 && sy == 0);
         ++qrBlits;
     }
     ++blits;
@@ -776,7 +783,7 @@ static void TestSetup(void)
     savedSettings.Values.Enabled = 0;
     savedSettings.Values.Display = DisplayCompact;
     Boot(1);
-    GOP_PIXEL rim = mockPixels[18 * 32];
+    GOP_PIXEL rim = badgePixels[18 * 32];
     assert(row > 0 && stall == 0 && blits == 3 && qrBlits == 1 && rim.Red != 0 && rim.Red == rim.Green && rim.Red == rim.Blue);
 
     Reset(1);

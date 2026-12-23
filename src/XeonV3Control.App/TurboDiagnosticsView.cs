@@ -86,7 +86,7 @@ public sealed partial class MainWindow
             stream.Seek(0);
             var bitmap = new BitmapImage();
             bitmap.SetSource(stream);
-            return new Image { Source = bitmap, Width = 200, Height = 200, Stretch = Stretch.Uniform };
+            return new Image { Source = bitmap, Width = 160, Height = 160, Stretch = Stretch.Uniform };
         }
         catch (Exception failure)
         {
