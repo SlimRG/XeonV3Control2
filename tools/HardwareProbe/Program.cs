@@ -75,6 +75,11 @@ if (args is ["--vccin"])
     return ReadVccin();
 }
 
+if (args is ["--me-clean-check"])
+{
+    return CheckMeClean();
+}
+
 if (args is ["--fansensors"])
 {
     try
@@ -575,6 +580,39 @@ static ulong PollMailbox(ThrottleStopDriver driver)
         if ((response & (1UL << 63)) == 0) return response;
     }
     return response;
+}
+
+static int CheckMeClean()
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
+        using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
+        FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
+        BiosImage image = BiosImageLoader.Analyze(snapshot.Data);
+        FlashRegion region = image.Regions.First(item => item.Kind == FlashRegionKind.ME && item.WithinImage);
+        ReadOnlySpan<byte> engine = snapshot.Data.AsSpan((int)region.Offset, (int)region.Length);
+        IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(engine, timeout.Token);
+        IntelEngineVerification current = IntelEngineRegionVerifier.Verify(engine, timeout.Token);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            RegionStart = $"0x{region.Offset:X8}",
+            RegionLength = region.Length,
+            CurrentValid = current.Valid,
+            CurrentFamily = current.Report.Family.ToString(),
+            CurrentVersion = current.Report.Version,
+            CurrentIssues = current.Issues,
+            CanWrite = plan.CanWrite,
+            PlanIssues = plan.Issues,
+            TargetLength = plan.Target.Length
+        }, ProbePolicy.JsonOptions));
+        return plan.CanWrite ? ProbePolicy.SuccessExitCode : ProbePolicy.FailureExitCode;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"{error.GetType().Name} 0x{error.HResult:X8}: {error.Message}");
+        return ProbePolicy.FailureExitCode;
+    }
 }
 
 static int ReadVccin()
