@@ -98,7 +98,7 @@
 
 ### 5. Чтение платформы 
 
-- [ ] **NUMA/COD/Early Snoop (31–32).** Отчёт из образа/железа, затем матрица local/remote bandwidth+latency; менять топологию только после доказательств.
+- [x] **NUMA/COD/Early Snoop (31–32).** Отчёт собран без правок проекта, топология проверена экспериментом на стенде. Образ: Numa=Enable (IntelSetup+0x10E0), COD Enable=Auto (0x116E), Early Snoop=Auto (0x1171), Home Dir Snoop IVT-OSB=Auto (0x17CD). Железо до: 2 узла x36 CPU, SLIT [[10,21],[21,10]], bandwidth local 19.1/24.5, remote 7.2/8.1 GB/s; latency chase local 187/125, remote 263/195 ns (с оговоркой про TLB). Эксперименты (с полными SPI-бэкапами): COD=Enable -> 4 узла x18, SLIT [[10,11,21,21]...], bandwidth local-кластер 21-25, cross-cluster/remote ~14.5 GB/s, latency intra-socket ~110-118, remote-socket 157-172 ns; затем Early Snoop=Enable поверх COD - матрицы совпали с COD-only в пределах шума (режимы взаимоисключающие). Решение по цифрам: явного выигрыша нет, топология возвращена в Auto/Auto записью бэкапа (2 узла, XV3BootDiag в норме). Временные бенчмарки лежат вне репозитория (%TEMP%\opencode\numa-bench).
 - [ ] **Память (33–34, 40, 42–45, 135).** Read-only инвентарь каналов, частоты, таймингов; никакой ручной правки до отдельного решения.
 - [ ] **BitLocker-предполётная проверка (102)** перед прошивкой: шифрован / нет / неизвестно.
 
