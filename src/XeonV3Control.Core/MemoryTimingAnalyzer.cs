@@ -1,11 +1,16 @@
 namespace XeonV3Control.Core;
 
+/// <summary>Report of a NUMA/COD/Snoop topology found in a firmware image.</summary>
+public sealed record NumaTopologyReport(
+    string Numa, string CodEnable, string EarlySnoop, string HomeDirSnoopIvtStyle,
+    bool CanPatch, string Reason);
+
 /// <summary>One memory-related HII question found in an image.</summary>
 public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, string Prompt, string StoreName,
     ushort Offset, bool TimingOverride, bool Suppressed = false, bool GrayedOut = false, bool Disabled = false,
     int SuppressExpressionOffset = 0, int SuppressExpressionLength = 0,
     bool SuppressIsSingleEqIdVal = false, Guid FileGuid = default, int FileOffset = 0,
-    ushort SuppressQuestionId = 0, int Width = 1)
+    ushort SuppressQuestionId = 0, int Width = 1, byte[]? Image = null)
 {
     /// <summary>The firmware hides the control behind a suppress, gray-out or disable scope.</summary>
     public bool Hidden => Suppressed || GrayedOut || Disabled;
@@ -13,6 +18,35 @@ public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, strin
     /// <summary>The SuppressIf condition is one EqIdVal that still references a real question.</summary>
     public bool SuppressPatchable => Suppressed && SuppressExpressionLength == 6 &&
         SuppressIsSingleEqIdVal && SuppressQuestionId != 0xFFFF;
+
+    /// <summary>Value read from the AMI NVAR store, or "n/a" when unavailable.</summary>
+    public string ValueText
+    {
+        get
+        {
+            if (Image is null || Image.Length == 0) return "n/a";
+            try
+            {
+                BiosImage bios = BiosImageLoader.Analyze(Image, cancellationToken: default);
+                IReadOnlyDictionary<string, byte[]> variables = AmiNvram.ReadVariables(Image, bios);
+                if (!variables.TryGetValue(StoreName, out byte[]? store) ||
+                    Offset + Width > store.Length)
+                {
+                    return "n/a";
+                }
+                uint raw = 0;
+                for (int index = 0; index < Width; ++index)
+                    raw |= (uint)store[Offset + index] << (8 * index);
+                return raw.ToString();
+            }
+            catch (Exception)
+            {
+                return "n/a";
+            }
+        }
+    }
+
+
 }
 
 /// <summary>Read-only inventory of memory timing controls in a BIOS image.</summary>
@@ -49,7 +83,7 @@ public static class MemoryTimingAnalyzer
                 question.Offset, timingOverride, question.Suppressed, question.GrayedOut, question.Disabled,
                 question.SuppressExpressionOffset, question.SuppressExpressionLength,
                 question.SuppressIsSingleEqIdVal, question.FileGuid, question.FileOffset,
-                question.SuppressQuestionId, question.Width));
+                question.SuppressQuestionId, question.Width, image.ToArray()));
         }
 
         var findings = new List<string>();
