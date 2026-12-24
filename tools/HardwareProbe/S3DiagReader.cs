@@ -48,7 +48,14 @@ internal static class S3DiagReader
     internal static S3DiagReading Read(ThrottleStopDriver driver)
     {
         (ulong address, ulong token) = ReadVariablePointer();
-        byte[] page = new byte[PageWordCount * 4];
+        int pageBytes = PageWordCount * 4;
+        if (!IsReadableRam(address, pageBytes))
+        {
+            throw new InvalidDataException(
+                string.Create(CultureInfo.InvariantCulture,
+                    $"XV3S3Diag address 0x{address:X} is not inside an installed RAM range."));
+        }
+        byte[] page = new byte[pageBytes];
         for (int word = 0; word < PageWordCount; ++word)
         {
             uint value = driver.ReadPhysicalDword(address + (uint)(word * 4));
@@ -137,6 +144,68 @@ internal static class S3DiagReader
         names.TryGetValue(code, out string? name)
             ? name
             : string.Create(CultureInfo.InvariantCulture, $"0x{code:X2}");
+
+    private static bool IsReadableRam(ulong address, int length)
+    {
+        byte[]? table = ReadSmbiosTable();
+        if (table is null || length <= 0) return false;
+        int offset = 0;
+        while (offset + 4 <= table.Length)
+        {
+            byte type = table[offset];
+            int structureLength = table[offset + 1];
+            if (structureLength < 4 || offset + structureLength > table.Length) return false;
+            if (type == 127) break;
+            if (type == 19)
+            {
+                if (structureLength < 0x0F) return false;
+                uint start32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 4));
+                uint end32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 8));
+                ulong start;
+                ulong endExclusive;
+                if (start32 == 0xFFFFFFFFU || end32 == 0xFFFFFFFFU)
+                {
+                    if (start32 != 0xFFFFFFFFU || end32 != 0xFFFFFFFFU || structureLength < 0x1F)
+                        return false;
+                    start = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + 0x0F));
+                    ulong inclusiveEnd = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + 0x17));
+                    if (inclusiveEnd < start) return false;
+                    endExclusive = inclusiveEnd == ulong.MaxValue ? ulong.MaxValue : inclusiveEnd + 1;
+                }
+                else
+                {
+                    if (end32 < start32) return false;
+                    start = (ulong)start32 << 10;
+                    endExclusive = ((ulong)end32 + 1) << 10;
+                }
+                if (address >= start && address <= endExclusive &&
+                    (ulong)length <= endExclusive - address)
+                {
+                    return true;
+                }
+            }
+
+            int next = offset + structureLength;
+            while (next + 1 < table.Length && (table[next] != 0 || table[next + 1] != 0)) ++next;
+            if (next + 1 >= table.Length) return false;
+            offset = next + 2;
+        }
+        return false;
+    }
+
+    private static byte[]? ReadSmbiosTable()
+    {
+        const uint providerRsmb = 0x52534D42; // "RSMB"
+        uint size = GetSystemFirmwareTable(providerRsmb, 0, null, 0);
+        if (size <= 8) return null;
+        byte[] buffer = new byte[size];
+        uint written = GetSystemFirmwareTable(providerRsmb, 0, buffer, size);
+        if (written <= 8) return null;
+        int declared = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(4));
+        int available = (int)Math.Min(written, size) - 8;
+        if (declared <= 0 || declared > available) return null;
+        return buffer.AsSpan(8, declared).ToArray();
+    }
 
     private static (ulong Address, ulong Token) ReadVariablePointer()
     {
@@ -249,6 +318,9 @@ internal static class S3DiagReader
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFirmwareEnvironmentVariable(
         string name, string guid, byte[] buffer, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetSystemFirmwareTable(uint provider, uint table, byte[]? buffer, uint size);
 }
 
 internal sealed record FanSensorsReading(

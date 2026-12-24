@@ -1144,15 +1144,18 @@ public static class SecureBootInspector
 
     private static string NormalizeNameString(string value)
     {
-        string normalized = value.Normalize(NormalizationForm.FormKC);
-        var mapped = new StringBuilder(normalized.Length);
-        foreach (Rune rune in normalized.EnumerateRunes())
+        // RFC 4518 §2.2 Map step runs before Unicode normalization: remove
+        // Default_Ignorable_Code_Point and map non-ASCII spaces to U+0020.
+        var mapped = new StringBuilder(value.Length);
+        foreach (Rune rune in value.EnumerateRunes())
         {
-            // RFC 4518 §2.2: map Default_Ignorable_Code_Point characters to nothing.
-            if (IsIgnorableForName(rune.Value)) continue;
-            mapped.Append(rune.ToString());
+            int codePoint = rune.Value;
+            if (IsIgnorableForName(codePoint)) continue;
+            if (IsNonAsciiSpace(codePoint)) mapped.Append(' ');
+            else mapped.Append(rune.ToString());
         }
-        string lower = UnicodeCaseFolding.Fold(mapped.ToString())
+        string normalized = mapped.ToString().Normalize(NormalizationForm.FormKC);
+        string lower = UnicodeCaseFolding.Fold(normalized)
             .Normalize(NormalizationForm.FormKC).Normalize(NormalizationForm.FormC);
         var result = new StringBuilder(lower.Length);
         bool pendingSpace = false;
@@ -1173,10 +1176,11 @@ public static class SecureBootInspector
         return result.ToString();
     }
 
-    // RFC 4518 §2.2 / RFC 3454 §B.1: Default_Ignorable_Code_Point (including U+00AD).
+    // RFC 4518 §2.2 / RFC 3454 §B.1: Default_Ignorable_Code_Point and B.1 mappings.
     private static bool IsIgnorableForName(int codePoint) =>
         codePoint == 0x00AD || codePoint == 0x034F || codePoint == 0x061C ||
         codePoint == 0x115F || codePoint == 0x1160 || codePoint == 0x17B4 || codePoint == 0x17B5 ||
+        codePoint == 0x1806 ||
         (codePoint >= 0x180B && codePoint <= 0x180F) ||
         (codePoint >= 0x200B && codePoint <= 0x200F) ||
         (codePoint >= 0x202A && codePoint <= 0x202E) ||
@@ -1186,6 +1190,12 @@ public static class SecureBootInspector
         (codePoint >= 0x1BCA0 && codePoint <= 0x1BCA3) ||
         (codePoint >= 0x1D173 && codePoint <= 0x1D17A) ||
         (codePoint >= 0xE0000 && codePoint <= 0xE0FFF);
+
+    // RFC 3454 §C.1.2 non-ASCII space characters map to ASCII space.
+    private static bool IsNonAsciiSpace(int codePoint) =>
+        codePoint == 0x00A0 || codePoint == 0x1680 ||
+        (codePoint >= 0x2000 && codePoint <= 0x200B) ||
+        codePoint == 0x202F || codePoint == 0x205F || codePoint == 0x3000;
 
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {
