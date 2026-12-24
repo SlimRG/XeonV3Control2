@@ -1,9 +1,77 @@
 namespace XeonV3Control.Core;
 
-/// <summary>Report of a NUMA/COD/Snoop topology found in a firmware image.</summary>
-public sealed record NumaTopologyReport(
-    string Numa, string CodEnable, string EarlySnoop, string HomeDirSnoopIvtStyle,
-    bool CanPatch, string Reason);
+/// <summary>Read-only inventory of memory timing controls in a BIOS image.</summary>
+public sealed record MemoryTimingReport(bool TimingOverridePresent,
+    IReadOnlyList<MemoryTimingControl> Controls, IReadOnlyList<string> Findings);
+
+/// <summary>
+/// Locates the memory timing controls of an image. The firmware usually already
+/// contains the "Memory Timings & Voltage Override" menu but hides it; this
+/// analysis only reports what exists and never writes firmware bytes.
+/// </summary>
+public static class MemoryTimingAnalyzer
+{
+    private static readonly string[] Prompts =
+    [
+        "Memory Frequency", "Command Timing", "Memory Timings", "Timing Override",
+        "CAS Latency", "Refresh Rate", "tCL", "tRFC", "tRAS", "tRP", "tRCD", "tWR", "tRRD",
+        "tFAW", "tWTR", "tRTP", "tREFI", "DRAM Timing"
+    ];
+
+    public static MemoryTimingReport Analyze(ReadOnlySpan<byte> image, CancellationToken token = default)
+    {
+        IfrAuditReport audit = IfrAuditor.Audit(image, token);
+        var controls = new List<MemoryTimingControl>();
+        foreach (IfrQuestionAudit question in audit.Questions)
+        {
+            token.ThrowIfCancellationRequested();
+            bool match = Prompts.Any(prompt =>
+                question.Prompt.Contains(prompt, StringComparison.OrdinalIgnoreCase));
+            if (!match) continue;
+            bool timingOverride = question.Prompt.Contains("Timing", StringComparison.OrdinalIgnoreCase) &&
+                question.Prompt.Contains("Override", StringComparison.OrdinalIgnoreCase);
+            controls.Add(new(question.FormId, question.QuestionId, question.Prompt, question.StoreName,
+                question.Offset, timingOverride, question.Suppressed, question.GrayedOut, question.Disabled,
+                question.SuppressExpressionOffset, question.SuppressExpressionLength,
+                question.SuppressIsSingleEqIdVal, question.FileGuid, question.FileOffset,
+                question.SuppressQuestionId, question.Width));
+        }
+
+        var findings = new List<string>();
+        bool present = controls.Any(control => control.TimingOverride);
+        if (!present)
+        {
+            findings.Add("No memory timing override control is exposed by this firmware.");
+            if (controls.Count != 0)
+            {
+                findings.Add("Individual memory timing controls are present without a timing override menu.");
+            }
+        }
+        else if (controls.Where(control => control.TimingOverride).All(control => control.Hidden))
+        {
+            findings.Add("The memory timing override control exists but is hidden (suppress/grayout/disable).");
+            if (controls.Where(control => control.TimingOverride).All(control => control.SuppressPatchable))
+            {
+                findings.Add("The SuppressIf condition is a single EqIdVal and can be neutralized in place.");
+            }
+        }
+        foreach (var group in controls.Where(control => control.TimingOverride)
+            .GroupBy(control => (control.FormId, control.QuestionId)))
+        {
+            if (group.Count() > 1)
+            {
+                findings.Add($"The timing override question 0x{group.Key.QuestionId:X} is duplicated in form 0x{group.Key.FormId:X}.");
+            }
+        }
+        foreach (var group in controls.GroupBy(control => control.Offset)
+            .Where(group => group.Select(control => control.Prompt).Distinct().Count() > 1))
+        {
+            findings.Add($"Several controls share the IntelSetup offset 0x{group.Key:X}: " +
+                string.Join(", ", group.Select(control => control.Prompt).Distinct()));
+        }
+        return new(present, controls, findings);
+    }
+}
 
 /// <summary>One memory-related HII question found in an image.</summary>
 public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, string Prompt, string StoreName,
@@ -44,80 +112,5 @@ public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, strin
                 return "n/a";
             }
         }
-    }
-
-
-}
-
-/// <summary>Read-only inventory of memory timing controls in a BIOS image.</summary>
-public sealed record MemoryTimingReport(bool TimingOverridePresent,
-    IReadOnlyList<MemoryTimingControl> Controls, IReadOnlyList<string> Findings);
-
-/// <summary>
-/// Locates the memory timing controls of an image. The firmware usually already
-/// contains the "Memory Timings &amp; Voltage Override" menu but hides it; this
-/// analysis only reports what exists and never writes firmware bytes.
-/// </summary>
-public static class MemoryTimingAnalyzer
-{
-    private static readonly string[] Prompts =
-    [
-        "Memory Frequency", "Command Timing", "Memory Timings", "Timing Override",
-        "CAS Latency", "Refresh Rate", "tCL", "tRFC", "tRAS", "tRP", "tRCD", "tWR", "tRRD",
-        "tFAW", "tWTR", "tRTP", "tREFI", "DRAM Timing"
-    ];
-
-    public static MemoryTimingReport Analyze(ReadOnlySpan<byte> image, CancellationToken token = default)
-    {
-        IfrAuditReport audit = IfrAuditor.Audit(image, token);
-        var controls = new List<MemoryTimingControl>();
-        foreach (IfrQuestionAudit question in audit.Questions)
-        {
-            token.ThrowIfCancellationRequested();
-            bool match = Prompts.Any(prompt =>
-                question.Prompt.Contains(prompt, StringComparison.OrdinalIgnoreCase));
-            if (!match) continue;
-            bool timingOverride = question.Prompt.Contains("Timing", StringComparison.OrdinalIgnoreCase) &&
-                question.Prompt.Contains("Override", StringComparison.OrdinalIgnoreCase);
-            controls.Add(new(question.FormId, question.QuestionId, question.Prompt, question.StoreName,
-                question.Offset, timingOverride, question.Suppressed, question.GrayedOut, question.Disabled,
-                question.SuppressExpressionOffset, question.SuppressExpressionLength,
-                question.SuppressIsSingleEqIdVal, question.FileGuid, question.FileOffset,
-                question.SuppressQuestionId, question.Width, image.ToArray()));
-        }
-
-        var findings = new List<string>();
-        bool present = controls.Any(control => control.TimingOverride);
-        if (!present)
-        {
-            findings.Add("No memory timing override control is exposed by this firmware.");
-            if (controls.Count != 0)
-            {
-                findings.Add("Individual memory timing controls are present without a timing override menu.");
-            }
-        }
-        else if (controls.Where(control => control.TimingOverride).All(control => control.Hidden))
-        {
-            findings.Add("The memory timing override control exists but is hidden (suppress/grayout/disable).");
-            if (controls.Where(control => control.TimingOverride).All(control => control.SuppressPatchable))
-            {
-                findings.Add("The SuppressIf condition is a single EqIdVal and can be neutralized in place.");
-            }
-        }
-        foreach (var group in controls.Where(control => control.TimingOverride)
-            .GroupBy(control => (control.FormId, control.QuestionId)))
-        {
-            if (group.Count() > 1)
-            {
-                findings.Add($"The timing override question 0x{group.Key.QuestionId:X} is duplicated in form 0x{group.Key.FormId:X}.");
-            }
-        }
-        foreach (var group in controls.GroupBy(control => control.Offset)
-            .Where(group => group.Select(control => control.Prompt).Distinct().Count() > 1))
-        {
-            findings.Add($"Several controls share the IntelSetup offset 0x{group.Key:X}: " +
-                string.Join(", ", group.Select(control => control.Prompt).Distinct()));
-        }
-        return new(present, controls, findings);
     }
 }
