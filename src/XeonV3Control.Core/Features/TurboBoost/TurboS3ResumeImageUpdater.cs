@@ -454,7 +454,10 @@ public static class TurboS3ResumeImageUpdater
             }
         }
         else RestorePad(volume, layout);
-        if (IdentifyLayout(volume, enable, layout.Volume) != layout)
+        Layout? verified = IdentifyLayout(volume, enable, layout.Volume);
+        if (verified is null || (enable ? verified != layout :
+                verified.Volume != layout.Volume || verified.Pad != layout.Pad ||
+                verified.End != layout.End || verified.Digest != layout.Digest))
             throw new InvalidDataException(OperationError.S3LayoutUnstable);
         candidate.CopyTo(bytes);
     }

@@ -140,6 +140,44 @@ public sealed class TurboS3ResumeImageUpdaterTests
     }
 
     [TestMethod]
+    public async Task RelocatedTemplateInstallsIntoErasedPadAndRestoresCleanly()
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        byte[] prepared = TurboBoostSetupImageUpdater.Apply(source,
+            TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
+        string preparedHash = BiosImageLoader.Analyze(prepared).Sha256;
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("s3-reloc-test-");
+        try
+        {
+            string input = Path.Combine(directory.FullName, "prepared.bin");
+            await File.WriteAllBytesAsync(input, prepared);
+            string unlockedPath = Path.Combine(directory.FullName, "unlocked.bin");
+            BiosImage unlocked = await TurboBoostUnlockImageUpdater.InstallFileAsync(
+                input, unlockedPath, preparedHash, profile);
+            Assert.AreEqual(TurboS3ResumeState.Available, unlocked.TurboS3Resume);
+
+            string installedPath = Path.Combine(directory.FullName, "installed.bin");
+            BiosImage installed = await TurboS3ResumeImageUpdater.SetEnabledFileAsync(
+                unlockedPath, installedPath, unlocked.Sha256, true, default, preferRelocated: true);
+            Assert.AreEqual(TurboS3ResumeState.Installed, installed.TurboS3Resume);
+            Assert.AreEqual(TurboS3ResumeBlock.Installed, TurboS3ResumeImageUpdater.Diagnose(
+                await File.ReadAllBytesAsync(installedPath), installed, preferRelocated: true));
+
+            string removedPath = Path.Combine(directory.FullName, "removed.bin");
+            BiosImage removed = await TurboS3ResumeImageUpdater.SetEnabledFileAsync(
+                installedPath, removedPath, installed.Sha256, false, default, preferRelocated: true);
+            Assert.AreEqual(TurboS3ResumeState.Available, removed.TurboS3Resume);
+            Assert.AreEqual(unlocked.Sha256, removed.Sha256);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void PadHeaderAcceptsLargestAlignedU24Length()
     {
         byte[] header = TurboS3ResumeImageUpdater.PadHeader(0xFFFFF8);

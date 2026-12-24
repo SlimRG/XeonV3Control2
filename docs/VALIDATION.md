@@ -8,6 +8,7 @@
 
 - `py patches/test_apply_last_zip.py` — тесты инфраструктуры обновлений;
 - `python scripts/Run-Validation.py --native-only` — статическая проверка и все C-регрессии;
+- `python scripts/Run-Validation.py --native-only --verify-resources` или `python scripts/Verify-FirmwareResources.py` — пересборка локальных FFS (`SmartFan`, `TurboCheck`, `TurboUnlock`, `TurboS3Pei`, `TurboS3PeiReloc`) во временном каталоге и побайтовая сверка с встроенными ресурсами; `--rebuild smartfan|check|unlock|s3pei|s3pei-reloc` обновляет встроенные ресурсы;
 - `python scripts/Validate-Static.py` должен завершиться успешно до managed build: он проверяет parity локализаций, XAML, отсутствие boot-logo mutation и операций CMOS, Stage-60 write-surface и ABI PEI/DXE;
 - `dotnet test tests/XeonV3Control.Tests/XeonV3Control.Tests.csproj -c Release` на Windows x64 с SDK из `global.json`;
 - `scripts/Build-Release.ps1` должен собрать ровно один `XeonV3Control2.exe` во временном каталоге и установить его в `publish`. Если Windows блокирует замену, проверенный кандидат сохраняется отдельно с путём в сообщении об ошибке;

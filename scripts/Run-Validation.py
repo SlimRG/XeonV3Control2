@@ -68,7 +68,8 @@ def validation_lock():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--rebuild', action='append', choices=('check', 'unlock'), default=[])
+    p.add_argument('--rebuild', action='append', choices=('smartfan', 'check', 'unlock', 's3pei', 's3pei-reloc'), default=[])
+    p.add_argument('--verify-resources', action='store_true', help='Rebuild local firmware FFS in a temporary directory and compare with embedded resources')
     p.add_argument('--native-only', action='store_true', help='Run static and native tests only; no Windows release')
     a = p.parse_args()
     if not a.native_only and os.name != 'nt':
@@ -80,7 +81,7 @@ def main():
             raise RuntimeError('Administrator rights required for WinUI tests (Windows error 740). Start the updated apply_last_zip.py and confirm UAC. No build or install was started.')
         pwsh = tool('pwsh'); tool('dotnet')
         print('[PREFLIGHT PASS] Elevated Windows process; UI tests remain mandatory.', flush=True)
-    if a.rebuild:
+    if a.rebuild or a.verify_resources:
         lld = tool('lld-link')
     started = time.monotonic()
     os.environ['XEON_VALIDATION_PYTHON'] = sys.executable
@@ -95,7 +96,16 @@ def main():
         if not drivers:
             print('[SKIP] UEFI rebuild: using the existing embedded resources', flush=True)
         for index, driver in enumerate(drivers, 1):
-            run(f'UEFI {index}/{len(drivers)} {driver}', sys.executable, ROOT/'firmware/TurboCheckDxe/build_driver.py', '--driver', driver, '--clang', clang, '--lld-link', lld, '--output-dir', temp/driver)
+            if driver in ('s3pei', 's3pei-reloc'):
+                command = [sys.executable, ROOT/'firmware/TurboS3Pei/build_peim.py']
+                if driver == 's3pei-reloc':
+                    command.append('--reloc')
+                run(f'UEFI {index}/{len(drivers)} {driver}', *command)
+            else:
+                run(f'UEFI {index}/{len(drivers)} {driver}', sys.executable, ROOT/'firmware/TurboCheckDxe/build_driver.py', '--driver', driver, '--clang', clang, '--lld-link', lld, '--output-dir', temp/driver)
+        if a.verify_resources:
+            run('Embedded firmware resource verification', sys.executable, ROOT/'scripts/Verify-FirmwareResources.py',
+                '--clang', clang, '--lld-link', lld)
         print(f'[3/{total}] Native C regression tests', flush=True)
         native_tests(clang, temp)
         if not a.native_only:

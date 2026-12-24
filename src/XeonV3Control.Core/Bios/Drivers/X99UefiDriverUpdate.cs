@@ -347,8 +347,7 @@ internal static class X99UefiDriverUpdateCatalog
     internal static byte[] LoadCandidate(string id)
     {
         X99UefiDriverCandidate candidate = GetCandidate(id);
-        string resourceName = typeof(X99UefiDriverUpdateCatalog).Namespace + "." +
-            CandidateResourceFolder + "." + candidate.ResourceFile;
+        string resourceName = EmbeddedResourceNames.File(CandidateResourceFolder, candidate.ResourceFile);
         using Stream stream = typeof(X99UefiDriverUpdateCatalog).Assembly.GetManifestResourceStream(resourceName)
             ?? throw new InvalidDataException(OperationError.UefiDriverUpdateCatalog);
         if (candidate.Size <= 0 || candidate.Size > UefiDriverInspectionPolicy.MaximumFfsFileBytes)
