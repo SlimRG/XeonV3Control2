@@ -854,5 +854,54 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(save.Contains("TpmRouteFixPackage", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public void RamPageUsesGatedInventoryAndActiveImageUnlockWithoutDirectFlash()
+    {
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "RamView.cs");
+        string view = File.ReadAllText(viewPath);
+        StringAssert.Contains(view, "ShowMemoryInventory(image);");
+        StringAssert.Contains(view, "ShowMemoryTimings(source, image, report);");
+        StringAssert.Contains(view, "ShowNumaTopology(image);");
+        StringAssert.Contains(view, "ShowMemoryUnlock(source, image, report);");
+        StringAssert.Contains(view, "ShowMemoryStability();");
+        StringAssert.Contains(view, "MemoryBoardGate.Evaluate(image, X99HostProbe.IsX99Host())");
+        StringAssert.Contains(view, "RamInventoryTitle");
+        StringAssert.Contains(view, "RamTimingsTitle");
+        StringAssert.Contains(view, "RamTrainedTimingsUnavailable");
+        StringAssert.Contains(view, "RamSpdLiveRead");
+        StringAssert.Contains(view, "ThrottleStopDriver.OpenForSmbus(token)");
+        StringAssert.Contains(view, "SmbusSpdReader.ReadAll(driver, token)");
+        StringAssert.Contains(view, "MemoryTimingUnlock.PrepareFileAsync(image, destination, token)");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.RamTimingUnlock");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Ram);");
+        StringAssert.Contains(view, "UiOperationKind.PreparingRamTimingUnlock");
+        StringAssert.Contains(view, "UiOperationKind.ReadingMemorySpd");
+
+        Assert.IsFalse(view.Contains("SystemFileSaveDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("File.WriteAllBytes", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashUnlockedRamAsync", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("X99SpiFlasher", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashBios", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("MemoryTimingUnlock.Apply", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("ContentDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TextBox", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("NumberBox", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("Slider", StringComparison.Ordinal));
+
+        string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
+        string main = File.ReadAllText(mainPath);
+        StringAssert.Contains(main,
+            "if (operationKind is UiOperationKind.PreparingRamTimingUnlock or UiOperationKind.ReadingMemorySpd)");
+        StringAssert.Contains(main, "RamResults.Children.Clear();");
+        Assert.IsFalse(main.Contains("FlashingRamImage", StringComparison.Ordinal));
+
+        string sessionPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SessionLifetime.cs");
+        StringAssert.Contains(File.ReadAllText(sessionPath),
+            "TemporaryBiosArtifact.RamTimingUnlock => ApplicationIdentity.RamTimingUnlockArtifactPrefix");
+        string identityPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "ApplicationIdentity.cs");
+        StringAssert.Contains(File.ReadAllText(identityPath),
+            "RamTimingUnlockArtifactPrefix = \"ram-timing-unlock\"");
+    }
+
 }
 

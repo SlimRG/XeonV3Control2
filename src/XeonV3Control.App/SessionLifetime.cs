@@ -20,7 +20,8 @@ internal enum TemporaryBiosArtifact
     TurboCheckRemoval,
     TurboBoostPrepared,
     TurboBoostUnlock,
-    NumaTopologyProfile
+    NumaTopologyProfile,
+    RamTimingUnlock
 }
 
 public sealed class SessionLifetime : IDisposable
@@ -110,6 +111,7 @@ public sealed class SessionLifetime : IDisposable
             TemporaryBiosArtifact.TurboBoostPrepared => ApplicationIdentity.TurboBoostPreparedArtifactPrefix,
             TemporaryBiosArtifact.TurboBoostUnlock => ApplicationIdentity.TurboBoostUnlockArtifactPrefix,
             TemporaryBiosArtifact.NumaTopologyProfile => ApplicationIdentity.NumaTopologyProfileArtifactPrefix,
+            TemporaryBiosArtifact.RamTimingUnlock => ApplicationIdentity.RamTimingUnlockArtifactPrefix,
             _ => throw new ArgumentOutOfRangeException(nameof(artifact))
         };
         return Path.Combine(directory,

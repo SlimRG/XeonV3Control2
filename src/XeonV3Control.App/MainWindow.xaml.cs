@@ -86,13 +86,14 @@ public sealed partial class MainWindow : Window
         FlashingCleanedIntelMe,
         PreparingTurboBoost,
         PreparingNumaTopology,
+        PreparingRamTimingUnlock,
+        ReadingMemorySpd,
         InstallingTurboBoostUnlock,
         MeasuringTurboBoostComparison,
         TuningUndervolt,
         UpdatingTurboCheckDriver,
         SavingImage,
-        FlashingImage,
-        FlashingRamImage
+        FlashingImage
     }
 
 
@@ -1027,12 +1028,14 @@ public sealed partial class MainWindow : Window
         IntelMeResults.Children.Clear();
         TpmResults.Children.Clear();
         SaveResults.Children.Clear();
+        RamResults.Children.Clear();
         SecureBootIssueHost.Children.Clear();
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
         IntelMeNoticeBar.IsOpen = false;
         TpmNoticeBar.IsOpen = false;
+        RamNoticeBar.IsOpen = false;
         NavigateTo(WorkspacePage.Source);
         ApplyImageAvailabilityState();
         StatusBar.IsOpen = false;
@@ -1628,7 +1631,6 @@ public sealed partial class MainWindow : Window
         Progress.IsIndeterminate = operationKind is not (
             UiOperationKind.Dumping or UiOperationKind.FlashingImage or UiOperationKind.FlashingIntelEngine or
             UiOperationKind.FlashingCleanedIntelMe or
-            UiOperationKind.FlashingRamImage or
             UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
@@ -1749,7 +1751,7 @@ public sealed partial class MainWindow : Window
             SetNotice(IntelMeNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind == UiOperationKind.FlashingRamImage)
+        if (operationKind is UiOperationKind.PreparingRamTimingUnlock or UiOperationKind.ReadingMemorySpd)
         {
             SetNotice(RamNoticeBar, title, message, severity);
             return;
@@ -1944,12 +1946,14 @@ public sealed partial class MainWindow : Window
         IntelMeResults.Children.Clear();
         TpmResults.Children.Clear();
         SaveResults.Children.Clear();
+        RamResults.Children.Clear();
         SecureBootIssueHost.Children.Clear();
         SecureBootNoticeBar.IsOpen = false;
         TurboBoostNoticeBar.IsOpen = false;
         PersonalizationNoticeBar.IsOpen = false;
         TpmNoticeBar.IsOpen = false;
         SaveNoticeBar.IsOpen = false;
+        RamNoticeBar.IsOpen = false;
 
         var summary = Card(Results, text["Summary"]);
         AddRow(summary, text["Source"], ImageSourceDisplayName(activeSource.Value));

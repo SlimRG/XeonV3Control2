@@ -37,6 +37,59 @@ public static class MemoryTimingUnlock
 
     public static byte[] Apply(ReadOnlySpan<byte> image, CancellationToken token = default)
     {
+        byte[] output = ApplyInternal(image, out _, out _, token);
+        return output;
+    }
+
+    public static async Task<BiosImage> PrepareFileAsync(BiosImage verifiedSystemImage, string destination,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(verifiedSystemImage);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+
+        byte[] source = await BiosImageLoader.ReadVerifiedBytesAsync(verifiedSystemImage, token).ConfigureAwait(false);
+        BiosImage before = BiosImageLoader.Analyze(source, cancellationToken: token);
+        BiosImageLoader.EnsureValidBiosImage(before);
+        if (before.Kind != ImageKind.IntelSpiImage || before.Issues.Count != 0)
+        {
+            throw new InvalidDataException(OperationError.MemoryTimingUnlockUnsupported);
+        }
+
+        byte[] output = ApplyInternal(source, out int fileOffset, out int fileSize, token);
+        if (output.Length != source.Length || fileOffset < 0 || fileSize <= 0 ||
+            fileOffset > source.Length - fileSize)
+        {
+            throw new InvalidDataException(OperationError.OutputVerification);
+        }
+        // The unlock is authorized to change only the exact module FFS that holds the
+        // timing control. Verify every byte outside that range independently.
+        if (!source.AsSpan(0, fileOffset).SequenceEqual(output.AsSpan(0, fileOffset)) ||
+            !source.AsSpan(fileOffset + fileSize).SequenceEqual(output.AsSpan(fileOffset + fileSize)))
+        {
+            throw new InvalidDataException(OperationError.OutputVerification);
+        }
+
+        string fullDestination = Path.GetFullPath(destination);
+        BiosImage result = BiosImageLoader.Analyze(output, fullDestination, token);
+        BiosImageLoader.EnsureValidBiosImage(result);
+        if (result.Kind != ImageKind.IntelSpiImage || result.Issues.Count != 0 ||
+            !before.Volumes.SequenceEqual(result.Volumes) || !before.Regions.SequenceEqual(result.Regions) ||
+            !before.TurboBoostUnlock.Microcodes.SequenceEqual(result.TurboBoostUnlock.Microcodes) ||
+            !before.TurboBoostUnlock.Modules.Select(module => module.FfsSha256)
+                .SequenceEqual(result.TurboBoostUnlock.Modules.Select(module => module.FfsSha256)))
+        {
+            throw new InvalidDataException(OperationError.OutputVerification);
+        }
+
+        await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(fullDestination, output, token).ConfigureAwait(false);
+        return result;
+    }
+
+    private static byte[] ApplyInternal(ReadOnlySpan<byte> image, out int moduleOffset, out int moduleSize,
+        CancellationToken token)
+    {
+        moduleOffset = 0;
+        moduleSize = 0;
         MemoryTimingUnlockPlan plan = Plan(image, token);
         if (!plan.CanApply) throw new InvalidDataException(plan.Reason);
         BiosImage bios = BiosImageLoader.Analyze(image, cancellationToken: token);
@@ -47,7 +100,9 @@ public static class MemoryTimingUnlock
         {
             throw new InvalidDataException("The timing module was not found exactly once.");
         }
-        ReadOnlySpan<byte> ffs = image.Slice((int)located.File.Offset, (int)located.File.Size);
+        moduleOffset = (int)located.File.Offset;
+        moduleSize = checked((int)located.File.Size);
+        ReadOnlySpan<byte> ffs = image.Slice(moduleOffset, moduleSize);
         if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(ffs, token,
             out byte[] expanded, out _, out _, out _))
         {
@@ -92,7 +147,7 @@ public static class MemoryTimingUnlock
         }
 
         byte[] output = image.ToArray();
-        replacement.CopyTo(output, (int)located.File.Offset);
+        replacement.CopyTo(output, moduleOffset);
         BiosImageLoader.EnsureValidBiosImage(BiosImageLoader.Analyze(output, cancellationToken: token));
         return output;
     }

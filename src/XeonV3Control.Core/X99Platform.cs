@@ -43,6 +43,39 @@ public static class X99Platform
         WellsburgLpcDeviceId8D44 or
         WellsburgLpcDeviceId8D47;
 
+    /// <summary>Wellsburg/C610 SMBus host controller (PCI 0:31.3) constants.</summary>
+    public static class Smbus
+    {
+        public const int BusNumber = 0;
+        public const int DeviceNumber = 31;
+        public const int FunctionNumber = 3;
+        public const uint VendorDeviceRegister = 0x00;
+        public const uint IoBarRegister = 0x20;
+        public const uint HostConfigRegister = 0x40;
+        public const uint IoBarIoSpaceFlag = 1u;
+        public const uint IoBarBaseMask = ~0x1Fu;
+        public const uint MaximumIoBase = 0xFFE0u;
+        public const byte HostConfigEnable = 1 << 0;
+        public const uint WellsburgSmbusDeviceId8D22 = 0x8D228086u;
+        public const uint WellsburgSmbusDeviceId8D7D = 0x8D7D8086u;
+        public const uint WellsburgSmbusDeviceId8D7E = 0x8D7E8086u;
+        public const uint WellsburgSmbusDeviceId8D7F = 0x8D7F8086u;
+        public const int RegisterWindowBytes = 0x20;
+        public const byte FirstSpdAddress = 0x50;
+        public const byte LastSpdAddress = 0x57;
+        public const int Ddr3SpdBytes = 256;
+        public const int Ddr4SpdBytes = 512;
+        public const int Ddr4PageBytes = 256;
+        public const byte FirstDdr4PageSelectAddress = 0x36;
+        public const byte Ddr4PageSelectCount = 2;
+
+        public static bool IsSupportedDeviceId(uint vendorDeviceId) => vendorDeviceId is
+            WellsburgSmbusDeviceId8D22 or
+            WellsburgSmbusDeviceId8D7D or
+            WellsburgSmbusDeviceId8D7E or
+            WellsburgSmbusDeviceId8D7F;
+    }
+
     public static class Spi
     {
         public const int HardwareStatusRegister = 0x04;

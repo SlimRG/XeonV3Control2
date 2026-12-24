@@ -25,6 +25,8 @@ public static class OperationError
     public const string SpiCycleError = nameof(SpiCycleError);
     public const string SpiStatusClearFailed = nameof(SpiStatusClearFailed);
     public const string ReadUnavailable = nameof(ReadUnavailable);
+    public const string SmbusUnavailable = nameof(SmbusUnavailable);
+    public const string MemoryTimingUnlockUnsupported = nameof(MemoryTimingUnlockUnsupported);
     public const string WriteProtected = nameof(WriteProtected);
     public const string FlashProtectionStateChanged = nameof(FlashProtectionStateChanged);
     public const string FlashEraseSizeUnsupported = nameof(FlashEraseSizeUnsupported);
