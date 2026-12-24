@@ -634,25 +634,27 @@ static _Alignas(S3_DIAG_PAGE_SIZE) uint8_t mS3DiagPage[S3_DIAG_PAGE_SIZE];
 /* Reserve the ACPI NVS stage page for the resume PEIM and publish its
  * address. Called only when S3 resume is fully configured, so a page is
  * armed exactly on the boots that may enter sleep. */
-static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime);
+static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime);
 
 
 #include "AmiCpuS3.h"
 
-static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
+static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime);
+
+static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 {
-    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    if (runtime == NULL || runtime->SetVariable == NULL) return 1;
     uint64_t address;
 #ifdef TURBO_UNLOCK_TEST
     (void)boot;
     address = (uintptr_t)mS3DiagPage;
 #else
-    if (boot == NULL || boot->AllocatePages == NULL) return;
+    if (boot == NULL || boot->AllocatePages == NULL) return 0;
     address = S3_DIAG_FIXED_ADDRESS;
     if (boot->AllocatePages(AllocateAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS) {
         address = UINT32_MAX;
         if (boot->AllocatePages(AllocateMaxAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS ||
-            address > UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)) return;
+            address > UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)) return 0;
     }
 #endif
     uint8_t *page = (void *)(uintptr_t)address;
@@ -660,16 +662,21 @@ static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
     for (size_t i = 0; i < sizeof(S3_DIAG_MAGIC) - 1; ++i) page[i] = (uint8_t)S3_DIAG_MAGIC[i];
     if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES, sizeof(address), &address)
         != EFI_SUCCESS) {
-        /* The page stays valid at its fixed address; only the published pointer is lost. */
-        mS3Status = S3Variable;
+        /* Do not leave a previous boot's pointer published. */
+        (void)ClearS3Diag(runtime);
+        return 0;
     }
+    return 1;
 }
 
-static void ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
+static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
 {
-    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    if (runtime == NULL || runtime->SetVariable == NULL) return 1;
     /* Drop a previous boot's page pointer when this boot did not arm S3. */
-    (void)runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL);
+    if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL) == EFI_SUCCESS) return 1;
+    uint64_t zero = 0;
+    return runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
+        sizeof(zero), &zero) == EFI_SUCCESS;
 }
 
 static CHAR16 *Append(CHAR16 *line, const char *value)
@@ -1067,8 +1074,9 @@ static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
 {
     PrepareS3(event, context);
     EFI_SYSTEM_TABLE *system = context;
-    if (mS3Status != S3Configured && system != NULL)
-        ClearS3Diag(system->RuntimeServices);
+    if (mS3Status != S3Configured && system != NULL &&
+        !ClearS3Diag(system->RuntimeServices))
+        mS3Status = S3Variable;
     if (mSetupForm == NULL) return;
     const char *s3 = mSetupBoot.Values.Enabled ? S3StatusText() : "skipped";
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {

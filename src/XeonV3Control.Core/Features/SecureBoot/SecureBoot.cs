@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using SharpCompress.Compressors.LZMA;
 
@@ -671,7 +672,7 @@ public static class SecureBootInspector
 
     private static bool LooksLikeBootloaderDevelopmentCertificate(X509Certificate2 certificate)
     {
-        if (!certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData) ||
+        if (!SelfIssued(certificate) ||
             !HasCertificateAuthorityConstraint(certificate) ||
             !HasCodeSigningEnhancedKeyUsage(certificate) ||
             VerifySelfSignature(certificate, certificate.SignatureAlgorithm.Value ?? string.Empty) !=
@@ -854,7 +855,7 @@ public static class SecureBootInspector
                     {
                         continue;
                     }
-                    string subject = Convert.ToHexString(item.Value.SubjectName.RawData);
+                    string subject = CanonicalName(item.Value.SubjectName.RawData);
                     if (!issuersBySubject.TryGetValue(subject, out List<string>? candidates))
                     {
                         candidates = [];
@@ -952,7 +953,7 @@ public static class SecureBootInspector
                         return false;
                     }
                     X509Certificate2 current = parsed[currentHash];
-                    string issuer = Convert.ToHexString(current.IssuerName.RawData);
+                    string issuer = CanonicalName(current.IssuerName.RawData);
                     if (!issuersBySubject.TryGetValue(issuer, out List<string>? candidates))
                     {
                         return false;
@@ -1091,7 +1092,67 @@ public static class SecureBootInspector
     }
 
     private static bool SelfIssued(X509Certificate2 certificate) =>
-        certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);
+        string.Equals(CanonicalName(certificate.SubjectName.RawData),
+            CanonicalName(certificate.IssuerName.RawData), StringComparison.Ordinal);
+
+    // RFC 5280 §7.1: equivalent names may use different string types or RDN order.
+    private static string CanonicalName(ReadOnlyMemory<byte> raw)
+    {
+        try
+        {
+            AsnReader reader = new(raw, AsnEncodingRules.DER);
+            AsnReader sequence = reader.ReadSequence();
+            var name = new StringBuilder();
+            while (sequence.HasData)
+            {
+                AsnReader rdn = sequence.ReadSetOf();
+                var attributes = new List<string>();
+                while (rdn.HasData)
+                {
+                    AsnReader atv = rdn.ReadSequence();
+                    string oid = atv.ReadObjectIdentifier();
+                    attributes.Add(oid + "=" + NormalizeNameValue(atv));
+                }
+                attributes.Sort(StringComparer.Ordinal);
+                name.Append('{').AppendJoin(',', attributes).Append('}');
+            }
+            if (reader.HasData) throw new AsnContentException();
+            return name.ToString();
+        }
+        catch (AsnContentException)
+        {
+            return "raw:" + Convert.ToHexString(raw.Span);
+        }
+    }
+
+    private static string NormalizeNameValue(AsnReader reader)
+    {
+        Asn1Tag tag = reader.PeekTag();
+        int tagValue = tag.TagValue;
+        if (tag.TagClass == TagClass.Universal &&
+            tagValue is 12 or 18 or 19 or 20 or 22 or 26 or 28 or 30)
+        {
+            string value = reader.ReadCharacterString((UniversalTagNumber)tagValue);
+            var normalized = new StringBuilder(value.Length);
+            bool pendingSpace = false;
+            foreach (char character in value.Normalize(NormalizationForm.FormKC))
+            {
+                if (char.IsWhiteSpace(character))
+                {
+                    pendingSpace = normalized.Length > 0;
+                    continue;
+                }
+                if (pendingSpace)
+                {
+                    normalized.Append(' ');
+                    pendingSpace = false;
+                }
+                normalized.Append(char.ToUpperInvariant(character));
+            }
+            return normalized.ToString();
+        }
+        return "raw:" + Convert.ToHexString(reader.ReadEncodedValue().Span);
+    }
 
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {

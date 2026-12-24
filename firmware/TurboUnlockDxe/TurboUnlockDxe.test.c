@@ -58,7 +58,7 @@ static EFI_EVENT_NOTIFY notify;
 static char output[10][640];
 static EFI_EVENT_NOTIFY notifyEndOfDxe;
 static int nativeS3, skipEndOfDxe, rejectEndOfDxe;
-static int useVariables, variablePresent, rejectVariableWrite, useGop;
+static int useVariables, variablePresent, rejectVariableWrite, rejectDiagWrite, useGop;
 static size_t variableStoredSize; /* 0: the full record */
 static size_t variableReads, variableWrites, blits, textBadges, freedHandleLists, diagArmed, diagCleared;
 static S3_TABLE_DUMP savedTableDump;
@@ -483,6 +483,7 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         return EFI_SUCCESS;
     }
     if (name == mS3DiagName) {
+        if (rejectDiagWrite) return EFI_DEVICE_ERROR;
         if (size == 0 && data == NULL && attributes == 0) {
             assert(guid == &mS3DiagGuid);
             ++diagCleared;
@@ -646,7 +647,7 @@ static void Reset(size_t count)
     allocatedPages = freedPages = 0;
     failPageAt = SIZE_MAX;
     skipEndOfDxe = rejectEndOfDxe = 0;
-    useVariables = variablePresent = rejectVariableWrite = useGop = 0;
+    useVariables = variablePresent = rejectVariableWrite = rejectDiagWrite = useGop = 0;
     variableStoredSize = 0;
     variableReads = variableWrites = blits = 0;
     badgeBlits = qrBlits = 0;
@@ -2293,7 +2294,7 @@ int main(void)
     assert(nvs->Entries[2][6].Index == MSR_FLEX_RATIO && (nvs->Entries[2][6].Value & OC_LOCK) != 0);
 
     static const S3_STATUS failures[] = {S3DataRange, S3TableRange, S3Apic, S3SocketSetup, S3SocketSetup,
-        S3RowFormat, S3TableRange, S3TableRange, S3Allocation, S3Capacity};
+        S3RowFormat, S3TableRange, S3TableRange, S3Allocation, S3Capacity, S3Variable};
     for (size_t failure = 0; failure < sizeof(failures) / sizeof(failures[0]); ++failure) {
         SetupNativeS3();
         if (failure == 0) nvsAddress = 0x1000;
@@ -2325,11 +2326,19 @@ int main(void)
                 table->Length = table->AllocatedSize / sizeof(S3_MSR_ENTRY);
             }
         }
+        if (failure == 10) {
+            DeleteS3Records(&nvs->Post[2], 1, 3);
+            nvs->Post[0].AllocatedSize = nvs->Post[0].Length * sizeof(S3_MSR_ENTRY);
+            nvs->Post[2].AllocatedSize = nvs->Post[2].Length * sizeof(S3_MSR_ENTRY);
+            useVariables = 1;
+            rejectDiagWrite = 1;
+        }
         uint8_t original[sizeof(*nvs)];
         memcpy(original, nvs, sizeof(*nvs));
         Boot(1);
         assert(mS3Status == failures[failure] && strstr(output[6], S3StatusText()) != NULL);
         assert(memcmp(original, nvs, sizeof(*nvs)) == 0);
+        if (failure == 10) assert(allocatedPages > 0 && freedPages == allocatedPages && diagArmed == 0);
         if (failure != 3 && failure != 4) assert(cpus[0].Writes == 3 && cpus[1].Writes == 3);
     }
     SetupNativeS3();

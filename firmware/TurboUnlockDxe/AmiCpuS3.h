@@ -537,22 +537,23 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
                     mS3Status = S3SocketSetup;
                     int configured = ApplySockets(mp, &mS3Topology);
                     if (configured) {
-                        UpdateS3Records(&mS3Topology, &plan);
-                        mS3Status = S3Configured;
-                        ArmS3Diag(boot, system->RuntimeServices);
-                        /* Variables survive S3; the NVS page region past the
-                           stage bytes is reused by platform code. */
-                        if (system->RuntimeServices != NULL &&
-                            system->RuntimeServices->SetVariable != NULL) {
-                            mS3TableDump.SetupMode = mSetupBoot.Values.Undervolt;
-                            mS3TableDump.SetupSa = mSetupBoot.Values.Reserved;
-                            for (size_t slot = 0; slot < MAX_SOCKETS; ++slot)
-                                mS3TableDump.ProfileSa[slot] = mUvConfig.Entries[slot].Reserved;
-                            system->RuntimeServices->SetVariable(mS3TableName, &mS3TableGuid,
-                                EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                                EFI_VARIABLE_RUNTIME_ACCESS,
-                                sizeof(mS3TableDump), &mS3TableDump);
-                        }
+                        if (ArmS3Diag(boot, system->RuntimeServices)) {
+                            UpdateS3Records(&mS3Topology, &plan);
+                            mS3Status = S3Configured;
+                            /* Variables survive S3; the NVS page region past the
+                               stage bytes is reused by platform code. */
+                            if (system->RuntimeServices != NULL &&
+                                system->RuntimeServices->SetVariable != NULL) {
+                                mS3TableDump.SetupMode = mSetupBoot.Values.Undervolt;
+                                mS3TableDump.SetupSa = mSetupBoot.Values.Reserved;
+                                for (size_t slot = 0; slot < MAX_SOCKETS; ++slot)
+                                    mS3TableDump.ProfileSa[slot] = mUvConfig.Entries[slot].Reserved;
+                                system->RuntimeServices->SetVariable(mS3TableName, &mS3TableGuid,
+                                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                                    EFI_VARIABLE_RUNTIME_ACCESS,
+                                    sizeof(mS3TableDump), &mS3TableDump);
+                            }
+                        } else mS3Status = S3Variable;
                     }
                 }
                 if (mS3Status != S3Configured) {
