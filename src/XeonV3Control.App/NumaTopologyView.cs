@@ -25,15 +25,12 @@ public sealed partial class MainWindow
 
     private async Task RenderNumaProfileAsync(StackPanel topology, BiosImage image)
     {
-        bool systemDump = IsVerifiedNumaSource(image);
-
         NumaTopologyReport? report = null;
         int packages = 0;
         try
         {
             byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(image);
-            if (systemDump)
-                packages = await Task.Run(ReadNumaPackageCount);
+            packages = await Task.Run(ReadNumaPackageCount);
             report = await Task.Run(() => NumaTopologyProfile.Inspect(bytes, image, packages));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -53,14 +50,15 @@ public sealed partial class MainWindow
             report?.HomeSnoop is not null)
             topology.Children.Add(Label(text["NumaTopologyDefaults"]));
 
-        bool canPrepare = systemDump && report is { CanPrepare: true } &&
+        bool fullImage = image.Kind == ImageKind.IntelSpiImage && image.Issues.Count == 0;
+        bool canPrepare = fullImage && report is { CanPrepare: true } &&
             NumaTopologyProfile.SupportsPackageCount(packages);
         bool singleSocket = report?.Profile == NumaTopologyProfileKind.SingleSocket;
         string status = report switch
         {
             { Configured: true, Profile: NumaTopologyProfileKind.SingleSocket } => "NumaTopologyConfiguredSingle",
             { Configured: true } => "NumaTopologyConfigured",
-            _ when !systemDump => "NumaTopologySystemDump",
+            _ when !fullImage => "NumaTopologySystemDump",
             _ when canPrepare && singleSocket => "NumaTopologyNoteSingle",
             _ when canPrepare => "NumaTopologyNote",
             _ when report is { StoredSettings: true, Profile: null } => "NumaTopologyPackageCount",
@@ -94,8 +92,7 @@ public sealed partial class MainWindow
     }
 
     private bool IsVerifiedNumaSource(BiosImage image) =>
-        ReferenceEquals(activeImage, image) && activeSource == ImageSourceKind.FullSpi &&
-        activeDumpRegions.Any(region => region is { Kind: FlashRegionKind.BIOS, Readable: true });
+        ReferenceEquals(activeImage, image) && image.Kind == ImageKind.IntelSpiImage && image.Issues.Count == 0;
 
     private static int ReadNumaPackageCount()
     {

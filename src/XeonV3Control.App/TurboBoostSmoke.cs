@@ -58,11 +58,12 @@ public sealed partial class MainWindow
         var technicalLabels = TurboTabElements().OfType<TextBlock>().Select(label => label.Text).ToHashSet();
         if (!technicalLabels.Contains(text["NumaTopologyTitle"]) ||
             !technicalLabels.Contains(text["NumaTopologyEarlySnoop"]) ||
-            (!technicalLabels.Contains(text["NumaTopologySystemDump"]) &&
-             !technicalLabels.Contains(text["NumaTopologyConfigured"])) ||
-            TurboTabElements().OfType<Button>().Any(button => Equals(button.Content, text["NumaTopologyApply"])))
+            !technicalLabels.Contains(text["NumaTopologyUnsupported"]) ||
+            TurboTabElements().OfType<Button>().Any(button =>
+                Equals(button.Content, text["NumaTopologyApply"]) ||
+                Equals(button.Content, text["NumaTopologyApplySingle"])))
         {
-            throw new IOException("NUMA profile card is incomplete or allows preparation for an imported file.");
+            throw new IOException("NUMA profile card is incomplete or allows preparation without an active IntelSetup record.");
         }
         technical.IsExpanded = false;
         await Capture(TurboSettingsTab, "turbo-settings");
