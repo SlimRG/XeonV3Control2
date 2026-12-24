@@ -37,6 +37,7 @@ public sealed partial class MainWindow
 
         StackPanel flash = Card(SaveResults, text["FlashImage"]);
         flash.Children.Add(Notice(text["FlashWarningTitle"], text["FlashWarningMessage"], InfoBarSeverity.Warning));
+        AddRow(flash, text["BitLockerStatusTitle"], BitLockerStatusText(BitLockerReader.Check()));
         var flashButton = new Button
         {
             Content = text["FlashImageButton"],
@@ -124,6 +125,7 @@ public sealed partial class MainWindow
         WorkspacePage flashPage = currentPage;
         byte[] target;
         BiosImage targetImage;
+        BitLockerProtectionStatus bitLocker = BitLockerProtectionStatus.Unknown;
         try
         {
             // Re-read and re-analyze the exact bytes that will be handed to the flasher.
@@ -138,6 +140,8 @@ public sealed partial class MainWindow
             {
                 throw new InvalidDataException(OperationError.TurboCheckDriverUnsafeVersion);
             }
+
+            bitLocker = await Task.Run(() => BitLockerReader.Check());
         }
         catch (Exception error)
         {
@@ -161,6 +165,11 @@ public sealed partial class MainWindow
         if (TurboBoostUnlockImageUpdater.InstalledDriverVersion(targetImage) is { Length: > 0 } unlockVersion)
         {
             AddRow(content, text["TurboBoostUnlockInstalledVariant"], unlockVersion);
+        }
+        AddRow(content, text["BitLockerStatusTitle"], BitLockerStatusText(bitLocker));
+        if (bitLocker == BitLockerProtectionStatus.Encrypted)
+        {
+            content.Children.Add(Notice(text["BitLockerWarningTitle"], text["BitLockerWarningMessage"], InfoBarSeverity.Warning));
         }
 
         var dialog = new ContentDialog
@@ -196,4 +205,11 @@ public sealed partial class MainWindow
                 InfoBarSeverity.Success);
         }, UiOperationKind.FlashingImage);
     }
+
+    private string BitLockerStatusText(BitLockerProtectionStatus status) => status switch
+    {
+        BitLockerProtectionStatus.Encrypted => text["BitLockerEncrypted"],
+        BitLockerProtectionStatus.NotEncrypted => text["BitLockerNotEncrypted"],
+        _ => text["BitLockerUnknown"]
+    };
 }

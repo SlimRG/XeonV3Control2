@@ -1040,5 +1040,11 @@
   "PreparingRamTimingUnlock": "Подготовка разблокированного образа памяти…",
   "ReadingMemorySpd": "Чтение SPD памяти через SMBus…",
   "SmbusUnavailable": "Контроллер SMBus X99 недоступен или отключён; живое чтение SPD невозможно.",
-  "MemoryTimingUnlockUnsupported": "Для разблокировки таймингов памяти нужен проверенный полный образ Intel SPI."
+  "MemoryTimingUnlockUnsupported": "Для разблокировки таймингов памяти нужен проверенный полный образ Intel SPI.",
+  "BitLockerStatusTitle": "BitLocker",
+  "BitLockerEncrypted": "включено",
+  "BitLockerNotEncrypted": "выключено",
+  "BitLockerUnknown": "неизвестно",
+  "BitLockerWarningTitle": "BitLocker включён",
+  "BitLockerWarningMessage": "Прошивка может вызвать восстановление BitLocker. Приостановите или расшифруйте BitLocker перед прошивкой либо сохраните ключ восстановления."
 }

@@ -1040,5 +1040,11 @@
   "PreparingRamTimingUnlock": "Підготовка розблокованого образу пам'яті…",
   "ReadingMemorySpd": "Читання SPD пам'яті через SMBus…",
   "SmbusUnavailable": "Контролер SMBus X99 недоступний або вимкнений; живе читання SPD неможливе.",
-  "MemoryTimingUnlockUnsupported": "Для розблокування таймінгів пам'яті потрібен перевірений повний образ Intel SPI."
+  "MemoryTimingUnlockUnsupported": "Для розблокування таймінгів пам'яті потрібен перевірений повний образ Intel SPI.",
+  "BitLockerStatusTitle": "BitLocker",
+  "BitLockerEncrypted": "увімкнено",
+  "BitLockerNotEncrypted": "вимкнено",
+  "BitLockerUnknown": "невідомо",
+  "BitLockerWarningTitle": "BitLocker увімкнено",
+  "BitLockerWarningMessage": "Прошивка може спричинити відновлення BitLocker. Призупиніть або розшифруйте BitLocker перед прошивкою або збережіть ключ відновлення."
 }

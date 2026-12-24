@@ -903,5 +903,15 @@ public sealed class UiSourceContractTests
             "RamTimingUnlockArtifactPrefix = \"ram-timing-unlock\"");
     }
 
-}
 
+    [TestMethod]
+    public void FlashPreflightIncludesBitLockerStatus()
+    {
+        string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
+        string save = File.ReadAllText(savePath);
+        StringAssert.Contains(save, "BitLockerReader.Check()");
+        StringAssert.Contains(save, "BitLockerStatusTitle");
+        StringAssert.Contains(save, "BitLockerStatusText");
+        StringAssert.Contains(save, "BitLockerProtectionStatus");
+    }
+}

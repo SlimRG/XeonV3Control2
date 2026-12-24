@@ -1040,5 +1040,11 @@
   "PreparingRamTimingUnlock": "正在准备解锁的内存镜像…",
   "ReadingMemorySpd": "正在通过 SMBus 读取内存 SPD…",
   "SmbusUnavailable": "X99 SMBus 控制器不可用或已禁用；无法开始实时 SPD 读取。",
-  "MemoryTimingUnlockUnsupported": "解锁内存时序需要已验证的完整 Intel SPI 镜像。"
+  "MemoryTimingUnlockUnsupported": "解锁内存时序需要已验证的完整 Intel SPI 镜像。",
+  "BitLockerStatusTitle": "BitLocker",
+  "BitLockerEncrypted": "已启用",
+  "BitLockerNotEncrypted": "未启用",
+  "BitLockerUnknown": "未知",
+  "BitLockerWarningTitle": "BitLocker 已启用",
+  "BitLockerWarningMessage": "刷写固件可能触发 BitLocker 恢复。刷写前请暂停或解密 BitLocker，或保留恢复密钥。"
 }

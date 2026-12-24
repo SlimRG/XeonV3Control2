@@ -1040,5 +1040,11 @@
   "PreparingRamTimingUnlock": "Preparing unlocked memory image…",
   "ReadingMemorySpd": "Reading memory SPD via SMBus…",
   "SmbusUnavailable": "The X99 SMBus controller is unavailable or disabled; live SPD reading cannot start.",
-  "MemoryTimingUnlockUnsupported": "Memory timing unlock requires a verified full Intel SPI image."
+  "MemoryTimingUnlockUnsupported": "Memory timing unlock requires a verified full Intel SPI image.",
+  "BitLockerStatusTitle": "BitLocker",
+  "BitLockerEncrypted": "encrypted",
+  "BitLockerNotEncrypted": "not encrypted",
+  "BitLockerUnknown": "unknown",
+  "BitLockerWarningTitle": "BitLocker is enabled",
+  "BitLockerWarningMessage": "Flashing firmware can trigger BitLocker recovery. Suspend or decrypt BitLocker before flashing, or keep the recovery key available."
 }
