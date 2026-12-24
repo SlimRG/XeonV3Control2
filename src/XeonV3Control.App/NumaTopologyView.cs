@@ -32,9 +32,9 @@ public sealed partial class MainWindow
         try
         {
             byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(image);
-            report = await Task.Run(() => NumaTopologyProfile.Inspect(bytes, image));
-            if (systemDump && report.CanPrepare)
+            if (systemDump)
                 packages = await Task.Run(ReadNumaPackageCount);
+            report = await Task.Run(() => NumaTopologyProfile.Inspect(bytes, image, packages));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -53,14 +53,17 @@ public sealed partial class MainWindow
             report?.HomeSnoop is not null)
             topology.Children.Add(Label(text["NumaTopologyDefaults"]));
 
-        bool canPrepare = systemDump && report?.CanPrepare == true &&
+        bool canPrepare = systemDump && report is { CanPrepare: true } &&
             NumaTopologyProfile.SupportsPackageCount(packages);
+        bool singleSocket = report?.Profile == NumaTopologyProfileKind.SingleSocket;
         string status = report switch
         {
+            { Configured: true, Profile: NumaTopologyProfileKind.SingleSocket } => "NumaTopologyConfiguredSingle",
             { Configured: true } => "NumaTopologyConfigured",
             _ when !systemDump => "NumaTopologySystemDump",
+            _ when canPrepare && singleSocket => "NumaTopologyNoteSingle",
             _ when canPrepare => "NumaTopologyNote",
-            { CanPrepare: true } => "NumaTopologyMultiSocket",
+            _ when report is { StoredSettings: true, Profile: null } => "NumaTopologyPackageCount",
             _ => NumaTopologyProfile.Unsupported
         };
         topology.Children.Add(Label(text[status]));
@@ -69,7 +72,7 @@ public sealed partial class MainWindow
 
         var prepare = new Button
         {
-            Content = text["NumaTopologyApply"],
+            Content = text[singleSocket ? "NumaTopologyApplySingle" : "NumaTopologyApply"],
             HorizontalAlignment = HorizontalAlignment.Left
         };
         prepare.Click += async (_, _) =>
@@ -82,7 +85,9 @@ public sealed partial class MainWindow
                 BiosImage updated = await Task.Run(() => NumaTopologyProfile.PrepareFileAsync(
                     image, destination, ReadNumaPackageCount(), token), token);
                 ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
-                SetNotice(TurboBoostNoticeBar, text["Completed"], text["NumaTopologyConfigured"], InfoBarSeverity.Success);
+                SetNotice(TurboBoostNoticeBar, text["Completed"],
+                    text[singleSocket ? "NumaTopologyConfiguredSingle" : "NumaTopologyConfigured"],
+                    InfoBarSeverity.Success);
             }, UiOperationKind.PreparingNumaTopology);
         };
         topology.Children.Add(prepare);

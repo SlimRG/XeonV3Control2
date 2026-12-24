@@ -2,10 +2,17 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace XeonV3Control.Core;
 
-public sealed record NumaTopologyReport(string? Numa, string? Cod, string? EarlySnoop, string? HomeSnoop,
-    bool StoredSettings, bool Configured, bool CanPrepare);
+public enum NumaTopologyProfileKind
+{
+    SingleSocket,
+    MultiSocket
+}
 
-/// <summary>Reads IntelSetup and stages the multi-socket NUMA profile in a verified SPI image.</summary>
+public sealed record NumaTopologyReport(string? Numa, string? Cod, string? EarlySnoop, string? HomeSnoop,
+    bool StoredSettings, bool Configured, bool CanPrepare,
+    NumaTopologyProfileKind? Profile = null);
+
+/// <summary>Reads IntelSetup and stages the verified 1S or multi-socket NUMA profile in a full SPI image.</summary>
 public static class NumaTopologyProfile
 {
     public const string Unsupported = "NumaTopologyUnsupported";
@@ -15,38 +22,46 @@ public static class NumaTopologyProfile
 
     private static readonly string[] Prompts =
         ["Numa", "COD Enable", "Early Snoop", "Home Dir Snoop with IVT- Style OSB Enable"];
+    // Indexed by Prompt: Numa=Enable, COD=Disable, Early Snoop=Enable.
     private static readonly byte[] Desired = [1, 0, 1];
+    // A single socket has no inter-socket snoop path, so its profile preserves Early Snoop.
+    private static readonly NumaProfile SingleSocket = new(NumaTopologyProfileKind.SingleSocket, [0, 1]);
+    private static readonly NumaProfile MultiSocket = new(NumaTopologyProfileKind.MultiSocket, [0, 1, 2]);
     private sealed record Store(UefiFfsFileLocation File, int Offset, int Size);
+    private sealed record NumaProfile(NumaTopologyProfileKind Kind, int[] TargetPrompts);
     private sealed record Inspection(NumaTopologyReport Report, UefiFfsFileLocation? File, int[] Targets);
 
-    public static bool SupportsPackageCount(int physicalPackages) => physicalPackages is >= 2 and <= 4;
+    public static bool SupportsPackageCount(int physicalPackages) => physicalPackages is >= 1 and <= 4;
 
     public static NumaTopologyReport Inspect(ReadOnlySpan<byte> source, BiosImage image,
-        CancellationToken token = default) => InspectImage(source, image, token).Report;
+        int physicalPackages, CancellationToken token = default) =>
+        InspectImage(source, image, physicalPackages, token).Report;
 
     public static async Task<BiosImage> PrepareFileAsync(BiosImage verifiedSystemImage, string destination,
         int physicalPackages, CancellationToken token = default)
     {
-        if (!SupportsPackageCount(physicalPackages))
+        NumaProfile? profile = ProfileForPackages(physicalPackages);
+        if (profile is null)
             throw new InvalidDataException(Unsupported);
 
         byte[] source = await BiosImageLoader.ReadVerifiedBytesAsync(verifiedSystemImage, token).ConfigureAwait(false);
         BiosImage bios = BiosImageLoader.Analyze(source, cancellationToken: token);
         BiosImageLoader.EnsureValidBiosImage(bios);
-        Inspection before = InspectImage(source, bios, token);
+        Inspection before = InspectImage(source, bios, physicalPackages, token);
         if (!before.Report.CanPrepare || before.File is not { } file)
             throw new InvalidDataException(Unsupported);
 
         byte[] output = (byte[])source.Clone();
-        for (int index = 0; index < Desired.Length; index++)
-            output[before.Targets[index]] = Desired[index];
+        for (int position = 0; position < profile.TargetPrompts.Length; position++)
+            output[before.Targets[position]] = Desired[profile.TargetPrompts[position]];
         if (!UefiFfsChecksum.TryRecalculate(output.AsSpan(file.Offset, file.Size), file.HeaderSize))
             throw new InvalidDataException(OperationError.OutputVerification);
 
         BiosImage result = BiosImageLoader.Analyze(output, Path.GetFullPath(destination), token);
         BiosImageLoader.EnsureValidBiosImage(result);
-        Inspection after = InspectImage(output, result, token);
-        if (!after.Report.Configured || after.File != before.File ||
+        Inspection after = InspectImage(output, result, physicalPackages, token);
+        if (!after.Report.Configured || after.Report.Profile != profile.Kind ||
+            after.File != before.File ||
             !after.Targets.SequenceEqual(before.Targets) ||
             !bios.Volumes.SequenceEqual(result.Volumes) || !bios.Regions.SequenceEqual(result.Regions) ||
             !bios.TurboBoostUnlock.Microcodes.SequenceEqual(result.TurboBoostUnlock.Microcodes) ||
@@ -75,11 +90,20 @@ public static class NumaTopologyProfile
         return result;
     }
 
-    private static Inspection InspectImage(ReadOnlySpan<byte> source, BiosImage bios, CancellationToken token)
+    private static NumaProfile? ProfileForPackages(int physicalPackages) => physicalPackages switch
     {
+        1 => SingleSocket,
+        >= 2 and <= 4 => MultiSocket,
+        _ => null
+    };
+
+    private static Inspection InspectImage(ReadOnlySpan<byte> source, BiosImage bios, int physicalPackages,
+        CancellationToken token)
+    {
+        NumaProfile? profile = ProfileForPackages(physicalPackages);
         var questions = new (HiiSetupQuestion? Question, string? Label, byte Value)[Prompts.Length];
         if (!TryFindStore(source, bios, token, out Store? store, out bool storedSettings))
-            return new(new(null, null, null, null, false, false, false), null, []);
+            return new(new(null, null, null, null, false, false, false, profile?.Kind), null, []);
 
         IReadOnlyList<HiiSetupQuestion> all = AmiSetupPackageScanner.FindAll(source, bios, token);
         for (int index = 0; index < Prompts.Length; index++)
@@ -99,27 +123,53 @@ public static class NumaTopologyProfile
         }
 
         HiiSetupQuestion? first = questions[0].Question;
-        var targets = new List<int>(Desired.Length);
-        bool configured = storedSettings;
-        for (int index = 0; index < Desired.Length; index++)
+        var targets = new List<int>(profile?.TargetPrompts.Length ?? 0);
+        bool valid = storedSettings && profile is not null && first is not null;
+        bool configured = valid;
+        if (valid)
         {
-            var (question, label, value) = questions[index];
-            if (question is null || first is null || string.IsNullOrWhiteSpace(label) ||
-                question.FileGuid != first.FileGuid || question.FileOffset != first.FileOffset ||
-                question.FormSetGuid == Guid.Empty || question.FormSetGuid != first.FormSetGuid ||
-                !HasExpectedOption(question, Desired[index]))
+            foreach (int index in profile!.TargetPrompts)
             {
-                configured = false;
-                break;
+                var (question, label, value) = questions[index];
+                if (question is null || string.IsNullOrWhiteSpace(label) ||
+                    question.FileGuid != first!.FileGuid || question.FileOffset != first.FileOffset ||
+                    question.FormSetGuid == Guid.Empty || question.FormSetGuid != first.FormSetGuid ||
+                    !HasExpectedOption(question, Desired[index]))
+                {
+                    valid = false;
+                    break;
+                }
+                int target = store.Offset + question.Offset;
+                if (targets.Contains(target))
+                {
+                    valid = false;
+                    break;
+                }
+                targets.Add(target);
+                configured &= value == Desired[index];
             }
-            configured &= value == Desired[index];
-            targets.Add(store.Offset + question.Offset);
+            if (valid)
+            {
+                for (int index = 0; index < questions.Length; index++)
+                {
+                    if (profile.TargetPrompts.Contains(index)) continue;
+                    if (questions[index].Question is { } preserved &&
+                        targets.Contains(store.Offset + preserved.Offset))
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
         }
-        bool distinctTargets = targets.Count == Desired.Length && targets.Distinct().Count() == Desired.Length &&
-            (questions[3].Question is not { } home || !targets.Contains(store.Offset + home.Offset));
-        bool canPrepare = storedSettings && distinctTargets && !configured && IsInsideBios(store.File, bios);
+        if (!valid)
+        {
+            targets.Clear();
+            configured = false;
+        }
+        bool canPrepare = valid && !configured && storedSettings && IsInsideBios(store.File, bios);
         return new(new(questions[0].Label, questions[1].Label, questions[2].Label, questions[3].Label,
-            storedSettings, configured && distinctTargets, canPrepare), store.File, targets.ToArray());
+            storedSettings, configured, canPrepare, profile?.Kind), store.File, targets.ToArray());
     }
 
     private static bool HasExpectedOption(HiiSetupQuestion question, byte value)

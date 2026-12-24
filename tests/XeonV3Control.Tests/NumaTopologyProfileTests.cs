@@ -19,7 +19,7 @@ public sealed class NumaTopologyProfileTests
     {
         byte[] image = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
         BiosImage stock = BiosImageLoader.Analyze(image);
-        NumaTopologyReport defaults = NumaTopologyProfile.Inspect(image, stock);
+        NumaTopologyReport defaults = NumaTopologyProfile.Inspect(image, stock, 2);
         Assert.IsFalse(defaults.StoredSettings);
         Assert.IsFalse(defaults.CanPrepare);
         Assert.AreEqual("Auto", defaults.Cod);
@@ -34,19 +34,21 @@ public sealed class NumaTopologyProfileTests
             string destination = Path.Combine(folder, "profile.bin");
             await File.WriteAllBytesAsync(source, image);
             BiosImage bios = await BiosImageLoader.LoadValidatedAsync(source);
-            NumaTopologyReport before = NumaTopologyProfile.Inspect(image, bios);
+            NumaTopologyReport before = NumaTopologyProfile.Inspect(image, bios, 2);
             Assert.AreEqual("Disable", before.Numa);
             Assert.AreEqual("Enable", before.Cod);
             Assert.AreEqual("Disable", before.EarlySnoop);
             Assert.IsTrue(before.StoredSettings);
             Assert.IsTrue(before.CanPrepare);
+            Assert.AreEqual(NumaTopologyProfileKind.MultiSocket, before.Profile);
 
-            foreach (int packages in new[] { 0, 1, 5 })
+            foreach (int packages in new[] { 0, 5 })
             {
                 await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
                     NumaTopologyProfile.PrepareFileAsync(bios, destination, packages));
                 Assert.IsFalse(File.Exists(destination));
             }
+            Assert.IsTrue(NumaTopologyProfile.SupportsPackageCount(1));
             Assert.IsTrue(NumaTopologyProfile.SupportsPackageCount(4));
             BiosImage stale = bios with { Sha256 = stock.Sha256 };
             await Assert.ThrowsExactlyAsync<IOException>(() =>
@@ -55,7 +57,7 @@ public sealed class NumaTopologyProfileTests
 
             BiosImage updated = await NumaTopologyProfile.PrepareFileAsync(bios, destination, 2);
             byte[] result = await BiosImageLoader.ReadVerifiedBytesAsync(updated);
-            NumaTopologyReport after = NumaTopologyProfile.Inspect(result, updated);
+            NumaTopologyReport after = NumaTopologyProfile.Inspect(result, updated, 2);
             Assert.AreEqual("Enable", after.Numa);
             Assert.AreEqual("Disable", after.Cod);
             Assert.AreEqual("Enable", after.EarlySnoop);
@@ -77,6 +79,53 @@ public sealed class NumaTopologyProfileTests
     }
 
     [TestMethod]
+    public async Task SingleSocketProfileKeepsEarlySnoopAndChangesOnlyNumaAndCod()
+    {
+        byte[] image = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        BiosImage stock = BiosImageLoader.Analyze(image);
+        int[] fields = FindTestOffsets(image, stock);
+        int payload = AddLinkedIntelSetup(image, fields);
+        string folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string source = Path.Combine(folder, "system.bin");
+            string destination = Path.Combine(folder, "profile.bin");
+            await File.WriteAllBytesAsync(source, image);
+            BiosImage bios = await BiosImageLoader.LoadValidatedAsync(source);
+            NumaTopologyReport before = NumaTopologyProfile.Inspect(image, bios, 1);
+            Assert.AreEqual("Disable", before.Numa);
+            Assert.AreEqual("Enable", before.Cod);
+            Assert.AreEqual("Disable", before.EarlySnoop);
+            Assert.AreEqual(NumaTopologyProfileKind.SingleSocket, before.Profile);
+            Assert.IsTrue(before.StoredSettings);
+            Assert.IsTrue(before.CanPrepare);
+
+            BiosImage updated = await NumaTopologyProfile.PrepareFileAsync(bios, destination, 1);
+            byte[] result = await BiosImageLoader.ReadVerifiedBytesAsync(updated);
+            NumaTopologyReport after = NumaTopologyProfile.Inspect(result, updated, 1);
+            Assert.AreEqual("Enable", after.Numa);
+            Assert.AreEqual("Disable", after.Cod);
+            Assert.AreEqual("Disable", after.EarlySnoop);
+            Assert.AreEqual(before.HomeSnoop, after.HomeSnoop);
+            Assert.IsTrue(after.Configured);
+            Assert.IsFalse(after.CanPrepare);
+            CollectionAssert.AreEquivalent(
+                new[] { payload + fields[0], payload + fields[1] },
+                Enumerable.Range(0, image.Length).Where(index => image[index] != result[index]).ToArray());
+            CollectionAssert.AreEqual(image, await File.ReadAllBytesAsync(source));
+            string repeated = Path.Combine(folder, "repeated.bin");
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                NumaTopologyProfile.PrepareFileAsync(updated, repeated, 1));
+            Assert.IsFalse(File.Exists(repeated));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void BrokenDataLinkNeverAuthorizesTheDefaultsAsAnActiveRecord()
     {
         byte[] image = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
@@ -86,7 +135,7 @@ public sealed class NumaTopologyProfileTests
         image[payload - 1] = 0x80; // The link now points to a named record, not a data-only record.
         Assert.IsTrue(UefiFfsChecksum.TryRecalculate(image.AsSpan(StoreFileOffset, StoreEnd - StoreFileOffset), HeaderSize));
 
-        NumaTopologyReport report = NumaTopologyProfile.Inspect(image, stock);
+        NumaTopologyReport report = NumaTopologyProfile.Inspect(image, stock, 2);
         Assert.IsFalse(report.StoredSettings);
         Assert.IsFalse(report.CanPrepare);
     }
