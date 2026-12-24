@@ -11,8 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/XeonV3Control.Core/XeonV3Control.Core.csproj" />
-    <Compile Include="../../src/XeonV3Control.App/ApplicationIdentity.cs" Link="ApplicationIdentity.cs" />
-    <Compile Include="../../src/XeonV3Control.App/AppLog.cs" Link="AppLog.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Lifecycle/ApplicationIdentity.cs" Link="ApplicationIdentity.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Diagnostics/AppLog.cs" Link="AppLog.cs" />
     <Compile Include="../../src/XeonV3Control.App/Hardware/ThrottleStopDriverAuthenticity.cs" Link="ThrottleStopDriverAuthenticity.cs" />
     <Compile Include="../../src/XeonV3Control.App/Hardware/KernelDriverService.cs" Link="KernelDriverService.cs" />
     <Compile Include="../../src/XeonV3Control.App/Hardware/WindowsServiceInterop.cs" Link="WindowsServiceInterop.cs" />

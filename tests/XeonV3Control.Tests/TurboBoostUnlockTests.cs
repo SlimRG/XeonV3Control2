@@ -896,8 +896,8 @@ public sealed class TurboBoostUnlockTests
     [TestMethod]
     public void CpuPatchRemovalIsManagedAndDoesNotInvokeExternalFirmwareTools()
     {
-        string inspector = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.Core", "TurboBoostUnlock.cs"));
-        string updater = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.Core", "CpuPatchImageUpdater.cs"));
+        string inspector = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.Core", "TurboBoost", "TurboBoostUnlock.cs"));
+        string updater = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.Core", "TurboBoost", "CpuPatchImageUpdater.cs"));
         string implementation = inspector + updater;
 
         StringAssert.Contains(implementation, "CpuPatchRemovalPlan");

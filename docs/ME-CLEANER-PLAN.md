@@ -1,7 +1,7 @@
 # Порт me_cleaner для ME 9.x
 
 Источник: `work/reference/me_cleaner/me_cleaner.py` (GPL-3.0, локально, не коммитится).
-Наш код: `src/XeonV3Control.Core/IntelEngineFirmware.cs` (разбор `$FPT` и модулей),
+Наш код: `src/XeonV3Control.Core/Features/IntelEngine/IntelEngineFirmware.cs` (разбор `$FPT` и модулей),
 `IntelEngineCatalog.cs`.
 
 ## Область

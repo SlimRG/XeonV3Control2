@@ -105,7 +105,7 @@
 
 ### 6. Аудиты кода
 
-- [ ] **Разделение кода** Выдели категории в программе, создай директории по категориям и распихай исходники по директориям для удобства навигации по коду. Используй codex!
+- [x] **Разделение кода** Исходники Core/App разложены по категориям (Bios, Platform, Features/*, Infrastructure, Localization; Views, Controls, Layout, Hardware, Interop, Lifecycle, Preferences, Diagnostics). Проверено: build 0 warnings, 731/731 tests, Validate-Static PASS, native validation PASS.
 - [ ] **Парсеры образов** (`BiosImage`, `UefiFfsFileParser`, `AmiLzmaFfsEditor`, `LzmaFirmwareVolume`, `FirmwarePackage`): границы, длины, переполнения, поведение fail-closed на обрезанном/враждебном образе.
 - [ ] **SPI-прошивальщик** (`X99SpiFlasher`, `X99SpiReader`): FRAP/PR/BLE, повторная проверка перед каждым стиранием, сохранение вендорских FV, TOCTOU между проверкой и записью.
 - [ ] **NVAR/StdDefaults walker** (`AmiCStateDefaultsEditor`): обратный GuidIndex, вложенные хранилища, выход за границы.

@@ -41,10 +41,10 @@
 | Clamp под потолок SKU | Реализовано (из текущего 0x620, 30x/12x) | `TODO.md, чек-лист п.6` |
 | S3 Turbo (таблица AMI S3 + PEIM) | Реализовано частично | `firmware/TurboUnlockDxe/AmiCpuS3.h:330-333`; `firmware/TurboS3Pei/TurboS3Pei.c:124-305`; `TODO.md, чек-лист п.3, п.5, п.9` |
 | Ring/Uncore lock MSR 0x620 (min=max, readback, S3) | Реализовано и проверено на железе | `firmware/TurboUnlockDxe/Undervolt.h:168-199`; `TODO.md, чек-лист п.3` |
-| IA/Cache/SA undervolt (домены 0/1/2, mailbox 3) | Реализовано; SA — экспериментально | `src/XeonV3Control.Core/UndervoltProfile.cs:8-11`; `TODO.md, чек-лист п.2` |
+| IA/Cache/SA undervolt (домены 0/1/2, mailbox 3) | Реализовано; SA — экспериментально | `src/XeonV3Control.Core/Features/TurboBoost/Undervolt/UndervoltProfile.cs:8-11`; `TODO.md, чек-лист п.2` |
 | Bug FIVR (VCCIN setpoint) | Реализовано | `UndervoltProfile.cs:106-111`; `TODO.md, чек-лист п.7 и журнал «Bug FIVR после сна»` |
 | FIVR Efficiency Management (OC Mailbox 0x15) | Пишется (`UvBugFivr` payload 1/2) | `TODO.md, чек-лист п.7` |
-| C-state defaults (package limit, C3, C6) + RAPL numeric defaults | Реализовано для фиксированного списка промптов | `src/XeonV3Control.Core/AmiCStateDefaultsEditor.cs:21-53` |
+| C-state defaults (package limit, C3, C6) + RAPL numeric defaults | Реализовано для фиксированного списка промптов | `src/XeonV3Control.Core/Bios/Setup/AmiCStateDefaultsEditor.cs:21-53` |
 | FIT / удаление CPU-патча | Реализовано (канонический repack) | `CpuPatchImageUpdater.cs:494-569,620-793`; `VALIDATION.md:66-70` |
 | ReBAR (ReBarDxe 0.3 / NvStrapsReBar 0.4) | Установка/обновление/удаление | `ReBarCatalog.cs:11-24`; `ReBarImageUpdater.cs:16-70` |
 | SmartFan NCT5532D + S3-восстановление | Реализовано | `SmartFanDxe.c:193-255`; `SmartFanImageUpdater.cs:14-151` |
@@ -58,7 +58,7 @@
 
 ## 3. Полная таблица: 140 пунктов каталога против XeonV3Control2
 
-Колонки: **№** — номер в каталоге; **Пункт (значение в каталоге)**; **Кат.** — как позиционирует каталог; **Наш** — статус у нас; **Что есть / чего нет** — доказательство или причина отсутствия. Пути сокращены: `AmiCState…` = `src/XeonV3Control.Core/AmiCStateDefaultsEditor.cs`, `TUDxe.c` = `firmware/TurboUnlockDxe/TurboUnlockDxe.c`, `UV.h` = `firmware/TurboUnlockDxe/Undervolt.h`, `VB.h` = `firmware/TurboUnlockDxe/VoltageMailbox.h`, `S3.h` = `firmware/TurboUnlockDxe/AmiCpuS3.h`, `PEI.c` = `firmware/TurboS3Pei/TurboS3Pei.c`, `HP/Program.cs` = `tools/HardwareProbe/Program.cs`.
+Колонки: **№** — номер в каталоге; **Пункт (значение в каталоге)**; **Кат.** — как позиционирует каталог; **Наш** — статус у нас; **Что есть / чего нет** — доказательство или причина отсутствия. Пути сокращены: `AmiCState…` = `src/XeonV3Control.Core/Bios/Setup/AmiCStateDefaultsEditor.cs`, `TUDxe.c` = `firmware/TurboUnlockDxe/TurboUnlockDxe.c`, `UV.h` = `firmware/TurboUnlockDxe/Undervolt.h`, `VB.h` = `firmware/TurboUnlockDxe/VoltageMailbox.h`, `S3.h` = `firmware/TurboUnlockDxe/AmiCpuS3.h`, `PEI.c` = `firmware/TurboS3Pei/TurboS3Pei.c`, `HP/Program.cs` = `tools/HardwareProbe/Program.cs`.
 
 Таблица разбита на подразделы; каждый из 140 пунктов входит ровно в один:
 

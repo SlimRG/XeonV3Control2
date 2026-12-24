@@ -61,7 +61,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(main, "ShowDriverOverview(image.UefiDrivers);");
         StringAssert.Contains(main, "ShowDriverDetails(image.UefiDrivers);");
 
-        string biosPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "BiosImage.cs");
+        string biosPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "BiosImage.cs");
         string bios = File.ReadAllText(biosPath);
         StringAssert.Contains(bios, "public IReadOnlyList<X99UefiDriverUpdatePlan> X99UefiDriverUpdates");
         StringAssert.Contains(bios, "X99UefiDriverUpdatePlanner.Plan(data, image, cancellationToken)");
@@ -341,7 +341,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(xaml, "x:Name=\"SaveNavigationItem\"");
         StringAssert.Contains(xaml, "x:Name=\"SavePage\"");
 
-        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string view = File.ReadAllText(viewPath);
         StringAssert.Contains(view, "AddTurboBoostSummary(card, image);");
         StringAssert.Contains(view, "AddTurboBoostSummary(summary, image);");
@@ -356,7 +356,7 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(view.Contains("TurboBoostEvaluate", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("TurboBoostBenchmark.RunAsync", StringComparison.Ordinal));
         StringAssert.Contains(view, "ShowTurboBoostComparison();");
-        string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostComparisonView.cs"));
+        string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostComparisonView.cs"));
         StringAssert.Contains(comparison, "TurboBoostBenchmarkWindows.RunAsync(progress, token)");
         StringAssert.Contains(comparison, "TurboBoostComparison.GainPercent(before, after)");
         Assert.IsFalse(comparison.Contains("InstallFileAsync", StringComparison.Ordinal));
@@ -396,7 +396,7 @@ public sealed class UiSourceContractTests
     [TestMethod]
     public void ForeignUnlockCleanupUiExecutesOnlySingleVerifiedForeignFfsWithoutBaseline()
     {
-        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string view = File.ReadAllText(viewPath);
 
         StringAssert.Contains(view, "TurboBoostForeignUnlockModules");
@@ -606,7 +606,7 @@ public sealed class UiSourceContractTests
         string appDirectory = Path.GetDirectoryName(mainPath)!;
         Assert.IsFalse(File.Exists(Path.Combine(appDirectory, "SystemFirmwareIdentity.cs")));
 
-        string imageReaderPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "FirmwareImageIdentity.cs");
+        string imageReaderPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "FirmwareImageIdentity.cs");
         string imageReader = File.ReadAllText(imageReaderPath);
         StringAssert.Contains(imageReader, "BIOS Message:");
         StringAssert.Contains(imageReader, "$FID");
@@ -663,7 +663,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "MaterializePackageCandidateAsync(selected, token)");
         StringAssert.Contains(source, "packageEntry: selected.LogicalPath");
 
-        string packagePath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "FirmwarePackage.cs");
+        string packagePath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "FirmwarePackage.cs");
         string packageSource = File.ReadAllText(packagePath);
         Assert.IsFalse(packageSource.Contains("Process.Start", StringComparison.Ordinal));
         Assert.IsFalse(packageSource.Contains("ProcessStartInfo", StringComparison.Ordinal));
@@ -777,7 +777,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(main, "private InfoBar Notice(string title, string message, InfoBarSeverity severity, bool isClosable = false)");
         StringAssert.Contains(main, "IsClosable = isClosable");
 
-        string turboPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string turboPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string turbo = File.ReadAllText(turboPath);
         int detectedStart = turbo.IndexOf("TurboBoostUnlockStatus.Detected => Notice(", StringComparison.Ordinal);
         int possibleStart = turbo.IndexOf("TurboBoostUnlockStatus.Possible => Notice(", detectedStart, StringComparison.Ordinal);

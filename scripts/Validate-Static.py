@@ -57,14 +57,14 @@ require(not missing_operation_keys, f"operation labels missing from catalog: {mi
 # Every OperationError identifier must resolve to a localized message: LocalizedErrorMessage()
 # maps the exception message through the catalog and silently falls back to the generic error
 # text when the key is absent, which is exactly how a wrong or missing key stays invisible.
-operation_error = read("src/XeonV3Control.Core/OperationError.cs")
+operation_error = read("src/XeonV3Control.Core/Infrastructure/OperationError.cs")
 declared_error_keys = set(re.findall(r"public const string\s+(\w+)\s*=", operation_error))
 missing_error_keys = sorted(key for key in declared_error_keys
                             if any(key not in catalog for catalog in locales.values()))
 require(not missing_error_keys, f"OperationError identifiers missing from localization: {missing_error_keys}")
 
 # Programmatic UI resource keys must stay synchronized with the strongly named registry.
-ui_design = read("src/XeonV3Control.App/UiDesign.cs")
+ui_design = read("src/XeonV3Control.App/Layout/UiDesign.cs")
 declared_ui_keys = set(re.findall(r"internal const string\s+(\w+)\s*=", ui_design))
 used_ui_keys: set[str] = set()
 for path in (ROOT / "src/XeonV3Control.App").rglob("*.cs"):
@@ -90,13 +90,13 @@ require("../../src/XeonV3Control.App/Hardware/ThrottleStopDriver.cs" in probe_pr
 # PASS 6 / compatibility audit: flashing is authorized by boot/platform structure, not
 # board branding or BIOS-family allow-lists.  The target must remain a parseable X99/C610
 # UEFI image with SEC/PEI/DXE cores and a plausible reset vector.
-flasher = read("src/XeonV3Control.Core/X99SpiFlasher.cs")
+flasher = read("src/XeonV3Control.Core/Platform/Spi/X99SpiFlasher.cs")
 require("FirmwareBootCompatibilityForFlash" in flasher, "boot compatibility gate missing")
 require("TryBuildFirmwareBootProfile" in flasher, "boot profile validation missing")
 require("FfsSecurityCore = 0x03" in flasher and "FfsPeiCore = 0x04" in flasher and
         "FfsDxeCore = 0x05" in flasher, "SEC/PEI/DXE core validation missing")
 require("ResetVectorPlausible" in flasher, "reset-vector validation missing")
-platform_evidence = read("src/XeonV3Control.Core/X99PlatformEvidence.cs")
+platform_evidence = read("src/XeonV3Control.Core/Platform/X99PlatformEvidence.cs")
 markers_json = read("src/XeonV3Control.Core/Firmware/markers.json")
 require("X99PlatformEvidence.IsPresent(image)" in flasher,
         "flash gate is not using the shared X99 platform evidence model")
@@ -124,12 +124,12 @@ require("firstCurrentHeader.AsSpan().SequenceEqual(liveOnlyHeader)" in flasher a
 require("PreserveSafeLiveOnlyBootFirmwareVolume" in flasher and
         "effectiveTargetBios" in flasher,
         "safe live-only boot FV is not preserved during BIOS flashing")
-reader = read("src/XeonV3Control.Core/X99SpiReader.cs")
+reader = read("src/XeonV3Control.Core/Platform/Spi/X99SpiReader.cs")
 require("region.Kind != FlashRegionKind.BIOS" in reader and "IsRecoverableReadFailure(error)" in reader,
         "non-BIOS SPI fallback missing")
 require("fullImage.AsSpan(checked((int)region.Start), region.Length).Fill(byte.MaxValue);" in reader,
         "unreadable-region FF sentinel missing")
-firmware_inspector = read("src/XeonV3Control.Core/IntelEngineFirmware.cs")
+firmware_inspector = read("src/XeonV3Control.Core/Features/IntelEngine/IntelEngineFirmware.cs")
 require("IsErasedPlaceholder(engine)" in firmware_inspector and
         "value is not (0x00 or 0xFF)" in firmware_inspector,
         "erased Engine placeholder rejection missing")
@@ -153,8 +153,8 @@ for test_name in (
 
 # Intel ME summarizes usable Engine data; TPM owns the guarded firmware repair workflow.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
-intel_me_view = read("src/XeonV3Control.App/IntelMeView.cs")
-tpm_view = read("src/XeonV3Control.App/TpmView.cs")
+intel_me_view = read("src/XeonV3Control.App/Views/IntelMeView.cs")
+tpm_view = read("src/XeonV3Control.App/Views/TpmView.cs")
 require('SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"])' in main_window,
         "Intel ME navigation localization missing")
 require("IntelMeNavigationItem.Visibility = imageNavigationVisibility;" in main_window and
@@ -212,7 +212,7 @@ require("TpmNoticeBar.IsOpen = false;" in main_window[:render_start] and
         re.search(r"if \(currentPage == WorkspacePage\.Tpm\)\s*\{\s*ShowTpmDetails\(image\.TpmFirmware\);", render),
         "TPM notice reset or active page refresh missing")
 
-save_view = read("src/XeonV3Control.App/SaveView.cs")
+save_view = read("src/XeonV3Control.App/Views/SaveView.cs")
 require("BiosImageLoader.Analyze(target, image.FilePath)" in save_view and
         "FlashBios(target, targetImage" in save_view,
         "flasher is not using the exact re-analyzed target image")

@@ -11,8 +11,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/XeonV3Control.Core/XeonV3Control.Core.csproj" />
-    <Compile Include="../../src/XeonV3Control.App/ApplicationCommandLine.cs" Link="ApplicationCommandLine.cs" />
-    <Compile Include="../../src/XeonV3Control.App/ResponsiveLayout.cs" Link="ResponsiveLayout.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Lifecycle/ApplicationCommandLine.cs" Link="ApplicationCommandLine.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Layout/ResponsiveLayout.cs" Link="ResponsiveLayout.cs" />
     <EmbeddedResource Include="../LegacyFixtures/TpmDebugFfs/*.ffs" LogicalName="XeonV3Control.Core.Firmware.TpmDebug.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
