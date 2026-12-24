@@ -68,7 +68,7 @@ public sealed partial class MainWindow
         StackPanel summary = Card(technical, text["TurboBoostSummary"]);
         AddTurboBoostSummary(summary, image);
         ShowTurboCheckDriver(technical, image);
-        ShowBiosPatches(technical);
+        ShowBiosPatches(technical, image);
         ShowSensorCard(technical);
         TurboBoostUnlockReport report = image.TurboBoostUnlock;
         if (report.Modules.Count != 0 || image.NestedTurboBoostUnlock is not { Modules.Count: > 0 })
@@ -258,7 +258,7 @@ public sealed partial class MainWindow
         card.Children.Add(actions);
     }
 
-    private void ShowBiosPatches(StackPanel parent)
+    private void ShowBiosPatches(StackPanel parent, BiosImage image)
     {
         StackPanel card = Card(parent, text["BiosPatchesTitle"]);
         card.Children.Add(new TextBlock
@@ -282,6 +282,16 @@ public sealed partial class MainWindow
         ];
         foreach ((string name, string value, string status) in patches)
             AddRow(card, name, $"{value} · {status}");
+
+        StackPanel topology = Card(parent, text["NumaTopologyTitle"]);
+        byte[] source = File.ReadAllBytes(image.FilePath!);
+        NumaTopologyReport numa = NumaTopologyAnalyzer.Analyze(source);
+        AddRow(topology, text["NumaTopologyNuma"], numa.Numa);
+        AddRow(topology, text["NumaTopologyCod"], numa.Cod);
+        AddRow(topology, text["NumaTopologyEarlySnoop"], numa.EarlySnoop);
+        AddRow(topology, text["NumaTopologyHomeSnoop"], numa.HomeSnoop);
+        AddRow(topology, text["NumaTopologyStatus"], numa.Reason);
+        topology.Children.Add(Label(text["NumaTopologyNote"]));
     }
 
     private void ShowTurboImageCard(BiosImage image)
