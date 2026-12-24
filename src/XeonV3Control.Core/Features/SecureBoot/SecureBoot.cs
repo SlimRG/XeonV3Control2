@@ -1150,9 +1150,10 @@ public static class SecureBootInspector
         foreach (Rune rune in value.EnumerateRunes())
         {
             int codePoint = rune.Value;
-            if (IsIgnorableForName(codePoint)) continue;
-            if (IsNonAsciiSpace(codePoint)) mapped.Append(' ');
-            else mapped.Append(rune.ToString());
+            string target = TryMapToNothing(codePoint) ? "" :
+                IsNonAsciiSpace(codePoint) || codePoint is 0x0009 or 0x000A or 0x000B or 0x000C or 0x000D or 0x0085
+                    ? " " : rune.ToString();
+            mapped.Append(target);
         }
         string normalized = mapped.ToString().Normalize(NormalizationForm.FormKC);
         string lower = UnicodeCaseFolding.Fold(normalized)
@@ -1176,26 +1177,29 @@ public static class SecureBootInspector
         return result.ToString();
     }
 
-    // RFC 4518 §2.2 / RFC 3454 §B.1: Default_Ignorable_Code_Point and B.1 mappings.
-    private static bool IsIgnorableForName(int codePoint) =>
-        codePoint == 0x00AD || codePoint == 0x034F || codePoint == 0x061C ||
-        codePoint == 0x115F || codePoint == 0x1160 || codePoint == 0x17B4 || codePoint == 0x17B5 ||
-        codePoint == 0x1806 ||
-        (codePoint >= 0x180B && codePoint <= 0x180F) ||
-        (codePoint >= 0x200B && codePoint <= 0x200F) ||
+    // RFC 4518 §2.2: characters mapped to nothing (including U+00AD, U+1806,
+    // U+034F, variation selectors, U+200B and U+FFFC, and control characters).
+    private static bool TryMapToNothing(int codePoint) =>
+        codePoint is 0x00AD or 0x034F or 0x1806 or 0x200B or 0xFFFC ||
+        (codePoint >= 0x180B && codePoint <= 0x180D) ||
+        (codePoint >= 0xFE00 && codePoint <= 0xFE0F) ||
+        codePoint <= 0x0008 || (codePoint >= 0x000E && codePoint <= 0x001F) ||
+        (codePoint >= 0x007F && codePoint <= 0x0084) ||
+        (codePoint >= 0x0086 && codePoint <= 0x009F) ||
+        codePoint is 0x06DD or 0x070F or 0x180E ||
+        (codePoint >= 0x200C && codePoint <= 0x200F) ||
         (codePoint >= 0x202A && codePoint <= 0x202E) ||
-        (codePoint >= 0x2060 && codePoint <= 0x206F) ||
-        codePoint == 0x3164 || (codePoint >= 0xFE00 && codePoint <= 0xFE0F) ||
-        codePoint == 0xFEFF || codePoint == 0xFFA0 ||
-        (codePoint >= 0x1BCA0 && codePoint <= 0x1BCA3) ||
+        (codePoint >= 0x2060 && codePoint <= 0x2063) ||
+        (codePoint >= 0x206A && codePoint <= 0x206F) ||
+        codePoint == 0xFEFF || (codePoint >= 0xFFF9 && codePoint <= 0xFFFB) ||
         (codePoint >= 0x1D173 && codePoint <= 0x1D17A) ||
-        (codePoint >= 0xE0000 && codePoint <= 0xE0FFF);
+        codePoint == 0xE0001 || (codePoint >= 0xE0020 && codePoint <= 0xE007F);
 
-    // RFC 3454 §C.1.2 non-ASCII space characters map to ASCII space.
+    // RFC 4518 §2.2: separator characters mapped to SPACE (U+0020).
     private static bool IsNonAsciiSpace(int codePoint) =>
         codePoint == 0x00A0 || codePoint == 0x1680 ||
-        (codePoint >= 0x2000 && codePoint <= 0x200B) ||
-        codePoint == 0x202F || codePoint == 0x205F || codePoint == 0x3000;
+        (codePoint >= 0x2000 && codePoint <= 0x200A) ||
+        codePoint is 0x2028 or 0x2029 or 0x202F or 0x205F or 0x3000;
 
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {

@@ -149,18 +149,29 @@ internal static class S3DiagReader
     {
         byte[]? table = ReadSmbiosTable();
         if (table is null || length <= 0) return false;
+        // Validate the complete SMBIOS table and collect Type 16/19 records
+        // before trusting any range.
+        var memoryArrays = new Dictionary<ushort, byte>();
+        var ranges = new List<(ushort ArrayHandle, ulong Start, ulong EndExclusive)>();
         int offset = 0;
+        bool terminated = false;
         while (offset + 4 <= table.Length)
         {
             byte type = table[offset];
             int structureLength = table[offset + 1];
             if (structureLength < 4 || offset + structureLength > table.Length) return false;
-            if (type == 127) break;
-            if (type == 19)
+            ushort handle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 2));
+            if (type == 16)
+            {
+                if (structureLength < 0x0F || !memoryArrays.TryAdd(handle, table[offset + 5]))
+                    return false;
+            }
+            else if (type == 19)
             {
                 if (structureLength < 0x0F) return false;
                 uint start32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 4));
                 uint end32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 8));
+                ushort arrayHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0C));
                 ulong start;
                 ulong endExclusive;
                 if (start32 == 0xFFFFFFFFU || end32 == 0xFFFFFFFFU)
@@ -178,17 +189,28 @@ internal static class S3DiagReader
                     start = (ulong)start32 << 10;
                     endExclusive = ((ulong)end32 + 1) << 10;
                 }
-                if (address >= start && address <= endExclusive &&
-                    (ulong)length <= endExclusive - address)
-                {
-                    return true;
-                }
+                ranges.Add((arrayHandle, start, endExclusive));
             }
 
             int next = offset + structureLength;
             while (next + 1 < table.Length && (table[next] != 0 || table[next + 1] != 0)) ++next;
             if (next + 1 >= table.Length) return false;
             offset = next + 2;
+            if (type == 127)
+            {
+                terminated = true;
+                break;
+            }
+        }
+        if (!terminated || memoryArrays.Count == 0 || ranges.Count == 0) return false;
+        foreach ((ushort arrayHandle, ulong start, ulong endExclusive) in ranges)
+        {
+            if (!memoryArrays.TryGetValue(arrayHandle, out byte use) || use != 0x03) continue;
+            if (address >= start && address < endExclusive &&
+                (ulong)length <= endExclusive - address)
+            {
+                return true;
+            }
         }
         return false;
     }
