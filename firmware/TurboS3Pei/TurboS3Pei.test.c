@@ -27,6 +27,19 @@ static struct {
 } test;
 
 _Alignas(4096) static uint8_t diagPage[S3_DIAG_PAGE_SIZE];
+typedef struct { HANDOFF_HOB Handoff; MEMORY_HOB Memory; HOB_HEADER End; } DIAG_HOB_LIST;
+static DIAG_HOB_LIST diagHobs;
+static void *mockHobList;
+
+static HANDOFF_HOB *MakeHandoff(void *buffer, size_t size, HOB_HEADER *end)
+{
+    HANDOFF_HOB *handoff = buffer;
+    *handoff = (HANDOFF_HOB){.Header = {.Type = 0x0001, .Length = sizeof(HANDOFF_HOB)},
+        .MemoryBottom = (uintptr_t)buffer, .MemoryTop = (uintptr_t)buffer + size,
+        .FreeMemoryTop = (uintptr_t)buffer + size, .FreeMemoryBottom = (uintptr_t)buffer + size,
+        .EndOfHobList = (uintptr_t)end};
+    return handoff;
+}
 
 static jmp_buf apTimeout;
 #define EFI_TIMEOUT (EFI_ERROR_BIT | 18)
@@ -185,7 +198,6 @@ static EFI_STATUS EFIAPI Locate(PEI services, const EFI_GUID *guid, size_t index
     return EFI_SUCCESS;
 }
 
-static void *mockHobList;
 static EFI_STATUS EFIAPI GetHobs(PEI services, void **list)
 {
     assert(services);
@@ -195,7 +207,7 @@ static EFI_STATUS EFIAPI GetHobs(PEI services, void **list)
 
 static void Resume(void)
 {
-    static const PEI_SERVICES table = {.LocatePpi = Locate, .GetBootMode = GetMode};
+    static const PEI_SERVICES table = {.LocatePpi = Locate, .GetBootMode = GetMode, .GetHobList = GetHobs};
     const PEI_SERVICES *services = &table;
     assert(TurboS3Entry(NULL, &services) == EFI_SUCCESS);
 }
@@ -208,6 +220,11 @@ static void Init(size_t count)
     memset(&test, 0, sizeof(test));
     memset(diagPage, 0, sizeof(diagPage));
     memcpy(diagPage, S3_DIAG_MAGIC, sizeof(S3_DIAG_MAGIC) - 1);
+    MakeHandoff(&diagHobs, sizeof(diagHobs), &diagHobs.End);
+    diagHobs.Memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 6};
+    diagHobs.End = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = &diagHobs;
     test.DiagPresent = 1;
     test.Count = count;
     test.Cores = test.Processor = 1;
@@ -419,29 +436,123 @@ int main(void)
     Init(2); test.NoVariables = 1; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
     Init(2); Resume();
-    // Page lookup by magic for the no-variable resume path.
+    // Page lookup is fail-closed without a HOB list and uses runtime/ACPI-NVS memory HOBs otherwise.
     static const PEI_SERVICES noHobs = {.LocatePpi = Locate, .GetBootMode = GetMode};
     const PEI_SERVICES *local = &noHobs;
-    assert(FindDiag(&local, diagPage, sizeof(diagPage)) == diagPage);
-    uint8_t blank[S3_DIAG_PAGE_SIZE] = {0};
+    assert(FindDiag(&local, diagPage, sizeof(diagPage)) == NULL);
+    assert(PageInRamHobs(&local, (uintptr_t)diagPage) == 0);
+    _Alignas(4096) uint8_t blank[S3_DIAG_PAGE_SIZE] = {0};
     assert(FindDiag(&local, blank, sizeof(blank)) == NULL);
-    // With a HOB list only pages of RAM memory HOBs are scanned.
+    // With a HOB list only RuntimeServicesData/ACPI-NVS memory HOBs are accepted.
     static const PEI_SERVICES withHobs = {.LocatePpi = Locate, .GetBootMode = GetMode, .GetHobList = GetHobs};
     const PEI_SERVICES *hobServices = &withHobs;
-    _Alignas(8) uint8_t hobs[sizeof(MEMORY_HOB) + sizeof(HOB_HEADER)];
-    MEMORY_HOB *memory = (void *)hobs;
+    _Alignas(8) uint8_t hobs[sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *memory = (void *)(hobs + sizeof(HANDOFF_HOB));
+    HOB_HEADER *hobsEnd = (void *)(hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    MakeHandoff(hobs, sizeof(hobs), hobsEnd);
     *memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
-        .Base = (uintptr_t)blank, .Length = sizeof(blank), .MemoryType = 7};
-    *(HOB_HEADER *)(hobs + sizeof(MEMORY_HOB)) = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+        .Base = (uintptr_t)blank, .Length = sizeof(blank), .MemoryType = 6};
+    *hobsEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = hobs;
     assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     memory->Base = (uintptr_t)diagPage;
     assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
-    mockHobList = NULL;
+    memory->MemoryType = 7; // ordinary system memory is not a diagnostics reservation
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    memory->MemoryType = 6;
+
+    // A safe resource HOB permits the allocation, while any protected/MMIO overlap denies it.
+    _Alignas(8) uint8_t conflictHobs[
+        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *conflictMemory = (void *)(conflictHobs + sizeof(HANDOFF_HOB));
+    RESOURCE_HOB *conflictResource = (void *)(conflictHobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    HOB_HEADER *conflictEnd = (void *)(conflictHobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB));
+    MakeHandoff(conflictHobs, sizeof(conflictHobs), conflictEnd);
+    *conflictMemory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 6};
+    *conflictResource = (RESOURCE_HOB){.Header = {.Type = 0x0003, .Length = sizeof(RESOURCE_HOB)},
+        .ResourceType = 0, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
+        .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)};
+    *conflictEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = conflictHobs;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+    conflictResource->ResourceAttribute = 1; // initialized bit missing
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    conflictResource->ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE | 0x80U; // read-protected
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    conflictResource->ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE;
+    conflictResource->ResourceType = 1; // MMIO is not RAM
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    conflictResource->ResourceType = 0;
+    conflictResource->PhysicalStart = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE / 2; // partial MMIO overlap
+    conflictResource->ResourceType = 1;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    conflictResource->ResourceType = 0;
+
+    // A malformed short resource HOB fails closed instead of being ignored.
+    RESOURCE_HOB savedResource = *conflictResource;
+    conflictResource->Header.Length = sizeof(HOB_HEADER);
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    *conflictResource = savedResource;
+
+    // EfiEndOfHobList bounds the walk; a missing/corrupt terminator fails closed.
+    *conflictEnd = (HOB_HEADER){.Type = 0xFFFE, .Length = sizeof(HOB_HEADER)};
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    *conflictEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER) + 8};
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    *conflictEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+    HANDOFF_HOB *conflictHandoff = (HANDOFF_HOB *)conflictHobs;
+    uint64_t savedFreeBottom = conflictHandoff->FreeMemoryBottom;
+    conflictHandoff->FreeMemoryBottom = (uintptr_t)conflictEnd; // terminator header no longer fits
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    conflictHandoff->FreeMemoryBottom = savedFreeBottom;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+
+    // A resource descriptor2 (0x000D) describing the same range as MMIO also denies access.
+    _Alignas(8) uint8_t descriptor2Hobs[
+        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *descriptor2Memory = (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB));
+    RESOURCE_HOB *descriptor2Resource = (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    HOB_HEADER *descriptor2End =
+        (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB));
+    MakeHandoff(descriptor2Hobs, sizeof(descriptor2Hobs), descriptor2End);
+    *descriptor2Memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 10};
+    *descriptor2Resource = (RESOURCE_HOB){.Header = {.Type = 0x000D, .Length = sizeof(RESOURCE_HOB)},
+        .ResourceType = 1, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
+        .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)};
+    *descriptor2End = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = descriptor2Hobs;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    descriptor2Resource->ResourceType = 0;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+
+    // EFI_HOB_TYPE_UNUSED (0xFFFE) is a valid placeholder and must not stop the walk.
+    _Alignas(8) uint8_t unusedHobs[
+        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *firstMemory = (void *)(unusedHobs + sizeof(HANDOFF_HOB));
+    HOB_HEADER *unused = (void *)(unusedHobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    MEMORY_HOB *secondMemory = (void *)(unusedHobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER));
+    HOB_HEADER *unusedEnd = (void *)(unusedHobs + sizeof(HANDOFF_HOB) + 2 * sizeof(MEMORY_HOB) + sizeof(HOB_HEADER));
+    MakeHandoff(unusedHobs, sizeof(unusedHobs), unusedEnd);
+    *firstMemory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)blank, .Length = sizeof(blank), .MemoryType = 6};
+    *unused = (HOB_HEADER){.Type = 0xFFFE, .Length = sizeof(HOB_HEADER)};
+    *secondMemory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
+        .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 10};
+    *unusedEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = unusedHobs;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
+    mockHobList = &diagHobs;
     // A corrupted diagnostic page address or attribute set must not be dereferenced.
     Init(2); test.DiagAddress = (uintptr_t)diagPage + 1; Resume();
+    assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
+    Init(2); test.DiagAddress = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
     Init(2); test.DiagAttributes = EFI_VARIABLE_BOOTSERVICE_ACCESS; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);

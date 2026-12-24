@@ -475,10 +475,10 @@ public static class SecureBootInspector
                             entrySize - EfiSignatureDatabaseSpecification.SignatureOwnerBytes);
                         using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
                         string hash = Convert.ToHexString(SHA256.HashData(der));
-                        foundDer.TryAdd(hash, der.ToArray());
                         CatalogByHash.TryGetValue(hash, out BundledCertificate? bundled);
                         KnownIdentities.TryGetValue(hash, out KnownCertificateIdentity? known);
                         string signatureOid = certificate.SignatureAlgorithm.Value ?? string.Empty;
+                        ValidateCertificateExtensions(certificate);
                         (string keyAlgorithm, int keyBits, bool strongKey) = PublicKeyInfo(certificate);
                         // Exact identities make known field samples deterministic, while conservative metadata
                         // heuristics catch future reissued test/development keys without deleting arbitrary OEM CAs.
@@ -501,6 +501,7 @@ public static class SecureBootInspector
                             strongKey,
                             CertificateSignatureAlgorithms.Classify(signatureOid),
                             VerifySelfSignature(certificate, signatureOid)));
+                        foundDer.TryAdd(hash, der.ToArray());
                     }
                     catch (Exception error) when (error is CryptographicException or ArgumentException)
                     {
@@ -664,7 +665,9 @@ public static class SecureBootInspector
     {
         if (!certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData) ||
             !HasCertificateAuthorityConstraint(certificate) ||
-            !HasCodeSigningEnhancedKeyUsage(certificate))
+            !HasCodeSigningEnhancedKeyUsage(certificate) ||
+            VerifySelfSignature(certificate, certificate.SignatureAlgorithm.Value ?? string.Empty) !=
+                CertificateSignatureStatus.Verified)
         {
             return false;
         }
@@ -679,6 +682,34 @@ public static class SecureBootInspector
             .ToUpperInvariant()
             .Split([' ', '-', '_', '/', '\\', '.', ':'], StringSplitOptions.RemoveEmptyEntries);
         return tokens.Any(token => token is "GRUB" or "SHIM" or "BOOTLOADER");
+    }
+
+    private static void ValidateCertificateExtensions(X509Certificate2 certificate)
+    {
+        foreach (X509Extension extension in certificate.Extensions)
+        {
+            switch (extension)
+            {
+                case X509BasicConstraintsExtension constraints:
+                    _ = constraints.CertificateAuthority;
+                    _ = constraints.HasPathLengthConstraint;
+                    _ = constraints.PathLengthConstraint;
+                    if (!constraints.CertificateAuthority && constraints.HasPathLengthConstraint)
+                    {
+                        throw new CryptographicException(OperationError.CertificateVerification);
+                    }
+                    break;
+                case X509KeyUsageExtension usage:
+                    _ = usage.KeyUsages;
+                    break;
+                case X509EnhancedKeyUsageExtension enhanced:
+                    foreach (Oid oid in enhanced.EnhancedKeyUsages)
+                    {
+                        _ = oid.Value;
+                    }
+                    break;
+            }
+        }
     }
 
     private static bool HasCertificateAuthorityConstraint(X509Certificate2 certificate)
@@ -756,6 +787,14 @@ public static class SecureBootInspector
         return (certificate.PublicKey.Oid.FriendlyName ?? certificate.PublicKey.Oid.Value ?? "?", 0, false);
     }
 
+    private enum SignatureVerification
+    {
+        Verified,
+        Mismatch,
+        Invalid,
+        Unsupported
+    }
+
     private static void ResolveCertificateChains(
         Dictionary<string, FirmwareCertificate> found,
         IReadOnlyDictionary<string, byte[]> ders,
@@ -766,6 +805,7 @@ public static class SecureBootInspector
         {
             return;
         }
+        bool localIncomplete = incomplete;
         var parsed = new Dictionary<string, X509Certificate2>(StringComparer.Ordinal);
         try
         {
@@ -780,79 +820,226 @@ public static class SecureBootInspector
                     // Already accounted as an invalid certificate by the scanner.
                 }
             }
+            var invalidForChain = new HashSet<string>(StringComparer.Ordinal);
             var issuersBySubject = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var constraints = new Dictionary<string, (bool IsCa, int? PathLength)>(StringComparer.Ordinal);
             foreach (KeyValuePair<string, X509Certificate2> item in parsed)
             {
-                if (!HasCertificateAuthorityConstraint(item.Value) ||
-                    !AllowsCertificateSigning(item.Value))
+                try
                 {
-                    continue;
-                }
-                string subject = Convert.ToHexString(item.Value.SubjectName.RawData);
-                if (!issuersBySubject.TryGetValue(subject, out List<string>? candidates))
-                {
-                    candidates = [];
-                    issuersBySubject.Add(subject, candidates);
-                }
-                candidates.Add(item.Key);
-            }
-
-            int attempts = 0;
-            foreach (KeyValuePair<string, FirmwareCertificate> item in found.ToArray())
-            {
-                token.ThrowIfCancellationRequested();
-                if (item.Value.SignatureStatus != CertificateSignatureStatus.IssuerUnavailable ||
-                    !parsed.TryGetValue(item.Key, out X509Certificate2? certificate))
-                {
-                    continue;
-                }
-                string issuer = Convert.ToHexString(certificate.IssuerName.RawData);
-                if (!issuersBySubject.TryGetValue(issuer, out List<string>? candidates) ||
-                    candidates.Count == 0)
-                {
-                    continue;
-                }
-                CertificateSignatureStatus resolved = CertificateSignatureStatus.IssuerUnavailable;
-                bool unsupported = false;
-                foreach (string candidateHash in candidates)
-                {
-                    if (candidateHash == item.Key ||
-                        !parsed.TryGetValue(candidateHash, out X509Certificate2? issuerCertificate))
+                    bool isCa = HasCertificateAuthorityConstraint(item.Value);
+                    int? pathLength = null;
+                    if (isCa)
+                    {
+                        foreach (X509Extension extension in item.Value.Extensions)
+                        {
+                            if (extension is X509BasicConstraintsExtension basic &&
+                                basic.HasPathLengthConstraint)
+                            {
+                                pathLength = basic.PathLengthConstraint;
+                                break;
+                            }
+                        }
+                    }
+                    constraints[item.Key] = (isCa, pathLength);
+                    if (!isCa || !AllowsCertificateSigning(item.Value))
                     {
                         continue;
                     }
-                    if (++attempts > SecureBootInspectionPolicy.MaximumCertificateEntries)
+                    string subject = Convert.ToHexString(item.Value.SubjectName.RawData);
+                    if (!issuersBySubject.TryGetValue(subject, out List<string>? candidates))
                     {
-                        incomplete = true;
-                        break;
+                        candidates = [];
+                        issuersBySubject.Add(subject, candidates);
                     }
-                    CertificateSignatureStatus status = VerifyCertificateSignature(
-                        certificate,
-                        issuerCertificate,
-                        certificate.SignatureAlgorithm.Value ?? string.Empty);
-                    if (status == CertificateSignatureStatus.Verified)
-                    {
-                        resolved = CertificateSignatureStatus.Verified;
-                        break;
-                    }
-                    if (status == CertificateSignatureStatus.UnsupportedAlgorithm)
-                    {
-                        unsupported = true;
-                    }
-                    else
-                    {
-                        resolved = CertificateSignatureStatus.Invalid;
-                    }
+                    candidates.Add(item.Key);
                 }
-                if (unsupported && resolved == CertificateSignatureStatus.IssuerUnavailable)
+                catch (Exception error) when (error is CryptographicException or ArgumentException)
                 {
-                    resolved = CertificateSignatureStatus.UnsupportedAlgorithm;
-                }
-                if (resolved != CertificateSignatureStatus.IssuerUnavailable)
-                {
-                    found[item.Key] = item.Value with { SignatureStatus = resolved };
+                    invalidForChain.Add(item.Key);
+                    localIncomplete = true;
                 }
             }
+            foreach (List<string> candidates in issuersBySubject.Values)
+            {
+                candidates.Sort(StringComparer.Ordinal);
+            }
+
+            var initialStatuses = new Dictionary<string, CertificateSignatureStatus>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, FirmwareCertificate> item in found)
+            {
+                try
+                {
+                    if (invalidForChain.Contains(item.Key))
+                    {
+                        initialStatuses[item.Key] = CertificateSignatureStatus.Invalid;
+                        continue;
+                    }
+                    X509Certificate2 certificate = parsed[item.Key];
+                    if (!SelfIssued(certificate))
+                    {
+                        initialStatuses[item.Key] = CertificateSignatureStatus.IssuerUnavailable;
+                        continue;
+                    }
+                    initialStatuses[item.Key] = CheckCertificateSignature(
+                        certificate, certificate, certificate.SignatureAlgorithm.Value ?? string.Empty) switch
+                    {
+                        SignatureVerification.Verified => CertificateSignatureStatus.Verified,
+                        SignatureVerification.Unsupported => CertificateSignatureStatus.UnsupportedAlgorithm,
+                        SignatureVerification.Invalid => CertificateSignatureStatus.Invalid,
+                        // Self-issued is not proof of self-signature (CA key rollover).
+                        _ => CertificateSignatureStatus.IssuerUnavailable
+                    };
+                }
+                catch (Exception error) when (error is CryptographicException or ArgumentException)
+                {
+                    initialStatuses[item.Key] = CertificateSignatureStatus.Invalid;
+                }
+            }
+
+            var edgeResults = new Dictionary<(string Child, string Issuer), SignatureVerification>();
+            int attempts = 0;
+
+            CertificateSignatureStatus Resolve(string targetHash)
+            {
+                bool chainInvalid = false;
+                bool sawMismatch = false;
+                bool sawUnsupported = false;
+                bool sawVerifiedCandidate = false;
+                bool edgeLimitHit = false;
+                int steps = 0;
+                var visited = new HashSet<string>(StringComparer.Ordinal) { targetHash };
+
+                bool Validate(string currentHash, int belowCurrent, int depth, bool trustedPath)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (depth > 256 ||
+                        ++steps > SecureBootInspectionPolicy.MaximumCertificateEntries * 16)
+                    {
+                        localIncomplete = true;
+                        return false;
+                    }
+                    if (initialStatuses[currentHash] == CertificateSignatureStatus.Verified)
+                    {
+                        return true;
+                    }
+                    if (initialStatuses[currentHash] == CertificateSignatureStatus.Invalid)
+                    {
+                        chainInvalid = true;
+                        return false;
+                    }
+                    if (initialStatuses[currentHash] == CertificateSignatureStatus.UnsupportedAlgorithm)
+                    {
+                        sawUnsupported = true;
+                        return false;
+                    }
+                    X509Certificate2 current = parsed[currentHash];
+                    string issuer = Convert.ToHexString(current.IssuerName.RawData);
+                    if (!issuersBySubject.TryGetValue(issuer, out List<string>? candidates))
+                    {
+                        return false;
+                    }
+                    bool currentCounts = currentHash != targetHash &&
+                        constraints.TryGetValue(currentHash, out (bool IsCa, int? PathLength) currentInfo) &&
+                        currentInfo.IsCa && !SelfIssued(current);
+                    int belowIssuer = belowCurrent + (currentCounts ? 1 : 0);
+                    foreach (string candidateHash in candidates)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (candidateHash == currentHash || visited.Contains(candidateHash) ||
+                            !parsed.TryGetValue(candidateHash, out X509Certificate2? issuerCertificate))
+                        {
+                            continue;
+                        }
+                        (string Child, string Issuer) edgeKey = (currentHash, candidateHash);
+                        if (!edgeResults.TryGetValue(edgeKey, out SignatureVerification check))
+                        {
+                            if (attempts >= SecureBootInspectionPolicy.MaximumCertificateEntries * 8)
+                            {
+                                localIncomplete = true;
+                                edgeLimitHit = true;
+                                continue;
+                            }
+                            ++attempts;
+                            check = CheckCertificateSignature(
+                                current, issuerCertificate, current.SignatureAlgorithm.Value ?? string.Empty);
+                            edgeResults[edgeKey] = check;
+                        }
+                        if (check == SignatureVerification.Unsupported)
+                        {
+                            sawUnsupported = true;
+                            continue;
+                        }
+                        if (check == SignatureVerification.Invalid)
+                        {
+                            chainInvalid = true;
+                            continue;
+                        }
+                        if (check == SignatureVerification.Mismatch)
+                        {
+                            if (trustedPath)
+                            {
+                                chainInvalid = true;
+                            }
+                            else
+                            {
+                                sawMismatch = true;
+                            }
+                            continue;
+                        }
+                        sawVerifiedCandidate = true;
+                        if (constraints.TryGetValue(candidateHash, out (bool IsCa, int? PathLength) issuerInfo) &&
+                            issuerInfo.PathLength is int pathLength && belowIssuer > pathLength)
+                        {
+                            chainInvalid = true;
+                            continue;
+                        }
+                        visited.Add(candidateHash);
+                        bool valid = Validate(candidateHash, belowIssuer, depth + 1, true);
+                        visited.Remove(candidateHash);
+                        if (valid)
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                if (Validate(targetHash, 0, 0, false))
+                {
+                    return CertificateSignatureStatus.Verified;
+                }
+                if (chainInvalid)
+                {
+                    return CertificateSignatureStatus.Invalid;
+                }
+                if (sawUnsupported)
+                {
+                    return CertificateSignatureStatus.UnsupportedAlgorithm;
+                }
+                if (sawMismatch && !sawVerifiedCandidate && !edgeLimitHit)
+                {
+                    return CertificateSignatureStatus.Invalid;
+                }
+                return CertificateSignatureStatus.IssuerUnavailable;
+            }
+
+            foreach (string targetHash in found.Keys.Order(StringComparer.Ordinal).ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                FirmwareCertificate item = found[targetHash];
+                CertificateSignatureStatus initial = initialStatuses[targetHash];
+                CertificateSignatureStatus resolved =
+                    initial is CertificateSignatureStatus.Verified or CertificateSignatureStatus.Invalid
+                        or CertificateSignatureStatus.UnsupportedAlgorithm
+                        ? initial
+                        : Resolve(targetHash);
+                if (resolved != item.SignatureStatus)
+                {
+                    found[targetHash] = item with { SignatureStatus = resolved };
+                }
+            }
+            incomplete = localIncomplete;
         }
         finally
         {
@@ -863,16 +1050,26 @@ public static class SecureBootInspector
         }
     }
 
+    private static bool SelfIssued(X509Certificate2 certificate) =>
+        certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);
+
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {
-        if (!certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData))
+        if (!SelfIssued(certificate))
         {
             return CertificateSignatureStatus.IssuerUnavailable;
         }
-        return VerifyCertificateSignature(certificate, certificate, expectedOid);
+        return CheckCertificateSignature(certificate, certificate, expectedOid) switch
+        {
+            SignatureVerification.Verified => CertificateSignatureStatus.Verified,
+            SignatureVerification.Unsupported => CertificateSignatureStatus.UnsupportedAlgorithm,
+            SignatureVerification.Invalid => CertificateSignatureStatus.Invalid,
+            // Self-issued is not proof of self-signature (CA key rollover).
+            _ => CertificateSignatureStatus.IssuerUnavailable
+        };
     }
 
-    private static CertificateSignatureStatus VerifyCertificateSignature(
+    private static SignatureVerification CheckCertificateSignature(
         X509Certificate2 certificate,
         X509Certificate2 issuer,
         string expectedOid)
@@ -890,17 +1087,17 @@ public static class SecureBootInspector
             }
             if (!string.Equals(oid, expectedOid, StringComparison.Ordinal))
             {
-                return CertificateSignatureStatus.Invalid;
+                return SignatureVerification.Invalid;
             }
             byte[] signature = sequence.ReadBitString(out int unusedBitCount);
             if (unusedBitCount != 0 || sequence.HasData || reader.HasData)
             {
-                return CertificateSignatureStatus.Invalid;
+                return SignatureVerification.Invalid;
             }
 
             if (!CertificateSignatureAlgorithms.TryGetVerificationHash(oid, out HashAlgorithmName hash))
             {
-                return CertificateSignatureStatus.UnsupportedAlgorithm;
+                return SignatureVerification.Unsupported;
             }
 
             bool verified;
@@ -909,7 +1106,7 @@ public static class SecureBootInspector
                 using RSA? rsa = issuer.GetRSAPublicKey();
                 if (rsa is null)
                 {
-                    return CertificateSignatureStatus.Invalid;
+                    return SignatureVerification.Mismatch;
                 }
                 verified = rsa.VerifyData(tbsCertificate.Span, signature, hash, RSASignaturePadding.Pkcs1);
             }
@@ -918,7 +1115,7 @@ public static class SecureBootInspector
                 using ECDsa? ecdsa = issuer.GetECDsaPublicKey();
                 if (ecdsa is null)
                 {
-                    return CertificateSignatureStatus.Invalid;
+                    return SignatureVerification.Mismatch;
                 }
                 verified = ecdsa.VerifyData(
                     tbsCertificate.Span,
@@ -928,14 +1125,14 @@ public static class SecureBootInspector
             }
             else
             {
-                return CertificateSignatureStatus.UnsupportedAlgorithm;
+                return SignatureVerification.Unsupported;
             }
 
-            return verified ? CertificateSignatureStatus.Verified : CertificateSignatureStatus.Invalid;
+            return verified ? SignatureVerification.Verified : SignatureVerification.Mismatch;
         }
         catch (Exception error) when (error is AsnContentException or CryptographicException or ArgumentException)
         {
-            return CertificateSignatureStatus.Invalid;
+            return SignatureVerification.Invalid;
         }
     }
 

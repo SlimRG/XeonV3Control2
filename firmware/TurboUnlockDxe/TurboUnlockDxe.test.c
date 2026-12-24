@@ -30,6 +30,7 @@ typedef struct {
     unsigned SvidWrites;
     int RejectSvid;
     int RejectSvidOnce;
+    int RejectFivrRestoreOnce;
     int RejectUv;
     int RejectUvZero;
     uint8_t RejectCacheCode;
@@ -48,7 +49,7 @@ enum { F8dSockets = 2, F8dCoresPerSocket = 18, F8dThreadsPerCore = 2,
 
 static TEST_CPU cpus[5];
 static EFI_PROCESSOR_INFORMATION processors[MaxThreads];
-static size_t total, bsp, running, failedAp, failedLockAp, patchedProcessor, row;
+static size_t total, bsp, running, failedAp, failedReachAp, failedLockAp, patchedProcessor, row;
 static jmp_buf apTimeout;
 static int abortUvWrite;
 static size_t stall;
@@ -233,7 +234,10 @@ static void WriteMsr(uint32_t index, uint64_t value)
                 size_t uvIndex = domain / 2;
                 ++cpu->UvWrites[uvIndex];
                 if (domain == 0 && cpu->CoreResetsSa) cpu->Mailbox3 = 0;
-                if (domain == 2 && cpu->RejectCacheCode != 0) cpu->Mailbox = (uint64_t)cpu->RejectCacheCode << 32;
+                if (domain == 2 && cpu->RejectFivrRestoreOnce && (uint32_t)value == 0) {
+                    --cpu->RejectFivrRestoreOnce;
+                    cpu->Mailbox = UINT64_C(1) << 32;
+                } else if (domain == 2 && cpu->RejectCacheCode != 0) cpu->Mailbox = (uint64_t)cpu->RejectCacheCode << 32;
                 else if (!cpu->RejectUv && !(cpu->RejectUvZero && ((uint32_t)value & UV_MASK) == 0)) cpu->Uv[uvIndex] = (uint32_t)value;
                 if (abortUvWrite && running != bsp) {
                     abortUvWrite = 0;
@@ -303,7 +307,8 @@ static EFI_STATUS EFIAPI Start(EFI_MP_SERVICES *mp, EFI_AP_PROCEDURE procedure, 
     (void)mp;
     assert(wait == NULL && finished == NULL && index != bsp && running == bsp && timeout > 0);
     if (index == failedAp) return EFI_ERROR_BIT | 18;
-    if (index == failedLockAp && (procedure == ReachSocket || procedure == LockSocket)) return EFI_ERROR_BIT | 18;
+    if (index == failedReachAp && procedure == ReachSocket) return EFI_ERROR_BIT | 18;
+    if (index == failedLockAp && procedure == LockSocket) return EFI_ERROR_BIT | 18;
     running = index;
     if (setjmp(apTimeout)) {
         running = bsp;
@@ -653,7 +658,7 @@ static void Reset(size_t count)
     total = count;
     running = bsp = count - 1;
     failedAp = patchedProcessor = SIZE_MAX;
-    failedLockAp = SIZE_MAX;
+    failedReachAp = failedLockAp = SIZE_MAX;
     mTestPostCode = 0;
     row = stall = 0;
     for (size_t index = 0; index < count; ++index) {
@@ -1857,16 +1862,46 @@ int main(void)
     Boot(0);
     assert(cpus[1].SvidWrites == 2);
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) != 0);
-    /* A dispatch failure after the reachability pass must not lock the first socket. */
+    /* A retried FIVR restore must not keep reporting rollback error after success. */
+    Reset(1);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
+    cpus[0].RejectSvid = 1;
+    cpus[0].RejectFivrRestoreOnce = 1;
+    Boot(1);
+    assert((cpus[0].FlexRatio & OC_LOCK) == 0);
+    assert(strstr(output[5], "rollback err") == NULL);
+    /* A reachability dispatch failure rolls back applied settings before any lock. */
     Reset(2);
     savedSettings = mSetupDefaults;
     savedSettings.BugFivr = 1;
     savedSettings.Vccin[0] = 0x4D;
     savedSettings.Vccin[1] = 0x07;
     useVariables = variablePresent = 1;
-    failedLockAp = 0; /* processor 0 is the AP of the second socket in banner order */
+    failedReachAp = 0; /* processor 0 is the AP of the second socket in banner order */
     Boot(0);
-    for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
+    for (size_t socket = 0; socket < 2; ++socket) {
+        assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
+        assert(cpus[socket].Limits[0] == UINT64_C(0x1212121212121212));
+        assert(cpus[socket].Rapl == 0);
+    }
+    /* A lock-pass dispatch failure cannot clear an already locked socket;
+       unlocked sockets are restored and the partial failure is reported. */
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    useVariables = variablePresent = 1;
+    failedLockAp = 0;
+    Boot(1);
+    assert((cpus[0].FlexRatio & OC_LOCK) != 0);
+    assert((cpus[1].FlexRatio & OC_LOCK) == 0);
+    assert(cpus[0].Rapl == 0 && cpus[0].PowerCtl == 0);
+    assert(strstr(output[5], "AP failed") != NULL);
     /* A later socket failure rolls the first one back: no OC Lock may be left behind. */
     Reset(2);
     savedSettings = mSetupDefaults;

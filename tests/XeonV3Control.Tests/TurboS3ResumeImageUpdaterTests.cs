@@ -140,6 +140,86 @@ public sealed class TurboS3ResumeImageUpdaterTests
     }
 
     [TestMethod]
+    [DataRow("XeonV3TurboS3Pei.6480.ffs", false)]
+    [DataRow("XeonV3TurboS3PeiReloc.6504.ffs", true)]
+    public void RecognizesPreviousHeadS3PeimTemplatesAfterRebuild(string file, bool relocated)
+    {
+        byte[] template = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousS3", file));
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
+        byte[] customized = template.ToArray();
+        int marker = customized.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8);
+        Assert.IsTrue(marker > 0);
+        profile.ToBytes().CopyTo(customized, marker + 16);
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(customized, 24));
+        Assert.AreEqual(relocated,
+            TurboS3ResumeImageUpdater.MatchesPreviousRelocatedPeim(customized, profile));
+        Assert.AreEqual(!relocated,
+            TurboS3ResumeImageUpdater.MatchesPreviousPeim(customized, profile));
+        Assert.IsFalse(TurboS3ResumeImageUpdater.MatchesPreviousPeim(customized,
+            UndervoltProfile.Create([new UndervoltPackage(0, -30, -20)])));
+        Assert.IsFalse(TurboS3ResumeImageUpdater.MatchesPreviousRelocatedPeim(customized,
+            UndervoltProfile.Create([new UndervoltPackage(0, -30, -20)])));
+    }
+
+    [TestMethod]
+    public void RecognizesPreviousHeadUnlockDxeFingerprint()
+    {
+        byte[] unlock = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousS3", "XeonV3TurboUnlock.33622.ffs"));
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(unlock, default, out UndervoltProfile profile));
+        Assert.AreEqual(UndervoltProfile.Disabled, profile);
+        Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(unlock, default));
+    }
+
+    [TestMethod]
+    [DataRow("XeonV3TurboS3Pei.6480.ffs", false)]
+    [DataRow("XeonV3TurboS3PeiReloc.6504.ffs", true)]
+    public async Task PreviousHeadDxeAndS3PeimUpgradeTogether(string file, bool relocated)
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        byte[] image = TurboBoostSetupImageUpdater.Apply(source,
+            TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
+        byte[] dxe = UndervoltFfsProfile.Customize(File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousS3", "XeonV3TurboUnlock.33622.ffs")), profile, default);
+        var driver = new EmbeddedTurboDriver(
+            TurboBoostUnlockImageUpdater.FileGuid, dxe, TurboCheckDriverImageUpdater.FileGuid);
+        var plan = driver.Plan(image, BiosImageLoader.Analyze(image), TurboCheckDriverRequest.EnsureCurrent, default);
+        dxe.CopyTo(image, checked((int)plan.FileOffset!.Value));
+        byte[] pei = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousS3", file));
+        int marker = pei.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8);
+        Assert.IsTrue(marker > 0);
+        profile.ToBytes().CopyTo(pei, marker + 16);
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(pei, 24));
+        const int start = 0xEB3990, end = 0xFFDEB8;
+        int offset = relocated ? (end - pei.Length - 24) & ~7 : 0xEF0000 - 112;
+        TurboS3ResumeImageUpdater.PadHeader(offset - start).CopyTo(image, start);
+        pei.CopyTo(image, offset);
+        TurboS3ResumeImageUpdater.PadHeader(end - offset - pei.Length).CopyTo(image, offset + pei.Length);
+        var previous = BiosImageLoader.Analyze(image);
+        Assert.AreEqual(TurboS3ResumeState.Installed, previous.TurboS3Resume);
+
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string input = Path.Combine(directory.FullName, "before.bin");
+            await File.WriteAllBytesAsync(input, image);
+            var updated = await TurboBoostUnlockImageUpdater.InstallFileAsync(input,
+                Path.Combine(directory.FullName, "after.bin"), previous.Sha256);
+            Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(updated));
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(updated));
+            Assert.AreEqual(TurboS3ResumeState.Installed, updated.TurboS3Resume);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task RelocatedTemplateInstallsIntoErasedPadAndRestoresCleanly()
     {
         byte[] source = await File.ReadAllBytesAsync(

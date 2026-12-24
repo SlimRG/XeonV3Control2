@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -97,6 +98,8 @@ def build_ffs(pe, relocated=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ffs-output", type=Path, default=None)
+    parser.add_argument("--clang", default=shutil.which("clang") or "clang")
+    parser.add_argument("--lld-link", dest="lld", default=shutil.which("lld-link") or "lld-link")
     parser.add_argument("--reloc", action="store_true",
                         help="build the relocatable pad-placed PEIM instead of the fixed XIP one")
     args = parser.parse_args()
@@ -105,11 +108,11 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         obj = Path(directory) / "s3.obj"
         image = obj.with_suffix(".efi")
-        subprocess.run(["clang", "--target=i686-pc-windows-msvc", "-std=c11", "-Wall", "-Wextra",
+        subprocess.run([args.clang, "--target=i686-pc-windows-msvc", "-std=c11", "-Wall", "-Wextra",
                         "-Werror", "-ffreestanding", "-fshort-wchar", "-fno-stack-protector",
                         "-fno-asynchronous-unwind-tables", "-fno-builtin", "-mno-sse", "-mno-sse2",
                         "-Oz", "-c", HERE / "TurboS3Pei.c", "-o", obj], check=True)
-        link = ["lld-link", "/machine:x86", "/entry:TurboS3Entry", "/nodefaultlib",
+        link = [args.lld, "/machine:x86", "/entry:TurboS3Entry", "/nodefaultlib",
                 "/subsystem:efi_boot_service_driver,0.0", "/driver", "/filealign:32", "/align:32",
                 "/timestamp:0", "/safeseh:no", "/merge:.rdata=.text", "/merge:.edata=.text",
                 f"/out:{image}", obj]

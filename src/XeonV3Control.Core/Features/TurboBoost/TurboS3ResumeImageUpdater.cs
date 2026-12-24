@@ -241,6 +241,7 @@ public static class TurboS3ResumeImageUpdater
         List<int> offsets = files.Select(file => file.Offset).ToList();
         List<Guid> guids = files.Select(file => file.Guid).ToList();
         List<byte> types = files.Select(file => file.Type).ToList();
+        List<int> sizes = files.Select(file => file.Size).ToList();
         int top = guids.IndexOf(VolumeTopFile);
         if (top < 1) return null;
         int first = top - 1;
@@ -249,14 +250,18 @@ public static class TurboS3ResumeImageUpdater
         int pad = offsets[first + 1] + volumeStart;
         int end = offsets[top] + volumeStart;
         int module = FileOffset;
+        int moduleLength = Template.Length;
         if (relocated)
         {
             int length = RelocatedTemplate.Length;
             if (length == 0) return null;
+            moduleLength = length;
             int ourIndex = guids.IndexOf(FileGuid);
             if (ourIndex >= 0)
             {
                 module = offsets[ourIndex] + volumeStart;
+                moduleLength = sizes[ourIndex];
+                if (moduleLength < HeaderSize) return null;
             }
             else
             {
@@ -285,7 +290,7 @@ public static class TurboS3ResumeImageUpdater
                 }
                 if (module < 0) return null;
             }
-            if (module < pad + HeaderSize || module + length + HeaderSize > end) return null;
+            if (module < pad + HeaderSize || module + moduleLength + HeaderSize > end) return null;
         }
         else if (FileOffset < pad || FileOffset >= end)
         {
@@ -296,7 +301,7 @@ public static class TurboS3ResumeImageUpdater
         if (guids.IndexOf(FileGuid) >= 0)
         {
             if (relocated)
-                restored.AsSpan(module - volumeStart, RelocatedTemplate.Length + HeaderSize).Fill(0xFF);
+                restored.AsSpan(module - volumeStart, moduleLength + HeaderSize).Fill(0xFF);
             else
                 restored.AsSpan(FileOffset - volumeStart, Template.Length + HeaderSize).Fill(0xFF);
         }
@@ -395,28 +400,68 @@ public static class TurboS3ResumeImageUpdater
         if (Discover(bounded, volumeStart, relocated: true) is { } relocated)
         {
             int module = ModuleOffset(relocated);
-            if (module >= volumeStart && module <= volumeStart + volume.Length - RelocatedTemplate.Length &&
-                volume[(module - volumeStart)..].StartsWith(CustomizeRelocated(profile)))
+            int moduleLength = RelocatedModuleLength(bounded, relocated);
+            if (module >= volumeStart && moduleLength > 0 &&
+                module <= volumeStart + volume.Length - moduleLength - HeaderSize &&
+                RecognizesRelocatedTemplate(bounded.Slice(module - volumeStart, moduleLength), profile))
                 return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         }
         return null;
     }
 
-    internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile)
+    private static bool RecognizesRelocatedTemplate(ReadOnlySpan<byte> file, UndervoltProfile profile) =>
+        file.StartsWith(CustomizeRelocated(profile)) || MatchesPreviousRelocatedPeim(file, profile);
+
+    internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile) =>
+        MatchesNormalizedPreviousPeim(file, profile, isRelocated: false);
+
+    internal static bool MatchesPreviousRelocatedPeim(ReadOnlySpan<byte> file, UndervoltProfile profile) =>
+        MatchesNormalizedPreviousPeim(file, profile, isRelocated: true);
+
+    private static bool MatchesNormalizedPreviousPeim(
+        ReadOnlySpan<byte> file, UndervoltProfile profile, bool isRelocated)
     {
-        if (file.Length is not (4912 or 5616) || !HasOffsets(profile)) return false;
+        if (!HasOffsets(profile) ||
+            !UefiFfsFileParser.TryRead(file, 0, file.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
+            header.Guid != FileGuid || header.Type != 0x06)
+        {
+            return false;
+        }
         int marker = file.IndexOf(Marker);
-        if (marker < 0 || marker > file.Length - Marker.Length - UndervoltProfile.ByteSize) return false;
+        if (marker < 0 || marker != file.LastIndexOf(Marker) ||
+            marker > file.Length - Marker.Length - UndervoltProfile.ByteSize)
+        {
+            return false;
+        }
         int start = marker + Marker.Length;
-        if (!file[start..].StartsWith(profile.ToBytes())) return false;
+        if (!file[start..].StartsWith(profile.ToBytes()))
+        {
+            return false;
+        }
         byte[] normalized = file.ToArray();
         if (!UefiFfsChecksum.TryRecalculate(normalized, HeaderSize) ||
-            !file[..HeaderSize].SequenceEqual(normalized.AsSpan(0, HeaderSize))) return false;
+            !file[..HeaderSize].SequenceEqual(normalized.AsSpan(0, HeaderSize)))
+        {
+            return false;
+        }
         normalized.AsSpan(start, UndervoltProfile.ByteSize).Clear();
-        if (!UefiFfsChecksum.TryRecalculate(normalized, HeaderSize)) return false;
-        return Convert.ToHexString(SHA256.HashData(normalized)) is
-            "D52E65EBEEF45C498FD022BD83F0CFD1ACF172CAD269A87B0708A936DECD8F42" or
-            "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29";
+        if (!UefiFfsChecksum.TryRecalculate(normalized, HeaderSize))
+        {
+            return false;
+        }
+        string hash = Convert.ToHexString(SHA256.HashData(normalized));
+        return isRelocated
+            ? hash is
+                "39A1AD09A25F61B110D30767B813E41ACAA609EE3E34846727D884A5397C0A5B" or // 6024
+                "34AF5AB3172B2B94CFE32E45E882FBFCB70C6E8C0F776A1DC884EFA8AF21A8DF" or // 6216
+                "DACBBABC058AE167AB4B19017915603FA94ACD3B8BB21BB06EEB459A469C33D6"    // 6504
+            : hash is
+                "D52E65EBEEF45C498FD022BD83F0CFD1ACF172CAD269A87B0708A936DECD8F42" or
+                "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29" or
+                "1EF9AEAC1D4663F66FA04DA6BA61A0D876077689E0287206EEBE61AB759D81FB" or // 6000
+                "498F10CAA790A3D5CEB6716D50AA5062623EC69F45582A39DF419ACD89557A08" or // 6160
+                "23FA7B6E74CF01650780BC64779BC4077F8DD4CFA1FB3E0D5745E00880F3572E" or // 6192
+                "C5F87B86BCBA569BE4D04F889B6C5A2A2F3490213818CD36A403AF6160EC520F";   // 6480
     }
 
     private static void Apply(Span<byte> bytes, BiosImage image, UndervoltProfile? installed, UndervoltProfile profile,
@@ -436,37 +481,59 @@ public static class TurboS3ResumeImageUpdater
         byte[] candidate = bytes.ToArray();
         Span<byte> volume = candidate.AsSpan(layout.Volume);
         bool enable = HasOffsets(profile);
+        Layout target = layout;
+        if (enable && layout.Relocated &&
+            RelocatedModuleLength(volume, layout) != RelocatedTemplate.Length)
+        {
+            // Remove the recognized previous relocated template and place the current one.
+            RestorePad(volume, layout);
+            target = IdentifyLayout(volume, false, layout.Volume, preferRelocated: true)
+                ?? throw new InvalidDataException(OperationError.S3LayoutUnstable);
+        }
         if (enable)
         {
-            if (layout.Relocated)
+            if (target.Relocated)
             {
-                int module = ModuleOffset(layout);
-                PadHeader(module - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
+                int module = ModuleOffset(target);
+                PadHeader(module - target.Pad).CopyTo(candidate.AsSpan(target.Pad));
                 CustomizeRelocated(profile).CopyTo(candidate.AsSpan(module));
-                PadHeader(layout.End - (module + RelocatedTemplate.Length)).CopyTo(
+                PadHeader(target.End - (module + RelocatedTemplate.Length)).CopyTo(
                     candidate.AsSpan(module + RelocatedTemplate.Length));
             }
             else
             {
-                PadHeader(FileOffset - layout.Pad).CopyTo(candidate.AsSpan(layout.Pad));
+                PadHeader(FileOffset - target.Pad).CopyTo(candidate.AsSpan(target.Pad));
                 Customize(profile).CopyTo(candidate.AsSpan(FileOffset));
-                PadHeader(layout.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
+                PadHeader(target.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
             }
         }
-        else RestorePad(volume, layout);
-        Layout? verified = IdentifyLayout(volume, enable, layout.Volume);
-        if (verified is null || (enable ? verified != layout :
-                verified.Volume != layout.Volume || verified.Pad != layout.Pad ||
-                verified.End != layout.End || verified.Digest != layout.Digest))
+        else RestorePad(volume, target);
+        Layout? verified = IdentifyLayout(volume, enable, target.Volume);
+        if (verified is null || (enable ? verified != target :
+                verified.Volume != target.Volume || verified.Pad != target.Pad ||
+                verified.End != target.End || verified.Digest != target.Digest))
             throw new InvalidDataException(OperationError.S3LayoutUnstable);
         candidate.CopyTo(bytes);
+    }
+
+    private static int RelocatedModuleLength(ReadOnlySpan<byte> volume, Layout layout)
+    {
+        if (!layout.Relocated || layout.Module < layout.Volume) return RelocatedTemplate.Length;
+        int offset = layout.Module - layout.Volume;
+        if (offset > volume.Length - HeaderSize) return RelocatedTemplate.Length;
+        int size = volume[offset + AmiSecureBootSpecification.FfsSizeOffset] |
+            volume[offset + AmiSecureBootSpecification.FfsSizeOffset + 1] << 8 |
+            volume[offset + AmiSecureBootSpecification.FfsSizeOffset + 2] << 16;
+        return size >= HeaderSize && size <= volume.Length - offset - HeaderSize
+            ? size : RelocatedTemplate.Length;
     }
 
     private static void RestorePad(Span<byte> volume, Layout layout)
     {
         PadHeader(layout.End - layout.Pad).CopyTo(volume[(layout.Pad - layout.Volume)..]);
         if (layout.Relocated)
-            volume.Slice(ModuleOffset(layout) - layout.Volume, RelocatedTemplate.Length + HeaderSize).Fill(byte.MaxValue);
+            volume.Slice(ModuleOffset(layout) - layout.Volume,
+                RelocatedModuleLength(volume, layout) + HeaderSize).Fill(byte.MaxValue);
         else
             volume.Slice(FileOffset - layout.Volume, Template.Length + HeaderSize).Fill(byte.MaxValue);
     }

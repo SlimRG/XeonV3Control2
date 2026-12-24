@@ -13,17 +13,20 @@ static int HasMagic(const uint8_t *page)
     return 1;
 }
 
-static uint8_t *FindDiagBlind(uint8_t *base, size_t length)
-{
-    for (size_t offset = 0; offset + S3_DIAG_PAGE_SIZE <= length; offset += S3_DIAG_PAGE_SIZE)
-        if (HasMagic(base + offset)) return base + offset;
-    return NULL;
-}
-
 typedef struct {
     uint16_t Type, Length;
     uint32_t Reserved;
 } HOB_HEADER;
+
+typedef struct {
+    HOB_HEADER Header;
+    uint32_t Version, BootMode;
+    uint64_t MemoryTop, MemoryBottom, FreeMemoryTop, FreeMemoryBottom, EndOfHobList;
+} HANDOFF_HOB;
+
+#define HOB_LIST_FALLBACK_BYTES (16U * 1024U * 1024U)
+
+typedef struct { const uint8_t *Cursor, *End; int Completed; } HOB_WALK;
 
 typedef struct {
     HOB_HEADER Header;
@@ -32,26 +35,119 @@ typedef struct {
     uint32_t MemoryType, Reserved;
 } MEMORY_HOB;
 
-// The scan window may cover MMIO on other boards, and reading that faults.
-// With the HOB list available, only pages of RAM memory HOBs are examined.
-static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
+typedef struct {
+    HOB_HEADER Header;
+    EFI_GUID Owner;
+    uint32_t ResourceType, ResourceAttribute;
+    uint64_t PhysicalStart, ResourceLength;
+} RESOURCE_HOB;
+
+// EFI_RESOURCE_SYSTEM_MEMORY (PI 1.9); MMIO/IO/FW/reserved/unaccepted are not RAM.
+static int IsRamResourceType(uint32_t type) { return type == 0; }
+
+// PI 1.9 EFI_RESOURCE_ATTRIBUTE_*: present | initialized, readable and writable.
+#define RESOURCE_ATTRIBUTE_USABLE 0x00000003U
+#define RESOURCE_ATTRIBUTE_UNSAFE 0x00040080U /* READ_PROTECTED | READ_ONLY_PROTECTED */
+
+// EFI_MEMORY_TYPE RAM classes reserved for the DXE runtime-diagnostics page.
+static int IsDiagMemoryType(uint32_t type) { return type == 6 || type == 10; }
+
+static int HobRamRange(const HOB_HEADER *hob, uint64_t *base, uint64_t *length)
+{
+    if (hob->Type == 0x0002 && hob->Length >= sizeof(MEMORY_HOB)) {
+        const MEMORY_HOB *memory = (const void *)hob;
+        if (!IsDiagMemoryType(memory->MemoryType) || memory->Length == 0 ||
+            (memory->Base & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
+            (memory->Length & (S3_DIAG_PAGE_SIZE - 1)) != 0) return 0;
+        *base = memory->Base;
+        *length = memory->Length;
+        return 1;
+    }
+    return 0;
+}
+
+static int HobWalkInit(PEI services, HOB_WALK *walk)
 {
     void *list = NULL;
-    if ((*services)->GetHobList == NULL ||
+    if (walk == NULL || (*services)->GetHobList == NULL ||
         (*services)->GetHobList(services, &list) != EFI_SUCCESS || list == NULL)
-        return FindDiagBlind(base, length);
+        return 0;
+    const HOB_HEADER *first = list;
+    if (first->Type != 0x0001 || first->Length < sizeof(HANDOFF_HOB) ||
+        (first->Length & 7U) != 0) return 0;
+    const HANDOFF_HOB *handoff = list;
+    uint64_t start64 = (uint64_t)(uintptr_t)list;
+    uint64_t end64 = handoff->EndOfHobList;
+    if (end64 > (uint64_t)UINTPTR_MAX || end64 > handoff->MemoryTop ||
+        start64 < handoff->MemoryBottom || handoff->MemoryTop < handoff->MemoryBottom ||
+        handoff->FreeMemoryTop > handoff->MemoryTop ||
+        handoff->FreeMemoryBottom > handoff->FreeMemoryTop ||
+        handoff->FreeMemoryBottom < start64 + sizeof(HANDOFF_HOB) ||
+        end64 > handoff->FreeMemoryBottom ||
+        handoff->FreeMemoryBottom - end64 < sizeof(HOB_HEADER) ||
+        end64 < start64 + sizeof(HANDOFF_HOB) || end64 - start64 > HOB_LIST_FALLBACK_BYTES ||
+        (end64 & 7U) != 0) return 0;
+    walk->Cursor = list;
+    walk->End = (const uint8_t *)(uintptr_t)end64;
+    walk->Completed = 0;
+    return 1;
+}
+
+static const HOB_HEADER *HobWalkNext(HOB_WALK *walk)
+{
+    uintptr_t cursor = (uintptr_t)walk->Cursor;
+    uintptr_t end = (uintptr_t)walk->End;
+    if (walk->Completed || cursor > end) return NULL;
+    if (cursor == end) {
+        /* EfiEndOfHobList points at the terminating EFI_HOB_TYPE_END_OF_HOB_LIST HOB. */
+        const HOB_HEADER *tail = (const void *)cursor;
+        if (tail->Type == 0xFFFF && tail->Length == sizeof(HOB_HEADER)) walk->Completed = 1;
+        return NULL;
+    }
+    if (end - cursor < sizeof(HOB_HEADER)) return NULL;
+    const HOB_HEADER *hob = (const void *)walk->Cursor;
+    if (hob->Type == 0xFFFF) return NULL; /* premature end marker */
+    if (hob->Length < sizeof(HOB_HEADER) || (hob->Length & 7U) != 0 ||
+        hob->Length > end - cursor) return NULL;
+    walk->Cursor += hob->Length;
+    return hob;
+}
+
+static int HobListValid(PEI services)
+{
+    HOB_WALK walk;
+    if (!HobWalkInit(services, &walk)) return 0;
+    while (HobWalkNext(&walk) != NULL) {}
+    return walk.Completed;
+}
+
+static int PageInRamHobs(PEI services, uintptr_t address);
+
+// The scan window may cover MMIO on other boards, and reading that faults.
+// Only RAM-HOB pages are examined; without a HOB list diagnostics are disabled.
+static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
+{
+    if (!HobListValid(services)) return NULL;
+    HOB_WALK walk;
+    if (!HobWalkInit(services, &walk)) return NULL;
     uintptr_t first = (uintptr_t)base, last = first + length;
-    for (const HOB_HEADER *hob = list; !(hob->Type & 0x8000) && hob->Length >= sizeof(HOB_HEADER);
-         hob = (const HOB_HEADER *)((const uint8_t *)hob + hob->Length)) {
-        if (hob->Type != 0x0002 || hob->Length < sizeof(MEMORY_HOB)) continue; /* EFI_HOB_TYPE_MEMORY_ALLOCATION */
-        const MEMORY_HOB *memory = (const void *)hob;
-        if (memory->MemoryType == 0 || memory->MemoryType > 10) continue; /* reserved/MMIO are not RAM */
-        uint64_t end = memory->Base + memory->Length;
-        if (end < memory->Base) continue;
-        for (uint64_t page = memory->Base;
-             page <= end && end - page >= S3_DIAG_PAGE_SIZE; page += S3_DIAG_PAGE_SIZE) {
-            if (page < first || page >= last) continue;
-            if (HasMagic((const uint8_t *)(uintptr_t)page)) return (uint8_t *)(uintptr_t)page;
+    const HOB_HEADER *hob;
+    while ((hob = HobWalkNext(&walk)) != NULL) {
+        uint64_t start, bytes;
+        if (!HobRamRange(hob, &start, &bytes)) continue;
+        uint64_t end = start + bytes;
+        if (end < start) continue;
+        uint64_t limit = end < (uint64_t)last ? end : (uint64_t)last;
+        uint64_t page = start;
+        if (page < (uint64_t)first) {
+            uint64_t skip = ((uint64_t)first - page + S3_DIAG_PAGE_SIZE - 1) / S3_DIAG_PAGE_SIZE;
+            if (skip > (UINT64_MAX - page) / S3_DIAG_PAGE_SIZE) continue;
+            page += skip * S3_DIAG_PAGE_SIZE;
+        }
+        for (; page <= end && end - page >= S3_DIAG_PAGE_SIZE && page < limit;
+             page += S3_DIAG_PAGE_SIZE) {
+            if (PageInRamHobs(services, (uintptr_t)page) &&
+                HasMagic((const uint8_t *)(uintptr_t)page)) return (uint8_t *)(uintptr_t)page;
         }
     }
     return NULL;
@@ -62,22 +158,36 @@ static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
 // resume context (stack) instead of static storage.
 static int PageInRamHobs(PEI services, uintptr_t address)
 {
-    void *list = NULL;
-    if ((*services)->GetHobList == NULL ||
-        (*services)->GetHobList(services, &list) != EFI_SUCCESS || list == NULL)
-        return 1; /* No HOB context: preserve the fixed/fallback diagnostic path. */
+    HOB_WALK walk;
+    if (!HobWalkInit(services, &walk)) return 0;
     uint64_t page = address;
     if (page + S3_DIAG_PAGE_SIZE < page) return 0;
-    for (const HOB_HEADER *hob = list; !(hob->Type & 0x8000) && hob->Length >= sizeof(HOB_HEADER);
-         hob = (const HOB_HEADER *)((const uint8_t *)hob + hob->Length)) {
-        if (hob->Type != 0x0002 || hob->Length < sizeof(MEMORY_HOB)) continue;
-        const MEMORY_HOB *memory = (const void *)hob;
-        if (memory->MemoryType == 0 || memory->MemoryType > 10) continue;
-        uint64_t end = memory->Base + memory->Length;
-        if (end < memory->Base) continue;
-        if (page >= memory->Base && page + S3_DIAG_PAGE_SIZE <= end) return 1;
+    uint64_t pageEnd = page + S3_DIAG_PAGE_SIZE;
+    int covered = 0;
+    const HOB_HEADER *hob;
+    while ((hob = HobWalkNext(&walk)) != NULL) {
+        if (hob->Type == 0x0002) {
+            if (hob->Length < sizeof(MEMORY_HOB)) return 0;
+            const MEMORY_HOB *memory = (const void *)hob;
+            uint64_t end = memory->Base + memory->Length;
+            if (end < memory->Base || memory->Length == 0 ||
+                (memory->Base & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
+                (memory->Length & (S3_DIAG_PAGE_SIZE - 1)) != 0) return 0;
+            if (page >= end || memory->Base >= pageEnd) continue; /* no overlap */
+            if (!IsDiagMemoryType(memory->MemoryType)) return 0;
+            if (page >= memory->Base && end - page >= S3_DIAG_PAGE_SIZE) covered = 1;
+        } else if (hob->Type == 0x0003 || hob->Type == 0x000D) {
+            if (hob->Length < sizeof(RESOURCE_HOB)) return 0;
+            const RESOURCE_HOB *resource = (const void *)hob;
+            uint64_t end = resource->PhysicalStart + resource->ResourceLength;
+            if (end < resource->PhysicalStart) return 0;
+            if (page >= end || resource->PhysicalStart >= pageEnd) continue; /* no overlap */
+            if (!IsRamResourceType(resource->ResourceType) ||
+                (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_USABLE) != RESOURCE_ATTRIBUTE_USABLE ||
+                (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_UNSAFE) != 0) return 0;
+        }
     }
-    return 0;
+    return walk.Completed && covered;
 }
 
 static uint8_t *OpenDiag(PEI services)

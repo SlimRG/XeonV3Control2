@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / "src/XeonV3Control.Core/Firmware"
@@ -45,10 +44,6 @@ def main() -> int:
 
     clang = resolve_tool(args.clang, "clang")
     lld = resolve_tool(args.lld, "lld-link")
-    peim_env = os.environ.copy()
-    peim_env["PATH"] = str(clang.parent) + os.pathsep + peim_env.get("PATH", "")
-    if lld.parent != clang.parent:
-        peim_env["PATH"] = str(lld.parent) + os.pathsep + peim_env["PATH"]
 
     with tempfile.TemporaryDirectory(prefix="verify-firmware-resources-") as directory:
         temp = Path(directory)
@@ -75,10 +70,15 @@ def main() -> int:
             (True, "TurboUnlock/XeonV3TurboS3PeiReloc.ffs"),
         ):
             built = temp / Path(relative).name
-            command = [sys.executable, str(BUILD_PEIM), "--ffs-output", str(built)]
+            command = [
+                sys.executable, str(BUILD_PEIM),
+                "--clang", str(clang),
+                "--lld-link", str(lld),
+                "--ffs-output", str(built),
+            ]
             if relocated:
                 command.append("--reloc")
-            run(command, env=peim_env)
+            run(command)
             expected.append((f"s3pei:{'reloc' if relocated else 'fixed'}", built, FIRMWARE / relative))
 
         failures = 0

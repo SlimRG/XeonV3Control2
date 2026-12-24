@@ -38,27 +38,29 @@ public sealed class EmbeddedResourceTests
         string firmwareRoot = Path.Combine(Path.GetDirectoryName(coreProject)!, "Firmware");
         Assembly assembly = typeof(EmbeddedResourceNames).Assembly;
 
-        string[] expected = Directory.EnumerateFiles(firmwareRoot, "*", SearchOption.AllDirectories)
+        (string Name, string File)[] expected = Directory.EnumerateFiles(firmwareRoot, "*", SearchOption.AllDirectories)
             .Select(file =>
             {
                 string relative = Path.GetRelativePath(firmwareRoot, file);
                 string[] parts = relative.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
                 string folder = parts.Length == 1 ? "Firmware" : "Firmware." + string.Join('.', parts[..^1]);
-                return EmbeddedResourceNames.File(folder, parts[^1]);
+                return (Name: EmbeddedResourceNames.File(folder, parts[^1]), File: file);
             })
-            .Order(StringComparer.Ordinal)
+            .OrderBy(item => item.Name, StringComparer.Ordinal)
             .ToArray();
         string[] actual = assembly.GetManifestResourceNames()
             .Where(name => name.StartsWith("XeonV3Control.Core.Firmware.", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-        CollectionAssert.AreEqual(expected, actual);
-        foreach (string name in expected)
+        CollectionAssert.AreEqual(expected.Select(item => item.Name).ToArray(), actual);
+        foreach ((string name, string file) in expected)
         {
             using Stream? resource = assembly.GetManifestResourceStream(name);
             Assert.IsNotNull(resource, name);
-            Assert.IsGreaterThan(0, resource.Length, name);
+            using var copy = new MemoryStream();
+            resource.CopyTo(copy);
+            CollectionAssert.AreEqual(File.ReadAllBytes(file), copy.ToArray(), name);
         }
     }
 

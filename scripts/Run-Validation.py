@@ -97,7 +97,8 @@ def main():
             print('[SKIP] UEFI rebuild: using the existing embedded resources', flush=True)
         for index, driver in enumerate(drivers, 1):
             if driver in ('s3pei', 's3pei-reloc'):
-                command = [sys.executable, ROOT/'firmware/TurboS3Pei/build_peim.py']
+                command = [sys.executable, ROOT/'firmware/TurboS3Pei/build_peim.py',
+                           '--clang', clang, '--lld-link', lld]
                 if driver == 's3pei-reloc':
                     command.append('--reloc')
                 run(f'UEFI {index}/{len(drivers)} {driver}', *command)

@@ -37,12 +37,30 @@ public sealed record BinaryIntegrityManifest(string FileName, string Sha256, str
             fileName is "." or ".." ||
             fileName.EndsWith(' ') || fileName.EndsWith('.') ||
             fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            fileName.Any(char.IsControl))
+            fileName.Any(char.IsControl) ||
+            IsReservedDeviceName(fileName))
         {
             throw new InvalidDataException(OperationError.IntegrityManifest);
         }
 
         return fileName;
+    }
+
+    private static bool IsReservedDeviceName(string fileName)
+    {
+        int dot = fileName.IndexOf('.');
+        string stem = dot < 0 ? fileName : fileName[..dot];
+        if (stem.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("NUL", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return stem.Length == 4 &&
+            (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
+             stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
+            (stem[3] is >= '1' and <= '9' or '\u00B9' or '\u00B2' or '\u00B3');
     }
 
     private static string NormalizeSha256(string? value) =>

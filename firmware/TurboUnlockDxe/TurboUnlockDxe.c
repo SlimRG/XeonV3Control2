@@ -354,10 +354,10 @@ static void EFIAPI RestoreSocket(void *context)
 {
     SOCKET *socket = context;
     socket->Stage = RestoreFailed;
-    if (ReadMicrocode() != 0 || (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0) return;
-
-    uint64_t current[3];
-    int uvRestored = UvRestore(socket);
+    int blocked = ReadMicrocode() != 0;
+    int locked = (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0;
+    int uvRestored = 0;
+    if (!blocked && !locked) uvRestored = UvRestore(socket);
     int powerRestored = 1;
     if (socket->PowerChanged) {
         WriteMsr(MSR_PACKAGE_POWER_LIMIT, socket->PowerPrevious);
@@ -379,9 +379,12 @@ static void EFIAPI RestoreSocket(void *context)
         WriteMsr(MSR_EPB, socket->PmEpbPrevious);
         powerRestored = powerRestored && ReadMsr(MSR_EPB) == socket->PmEpbPrevious;
     }
-    ReadLimits(current, socket->CoreCount);
-    if (SetLimits(current, socket->Previous, socket->CoreCount) && uvRestored)
-        socket->Stage = powerRestored ? Restored : RestoreFailed;
+    if (!blocked && !locked) {
+        uint64_t current[3];
+        ReadLimits(current, socket->CoreCount);
+        if (!SetLimits(current, socket->Previous, socket->CoreCount)) uvRestored = 0;
+    }
+    if (!blocked && !locked && uvRestored && powerRestored) socket->Stage = Restored;
 }
 
 static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
@@ -539,6 +542,24 @@ static int SocketNeedsRestore(const SOCKET *socket)
         socket->C1eChanged || socket->PmA01Changed || socket->PmEpbChanged;
 }
 
+static void RestoreSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology, size_t count)
+{
+    for (size_t rollback = count; rollback != 0; --rollback) {
+        SOCKET *previous = &topology->Sockets[topology->Order[rollback - 1]];
+        if (!SocketNeedsRestore(previous)) continue;
+        STAGE result = previous->Stage;
+        RunOnProcessor(mp, topology->Bsp, previous->Processor, previous, RestoreSocket);
+        previous->Restore = previous->Stage;
+        if (previous->Stage != Restored) {
+            previous->Stage = RestoreFailed;
+        } else if (result != Applied) {
+            previous->Stage = result == RestoreFailed &&
+                previous->FivrStage != NotRun && previous->FivrStage != Applied
+                ? previous->FivrStage : result;
+        }
+    }
+}
+
 static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
 {
     for (size_t i = 0; i < topology->Count; ++i) {
@@ -547,15 +568,7 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
         socket->Apply = socket->Stage;
         if (socket->Stage == Applied) continue;
 
-        for (size_t rollback = i + 1; rollback != 0; --rollback) {
-            SOCKET *previous = &topology->Sockets[topology->Order[rollback - 1]];
-            if (!SocketNeedsRestore(previous)) continue;
-            STAGE result = previous->Stage;
-            RunOnProcessor(mp, topology->Bsp, previous->Processor, previous, RestoreSocket);
-            previous->Restore = previous->Stage;
-            if (previous->Stage != Restored) previous->Stage = RestoreFailed;
-            else if (result != Applied) previous->Stage = result;
-        }
+        RestoreSockets(mp, topology, i + 1);
         for (size_t i = 0; i < topology->Count; ++i)
             if (topology->Sockets[i].SvidResetRequested) { SvidResetOnce(); break; }
         return 0;
@@ -573,12 +586,18 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, ReachSocket);
-        if (socket->Stage != Applied) return 0;
+        if (socket->Stage != Applied) {
+            RestoreSockets(mp, topology, topology->Count);
+            return 0;
+        }
     }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, LockSocket);
-        if (socket->Stage != Applied) return 0;
+        if (socket->Stage != Applied) {
+            RestoreSockets(mp, topology, topology->Count);
+            return 0;
+        }
     }
     SvidResetClear();
     return 1;

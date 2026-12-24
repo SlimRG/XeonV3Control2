@@ -819,11 +819,11 @@ public static class SecureBootImageUpdater
         return certificate.Export(X509ContentType.Cert);
     }
 
-    private static bool IsUsablePlatformKey(FirmwareCertificate certificate) =>
+    internal static bool IsUsablePlatformKey(FirmwareCertificate certificate) =>
         !certificate.Dangerous &&
         certificate.StrongPublicKey &&
         certificate.SignatureAlgorithmStatus == CertificateSignatureAlgorithmStatus.Strong &&
-        certificate.SignatureStatus != CertificateSignatureStatus.Invalid;
+        certificate.SignatureStatus == CertificateSignatureStatus.Verified;
 
     private static bool ManagedCertificateStoresRequireUpdate(
         ReadOnlySpan<byte> source,
