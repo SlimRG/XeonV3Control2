@@ -42,7 +42,8 @@ typedef struct {
 // only that exact page when covered by an explicit RuntimeServicesData/ACPI NVS
 // allocation HOB, stamped with the magic and the matching token. There is no
 // fixed-address or magic-scan fallback: without a valid published page the
-// PEIM leaves diagnostics disabled instead of touching unvalidated memory.
+// PEIM leaves diagnostics disabled instead of touching unvalidated memory
+// (known bench limitation when PEI variable services are absent, TODO:97). */
 #define S3_DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
                             EFI_VARIABLE_RUNTIME_ACCESS)
 

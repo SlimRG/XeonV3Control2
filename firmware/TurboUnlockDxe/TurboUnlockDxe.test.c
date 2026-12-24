@@ -77,6 +77,7 @@ static TEST_NVS *nvs;
 static uint64_t nvsAddress;
 static EFI_MEMORY_DESCRIPTOR mapBuffer;
 static size_t allocatedPages, freedPages, failPageAt;
+static int diagVariablePresent;
 static EFI_STATUS EFIAPI AllocateTestPages(uint32_t mode, uint32_t type, size_t count, uint64_t *address)
 {
     assert(count == 1);
@@ -486,6 +487,8 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         if (rejectDiagWrite) return EFI_DEVICE_ERROR;
         assert(guid == &mS3DiagGuid);
         if (size == 0 && data == NULL && attributes == 0) {
+            if (!diagVariablePresent) return EFI_NOT_FOUND;
+            diagVariablePresent = 0;
             ++diagCleared;
             return EFI_SUCCESS;
         }
@@ -493,6 +496,7 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         S3_DIAG_POINTER pointer;
         memcpy(&pointer, data, sizeof(pointer));
         if (pointer.Address == 0 && pointer.Token == 0) {
+            diagVariablePresent = 1;
             ++diagCleared;
             return EFI_SUCCESS;
         }
@@ -501,6 +505,7 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         for (size_t i = 0; i < sizeof(stored); ++i)
             stored |= (uint64_t)mS3DiagPage[S3_DIAG_TOKEN_OFFSET + i] << (i * 8);
         assert(pointer.Token == stored && memcmp(mS3DiagPage, S3_DIAG_MAGIC, 8) == 0);
+        diagVariablePresent = 1;
         ++diagArmed;
         return EFI_SUCCESS;
     }
@@ -656,6 +661,7 @@ static void Reset(size_t count)
     failPageAt = SIZE_MAX;
     skipEndOfDxe = rejectEndOfDxe = 0;
     useVariables = variablePresent = rejectVariableWrite = rejectDiagWrite = useGop = 0;
+    diagVariablePresent = 0;
     variableStoredSize = 0;
     variableReads = variableWrites = blits = 0;
     badgeBlits = qrBlits = 0;
@@ -1179,12 +1185,12 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
     if (failAllocation || failSetup) {
         assert(mS3Status == (failAllocation ? S3Allocation : S3SocketSetup));
         assert(allocatedPages == (failAllocation ? 1 : 2) && freedPages == allocatedPages && diagArmed == 0);
-        assert(diagCleared == 2);
+        assert(diagCleared == 0);
         assert(memcmp(original, nvs, sizeof(original)) == 0);
         return;
     }
     assert(mS3Status == S3Configured && allocatedPages == 2 && freedPages == 0 && diagArmed == 1);
-    assert(diagCleared == 1);
+    assert(diagCleared == 0);
     unsigned owners[F8dSockets] = {0};
     for (size_t i = 0; i < total; ++i) {
         S3_REGISTER_TABLE *table = &nvs->Post[i];

@@ -17,6 +17,8 @@ internal static class S3DiagReader
     private const int StageOffset = 8;
     private const int FailOffset = 9;
     private const int DetailOffset = 10;
+    private const int TokenOffset = 128;
+    private const int PageSize = 4096;
     private const int ErrorEnvironmentVariableNotFound = 203;
     private const int ErrorPrivilegeNotHeld = 1314;
     private const int ErrorNotAllAssigned = 1300;
@@ -45,12 +47,26 @@ internal static class S3DiagReader
 
     internal static S3DiagReading Read(ThrottleStopDriver driver)
     {
-        ulong address = ReadVariableAddress();
+        (ulong address, ulong token) = ReadVariablePointer();
         byte[] page = new byte[PageWordCount * 4];
         for (int word = 0; word < PageWordCount; ++word)
         {
             uint value = driver.ReadPhysicalDword(address + (uint)(word * 4));
             BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(word * 4), value);
+        }
+
+        if (Encoding.ASCII.GetString(page, 0, Magic.Length) != Magic)
+        {
+            throw new InvalidDataException(
+                string.Create(CultureInfo.InvariantCulture,
+                    $"XV3S3Diag page 0x{address:X} has no diagnostic magic."));
+        }
+        ulong pageToken = BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(TokenOffset));
+        if (pageToken != token)
+        {
+            throw new InvalidDataException(
+                string.Create(CultureInfo.InvariantCulture,
+                    $"XV3S3Diag page 0x{address:X} token 0x{pageToken:X16} != 0x{token:X16}."));
         }
 
         byte stage = page[StageOffset];
@@ -122,7 +138,7 @@ internal static class S3DiagReader
             ? name
             : string.Create(CultureInfo.InvariantCulture, $"0x{code:X2}");
 
-    private static ulong ReadVariableAddress()
+    private static (ulong Address, ulong Token) ReadVariablePointer()
     {
         EnableEnvironmentPrivilege();
         byte[] buffer = new byte[16];
@@ -146,14 +162,15 @@ internal static class S3DiagReader
 
         ulong address = BinaryPrimitives.ReadUInt64LittleEndian(buffer);
         ulong token = BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(8));
-        if (address == 0 || address > uint.MaxValue - 0xFFF || token == 0)
+        if (address == 0 || address > uint.MaxValue - (PageSize - 1) ||
+            (address & (PageSize - 1)) != 0 || token == 0)
         {
             throw new InvalidDataException(
                 string.Create(CultureInfo.InvariantCulture,
                     $"XV3S3Diag address 0x{address:X} token 0x{token:X16} is invalid."));
         }
 
-        return address;
+        return (address, token);
     }
 
     // Reading a UEFI variable from Windows requires SeSystemEnvironmentPrivilege.

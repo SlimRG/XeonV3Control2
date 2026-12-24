@@ -1145,7 +1145,15 @@ public static class SecureBootInspector
     private static string NormalizeNameString(string value)
     {
         string normalized = value.Normalize(NormalizationForm.FormKC);
-        string lower = UnicodeCaseFolding.Fold(normalized).Normalize(NormalizationForm.FormC);
+        var mapped = new StringBuilder(normalized.Length);
+        foreach (Rune rune in normalized.EnumerateRunes())
+        {
+            // RFC 4518 §2.2: map Default_Ignorable_Code_Point characters to nothing.
+            if (IsIgnorableForName(rune.Value)) continue;
+            mapped.Append(rune.ToString());
+        }
+        string lower = UnicodeCaseFolding.Fold(mapped.ToString())
+            .Normalize(NormalizationForm.FormKC).Normalize(NormalizationForm.FormC);
         var result = new StringBuilder(lower.Length);
         bool pendingSpace = false;
         foreach (char character in lower)
@@ -1164,6 +1172,20 @@ public static class SecureBootInspector
         }
         return result.ToString();
     }
+
+    // RFC 4518 §2.2 / RFC 3454 §B.1: Default_Ignorable_Code_Point (including U+00AD).
+    private static bool IsIgnorableForName(int codePoint) =>
+        codePoint == 0x00AD || codePoint == 0x034F || codePoint == 0x061C ||
+        codePoint == 0x115F || codePoint == 0x1160 || codePoint == 0x17B4 || codePoint == 0x17B5 ||
+        (codePoint >= 0x180B && codePoint <= 0x180F) ||
+        (codePoint >= 0x200B && codePoint <= 0x200F) ||
+        (codePoint >= 0x202A && codePoint <= 0x202E) ||
+        (codePoint >= 0x2060 && codePoint <= 0x206F) ||
+        codePoint == 0x3164 || (codePoint >= 0xFE00 && codePoint <= 0xFE0F) ||
+        codePoint == 0xFEFF || codePoint == 0xFFA0 ||
+        (codePoint >= 0x1BCA0 && codePoint <= 0x1BCA3) ||
+        (codePoint >= 0x1D173 && codePoint <= 0x1D17A) ||
+        (codePoint >= 0xE0000 && codePoint <= 0xE0FFF);
 
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {

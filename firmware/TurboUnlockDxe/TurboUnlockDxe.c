@@ -689,8 +689,9 @@ static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
 {
     if (runtime == NULL || runtime->SetVariable == NULL) return 1;
-    /* Drop a previous boot's page pointer when this boot did not arm S3. */
-    if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL) == EFI_SUCCESS) return 1;
+    /* Drop a previous boot's pointer only if the variable actually exists. */
+    EFI_STATUS status = runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL);
+    if (status == EFI_SUCCESS || status == EFI_NOT_FOUND) return 1;
     S3_DIAG_POINTER zero = {0, 0};
     return runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
         sizeof(zero), &zero) == EFI_SUCCESS;
