@@ -141,6 +141,10 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
                 .ToArray();
             return new FirmwareReadSnapshot(biosImage, FirmwareReadScope.BiosRegion, statuses.ToArray());
         }
+        if (!DescriptorRegionMapMatches(fullImage, descriptorStatus, regions))
+        {
+            throw new InvalidDataException(FirmwareValidationError.InvalidDescriptor);
+        }
 
         if (flashSize > fullImage.Length)
         {
@@ -430,6 +434,89 @@ public sealed class X99SpiReader(ISpiRegisters registers) : IFirmwareReader
 
     private static bool HasReadPermission(uint permissions, int regionIndex) =>
         (permissions & (1u << regionIndex)) != 0;
+
+    private static bool DescriptorRegionMapMatches(
+        ReadOnlySpan<byte> image,
+        FirmwareRegionReadStatus descriptor,
+        IReadOnlyList<SpiRegionDefinition> liveRegions)
+    {
+        if (descriptor.Start != 0 || !descriptor.Readable ||
+            descriptor.Length < IntelFlashDescriptorSpecification.DescriptorWindowBytes ||
+            image.Length < IntelFlashDescriptorSpecification.DescriptorWindowBytes ||
+            BinaryPrimitives.ReadUInt32LittleEndian(
+                image.Slice(IntelFlashDescriptorSpecification.SignatureOffset, sizeof(uint))) !=
+                IntelFlashDescriptorSpecification.Signature)
+        {
+            return false;
+        }
+
+        uint flashMap0 = BinaryPrimitives.ReadUInt32LittleEndian(
+            image.Slice(IntelFlashDescriptorSpecification.FlashMap0Offset, sizeof(uint)));
+        int regionBase = checked((int)((flashMap0 >> IntelFlashDescriptorSpecification.RegionBaseFieldShift) &
+            IntelFlashDescriptorSpecification.RegionBaseFieldMask) *
+            IntelFlashDescriptorSpecification.RegionTableAddressUnitBytes);
+        int regionCount = checked((int)((flashMap0 >> IntelFlashDescriptorSpecification.RegionCountFieldShift) &
+            IntelFlashDescriptorSpecification.RegionCountFieldMask) +
+            IntelFlashDescriptorSpecification.RegionCountBias);
+        if (regionCount < 1 || regionCount > IntelFlashDescriptorSpecification.MaximumRegionCount ||
+            regionBase < IntelFlashDescriptorSpecification.MinimumRegionTableOffset ||
+            regionBase + regionCount * IntelFlashDescriptorSpecification.RegionEntryBytes >
+                IntelFlashDescriptorSpecification.DescriptorWindowBytes ||
+            regionBase + regionCount * IntelFlashDescriptorSpecification.RegionEntryBytes > descriptor.Length)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < X99Platform.Spi.FlashRegionCount; index++)
+        {
+            SpiRegionDefinition? live = liveRegions.FirstOrDefault(region => region.Index == index);
+            if (index >= regionCount)
+            {
+                if (live is not null)
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            uint value = BinaryPrimitives.ReadUInt32LittleEndian(image.Slice(
+                regionBase + index * IntelFlashDescriptorSpecification.RegionEntryBytes,
+                IntelFlashDescriptorSpecification.RegionEntryBytes));
+            bool unused = index > 0 &&
+                (value == 0 || value == IntelFlashDescriptorSpecification.RegionAddressFieldMask);
+            if (unused)
+            {
+                if (live is not null)
+                {
+                    return false;
+                }
+                continue;
+            }
+            if ((value & X99Platform.Spi.RegionReservedBitsMask) != 0)
+            {
+                return false;
+            }
+            uint startField = value & IntelFlashDescriptorSpecification.RegionAddressFieldMask;
+            uint endField = (value >> 16) & IntelFlashDescriptorSpecification.RegionAddressFieldMask;
+            if (startField > endField)
+            {
+                return false;
+            }
+            uint start = startField << IntelFlashDescriptorSpecification.RegionAddressShift;
+            uint end = (endField << IntelFlashDescriptorSpecification.RegionAddressShift) |
+                X99Platform.Spi.RegionTailMask;
+            if (end >= X99Platform.Spi.MaximumFlashAddressExclusive)
+            {
+                return false;
+            }
+            long length = (long)end - start + 1;
+            if (live is null || live.Start != start || live.Length != length)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     internal static bool TryDecodeFlashSize(
         ReadOnlySpan<byte> image,

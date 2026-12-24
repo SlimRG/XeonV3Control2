@@ -51,8 +51,15 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             throw new InvalidDataException(OperationError.FlashLayoutMismatch);
         }
+        var reader = new X99SpiReader(registers);
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> regionMap = reader.ReadRegionMap();
+        if (!regionMap.Any(region => region.Kind == FlashRegionKind.BIOS &&
+                region.Start == biosStart && region.Length == biosLength))
+        {
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+        }
 
-        byte[] targetBios = SelectTargetBios(targetImageBytes, targetImage, biosLength);
+        byte[] targetBios = SelectTargetBios(targetImageBytes, targetImage, biosStart, biosLength);
         byte[] currentBios = new byte[biosLength];
         ReadRange(biosStart, currentBios, cancellationToken);
         ValidateTargetIdentity(currentBios, targetBios, cancellationToken);
@@ -78,17 +85,23 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
 
         SpiProtectionSnapshot protectionSnapshot = ReadProtectionSnapshot();
-        EnsureBiosWritePermission(protectionSnapshot.Permissions);
+        EnsureRegionReadWritePermission(protectionSnapshot.Permissions, FlashRegionKind.BIOS);
         EnsureChangedSectorsWritable(biosStart, changed, protectionSnapshot.ProtectedRanges);
         EnsureChangedSectorsUse4KErase(biosStart, changed);
         EnsureProtectionConfigurationUnchanged(protectionSnapshot);
 
         byte initialBiosControl = registers.ReadBiosControl();
+        if (((initialBiosControl ^ protectionSnapshot.BiosControl) & X99Platform.BiosLockEnable) != 0)
+        {
+            throw new IOException(OperationError.FlashProtectionStateChanged);
+        }
         EnsureSmmBiosWriteProtectionDisabled(initialBiosControl, eraseStarted: false);
+        bool biosInitiallyEnabled = (initialBiosControl & X99Platform.BiosWriteEnable) != 0;
+        bool biosWeModified = false;
         Exception? operationFailure = null;
         try
         {
-            EnableBiosWriteAccess(initialBiosControl);
+            EnableBiosWriteAccess(initialBiosControl, out biosWeModified);
             byte[] preflight = new byte[SectorBytes];
             byte[] verify = new byte[SectorBytes];
             int completed = 0;
@@ -105,7 +118,8 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                     throw new IOException(OperationError.FlashSourceChanged);
                 }
 
-                // Re-read FRAP/PR0-PR4 and BIOS_CNTL immediately before the destructive command.
+                // Re-read FRAP/PR0-PR4, BIOS_CNTL and FREG map immediately before the destructive command.
+                EnsureRegionMapUnchanged(reader, regionMap);
                 EnsureProtectionConfigurationUnchanged(protectionSnapshot);
                 EnsureBiosWriteAccess(eraseStarted: completed > 0);
 
@@ -121,8 +135,12 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                         continue;
                     }
 
-                    // BIOSWE can be cleared by firmware/SMM independently of SPIBAR. Re-assert only
-                    // this single host-write-enable bit if needed; BLE/SMM_BWP are never changed.
+                    // A privilege/range drift that revokes write access to this exact sector
+                    // stops before the next FGO; the sector may now be erased or partially written.
+                    EnsureCurrentSectorWritable(FlashRegionKind.BIOS, absolute, reader);
+
+                    // BIOSWE can be cleared by firmware/SMM independently of SPIBAR. Once revoked,
+                    // fail closed instead of repeatedly re-enabling it (especially when BLE=1).
                     EnsureBiosWriteAccess(eraseStarted: true);
                     Program64(checked(absolute + (uint)chunk), payload, CancellationToken.None);
                 }
@@ -157,7 +175,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
         finally
         {
-            RestoreBiosWriteAccess(initialBiosControl, operationFailure);
+            RestoreBiosWriteAccess(initialBiosControl, biosWeModified, operationFailure);
         }
     }
 
@@ -330,6 +348,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 
         SpiProtectionSnapshot protectionSnapshot = ReadProtectionSnapshot();
         EnsureRegionReadWritePermission(protectionSnapshot.Permissions, FlashRegionKind.ME);
+        EnsureRegionReadPermission(protectionSnapshot.Permissions, FlashRegionKind.BIOS);
 
         byte[] currentEngine = new byte[engineLength];
         ReadRange(engineStart, currentEngine, cancellationToken);
@@ -396,10 +415,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             // when FRAP already grants host read/write access and no PR0-PR4 range protects
             // the sector. Once erase starts, finish and verify the current sector before
             // observing cancellation or protection drift.
-            if (!reader.ReadRegionMap().SequenceEqual(regionMap))
-            {
-                throw new IOException(OperationError.FlashProtectionStateChanged);
-            }
+            EnsureRegionMapUnchanged(reader, regionMap);
             EnsureProtectionConfigurationUnchanged(protectionSnapshot);
             Erase4K(absolute, CancellationToken.None);
 
@@ -412,6 +428,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                     continue;
                 }
 
+                EnsureCurrentSectorWritable(FlashRegionKind.ME, absolute, reader);
                 Program64(checked(absolute + (uint)chunk), payload, CancellationToken.None);
             }
 
@@ -441,21 +458,26 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             Convert.ToHexString(SHA256.HashData(final)));
     }
 
-    private void EnableBiosWriteAccess(byte initial)
+    private void EnableBiosWriteAccess(byte initial, out bool biosWeModified)
     {
-        if ((initial & X99Platform.BiosWriteEnable) == 0)
+        bool initiallyEnabled = (initial & X99Platform.BiosWriteEnable) != 0;
+        biosWeModified = false;
+        if (!initiallyEnabled)
         {
+            // Mark as modified before the write: even a partially applied write must be
+            // restored to the original BIOSWE=0 state in finally.
+            biosWeModified = true;
             registers.SetBiosWriteEnable(true);
         }
-        EnsureBiosWriteAccess();
+        EnsureBiosWriteAccess(eraseStarted: false);
 
         // A BIOSWE transition can generate an SMI when BLE is set. Read a second time after the
         // transition so an SMI handler that immediately revokes BIOSWE is detected before erase.
         Thread.SpinWait(256);
-        EnsureBiosWriteAccess();
+        EnsureBiosWriteAccess(eraseStarted: false);
     }
 
-    private void EnsureBiosWriteAccess(bool eraseStarted = false)
+    private void EnsureBiosWriteAccess(bool eraseStarted)
     {
         byte control = registers.ReadBiosControl();
         EnsureSmmBiosWriteProtectionDisabled(control, eraseStarted);
@@ -463,15 +485,9 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             return;
         }
-
-        registers.SetBiosWriteEnable(true);
-        control = registers.ReadBiosControl();
-        EnsureSmmBiosWriteProtectionDisabled(control, eraseStarted);
-        if ((control & X99Platform.BiosWriteEnable) == 0)
-        {
-            throw new IOException(OperationError.FlashBiosWriteEnableUnavailable, new InvalidOperationException(
-                DescribeBiosControl(control)));
-        }
+        throw new IOException(
+            eraseStarted ? OperationError.FlashSectorWriteAccessLost : OperationError.FlashBiosWriteEnableUnavailable,
+            new InvalidOperationException(DescribeBiosControl(control)));
     }
 
     private static void EnsureSmmBiosWriteProtectionDisabled(byte control, bool eraseStarted)
@@ -485,8 +501,15 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private void RestoreBiosWriteAccess(byte initial, Exception? operationFailure)
+    private void RestoreBiosWriteAccess(byte initial, bool biosWeModified, Exception? operationFailure)
     {
+        if (!biosWeModified)
+        {
+            // BIOSWE was already enabled (or never touched) before this operation. Do not
+            // re-enable it if firmware/SMM revoked it while flashing was running.
+            return;
+        }
+
         bool initiallyEnabled = (initial & X99Platform.BiosWriteEnable) != 0;
         try
         {
@@ -498,9 +521,16 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                     $"Initial {DescribeBiosControl(initial)}; restored {DescribeBiosControl(restored)}"));
             }
         }
-        catch (Exception restoreError) when (operationFailure is not null)
+        catch (Exception restoreError)
         {
-            operationFailure.Data["BIOSWE restore failure"] = restoreError.ToString();
+            if (operationFailure is null)
+            {
+                throw new IOException(OperationError.FlashBiosWriteRestoreFailed, restoreError);
+            }
+            var combined = new IOException(OperationError.FlashBiosWriteRestoreFailed, operationFailure);
+            combined.Data["BIOSWE restore failure"] = restoreError.ToString();
+            combined.Data["Flash operation failure"] = operationFailure.ToString();
+            throw combined;
         }
     }
 
@@ -528,14 +558,14 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
-    private static byte[] SelectTargetBios(ReadOnlySpan<byte> source, BiosImage image, int expectedLength)
+    private static byte[] SelectTargetBios(ReadOnlySpan<byte> source, BiosImage image, uint expectedStart, int expectedLength)
     {
         EnsureBiosWriteIsIsolated(image.Regions);
         FlashRegion? region = image.Regions.SingleOrDefault(item => item.Kind == FlashRegionKind.BIOS);
         if (region is not null)
         {
-            if (!region.WithinImage || region.Length != expectedLength || region.Offset < 0 ||
-                region.Offset > source.Length - region.Length)
+            if (!region.WithinImage || region.Offset != expectedStart || region.Length != expectedLength ||
+                region.Offset < 0 || region.Offset > source.Length - region.Length)
             {
                 throw new InvalidDataException(OperationError.FlashLayoutMismatch);
             }
@@ -1059,6 +1089,9 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         byte[] effectiveTarget = target.ToArray();
         current.Slice(preserveOffset, preserveLength).CopyTo(
             effectiveTarget.AsSpan(preserveOffset, preserveLength));
+        // The merged BIOS must still be a structurally valid image before any erase is allowed.
+        BiosImage effectiveImage = BiosImageLoader.Analyze(effectiveTarget, cancellationToken: token);
+        BiosImageLoader.EnsureValidBiosImage(effectiveImage);
         return effectiveTarget;
     }
 
@@ -1272,7 +1305,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
     private void EnsureControllerReady()
     {
         uint status = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
-        if ((status & X99Platform.Spi.DescriptorValid) == 0)
+        if (status == ushort.MaxValue || (status & X99Platform.Spi.DescriptorValid) == 0)
         {
             throw new IOException(OperationError.DescriptorUnavailable);
         }
@@ -1281,9 +1314,6 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             throw new IOException(OperationError.SpiBusy);
         }
     }
-
-    private static void EnsureBiosWritePermission(uint permissions) =>
-        EnsureRegionWritePermission(permissions, FlashRegionKind.BIOS);
 
     private static void EnsureRegionWritePermission(uint permissions, FlashRegionKind kind)
     {
@@ -1350,6 +1380,31 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 throw new IOException(OperationError.FlashProtectionStateChanged);
             }
         }
+
+        byte currentBiosControl = registers.ReadBiosControl();
+        if (((currentBiosControl ^ expected.BiosControl) & X99Platform.BiosLockEnable) != 0)
+        {
+            throw new IOException(OperationError.FlashProtectionStateChanged);
+        }
+    }
+
+    private static void EnsureRegionMapUnchanged(
+        X99SpiReader reader,
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> expected)
+    {
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> current;
+        try
+        {
+            current = reader.ReadRegionMap();
+        }
+        catch (InvalidDataException error)
+        {
+            throw new IOException(OperationError.FlashProtectionStateChanged, error);
+        }
+        if (!current.SequenceEqual(expected))
+        {
+            throw new IOException(OperationError.FlashProtectionStateChanged);
+        }
     }
 
     private static void EnsureChangedSectorsWritable(
@@ -1391,17 +1446,93 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
     }
 
+    private void EnsureCurrentSectorWritable(FlashRegionKind kind, uint sectorStart, X99SpiReader reader)
+    {
+        uint permissions = registers.Read(
+            X99Platform.Spi.FlashRegionAccessPermissionsRegister,
+            X99Platform.Spi.DwordWidth);
+        uint writeBit = 1u << (8 + (int)kind);
+        if ((permissions & writeBit) == 0)
+        {
+            throw CreateSectorWriteLost();
+        }
+
+        uint sectorEnd = checked(sectorStart + (uint)SectorBytes - 1u);
+        for (int index = 0; index < X99Platform.Spi.ProtectedRangeCount; index++)
+        {
+            int register = X99Platform.Spi.ProtectedRange0Register +
+                index * X99Platform.Spi.ProtectedRangeRegisterStride;
+            uint value = registers.Read(register, X99Platform.Spi.DwordWidth);
+            if ((value & X99Platform.Spi.ProtectedRangeReservedBitsMask) != 0)
+            {
+                throw CreateSectorWriteLost();
+            }
+            if ((value & X99Platform.Spi.ProtectedRangeWriteProtection) == 0)
+            {
+                continue;
+            }
+
+            uint protectedStart = (value & X99Platform.Spi.ProtectedRangeFieldMask) <<
+                X99Platform.Spi.RegionAddressShift;
+            uint protectedEnd = ((value >> 16) & X99Platform.Spi.ProtectedRangeFieldMask) <<
+                X99Platform.Spi.RegionAddressShift;
+            protectedEnd |= X99Platform.Spi.RegionTailMask;
+            if (protectedStart > protectedEnd || (sectorStart <= protectedEnd && sectorEnd >= protectedStart))
+            {
+                throw CreateSectorWriteLost();
+            }
+        }
+
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> currentMap;
+        try
+        {
+            currentMap = reader.ReadRegionMap();
+        }
+        catch (InvalidDataException error)
+        {
+            throw CreateSectorWriteLost(error);
+        }
+        X99SpiReader.SpiRegionDefinition? region = currentMap.FirstOrDefault(item => item.Kind == kind);
+        if (region is null || sectorStart < region.Start ||
+            (ulong)sectorStart + SectorBytes > (ulong)region.Start + (ulong)region.Length)
+        {
+            throw CreateSectorWriteLost();
+        }
+    }
+
+    private static IOException CreateSectorWriteLost(Exception? inner = null) =>
+        new(OperationError.FlashSectorWriteAccessLost,
+            inner ?? new InvalidOperationException("Write access to the current SPI sector was revoked."));
+
     private void EnsureChangedSectorsUse4KErase(uint biosStart, IReadOnlyList<int> changedSectors)
     {
         foreach (int relativeOffset in changedSectors)
         {
             uint address = checked(biosStart + (uint)relativeOffset);
-            registers.Write(X99Platform.Spi.FlashAddressRegister, X99Platform.Spi.DwordWidth, address);
-            uint status = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
-            if ((status & X99Platform.Spi.BlockEraseSizeMask) != X99Platform.Spi.BlockEraseSize4K)
-            {
-                throw new IOException(OperationError.FlashEraseSizeUnsupported);
-            }
+            EnsureEraseSize4K(address);
+        }
+    }
+
+    private void EnsureEraseSize4K(uint address)
+    {
+        uint before = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
+        if (before == ushort.MaxValue || (before & X99Platform.Spi.DescriptorValid) == 0)
+        {
+            throw new IOException(OperationError.DescriptorUnavailable);
+        }
+        if ((before & X99Platform.Spi.CycleInProgress) != 0)
+        {
+            throw new IOException(OperationError.SpiBusy);
+        }
+        registers.Write(X99Platform.Spi.FlashAddressRegister, X99Platform.Spi.DwordWidth, address);
+        uint status = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
+        if ((status & X99Platform.Spi.CycleInProgress) != 0)
+        {
+            throw new IOException(OperationError.SpiBusy);
+        }
+        if ((status & X99Platform.Spi.BlockEraseSizeMask) != X99Platform.Spi.BlockEraseSize4K)
+        {
+            throw new IOException(OperationError.FlashEraseSizeUnsupported);
         }
     }
 
@@ -1446,6 +1577,9 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             throw new ArgumentException("The SPI address must be transfer-aligned.", nameof(address));
         }
+        // Check SCIP/stale status before touching the data window so a busy controller
+        // cannot receive a half-updated 64-byte write payload.
+        PrepareCycle();
         for (int dword = 0; dword < X99Platform.Spi.TransferDwords; dword++)
         {
             uint value = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(dword * 4, 4));
@@ -1454,7 +1588,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 X99Platform.Spi.DwordWidth,
                 value);
         }
-        StartCycle(address, X99Platform.Spi.ProgramCycleCommand, token);
+        IssueCycle(address, X99Platform.Spi.ProgramCycleCommand, token);
     }
 
     private void Erase4K(uint address, CancellationToken token)
@@ -1463,15 +1597,80 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             throw new ArgumentException("The erase address must be sector-aligned.", nameof(address));
         }
-        StartCycle(address, X99Platform.Spi.Erase4KCycleCommand, token);
+        PrepareCycle();
+        IssueCycle(address, X99Platform.Spi.Erase4KCycleCommand, token);
     }
 
     private void StartCycle(uint address, uint command, CancellationToken token)
     {
+        PrepareCycle();
+        IssueCycle(address, command, token);
+    }
+
+    private void PrepareCycle()
+    {
         uint before = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
+        if (before == ushort.MaxValue || (before & X99Platform.Spi.DescriptorValid) == 0)
+        {
+            throw new IOException(OperationError.DescriptorUnavailable);
+        }
+        if ((before & X99Platform.Spi.CycleInProgress) != 0)
+        {
+            throw new IOException(OperationError.SpiBusy);
+        }
+
+        // Clear only the RW1C completion bits and verify the clear before changing
+        // FADDR/HSFC; otherwise a stale FDONE could complete the next wait immediately.
         registers.Write(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth,
             before & X99Platform.Spi.CompletionStatusWriteOneToClear);
+        uint cleared = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
+        if ((cleared & X99Platform.Spi.CompletionStatusWriteOneToClear) != 0)
+        {
+            throw new IOException(OperationError.SpiStatusClearFailed, new InvalidOperationException(
+                $"SPI status clear failed: HSFS=0x{cleared:X4}."));
+        }
+        if ((cleared & X99Platform.Spi.CycleInProgress) != 0)
+        {
+            throw new IOException(OperationError.SpiBusy);
+        }
+    }
+
+    private void IssueCycle(uint address, uint command, CancellationToken token)
+    {
         registers.Write(X99Platform.Spi.FlashAddressRegister, X99Platform.Spi.DwordWidth, address);
+        uint readback = registers.Read(X99Platform.Spi.FlashAddressRegister, X99Platform.Spi.DwordWidth);
+        if (readback != address)
+        {
+            throw CreateCycleFailure(OperationError.SpiCycleError, address, command,
+                $"FADDR readback 0x{readback:X8} does not match the requested address.");
+        }
+        // Re-check SCIP and stale completion after the FDATA payload was prepared, immediately
+        // before HSFC starts the destructive/programming cycle.
+        uint finalStatus = registers.Read(X99Platform.Spi.HardwareStatusRegister, X99Platform.Spi.WordWidth);
+        if (finalStatus == ushort.MaxValue || (finalStatus & X99Platform.Spi.DescriptorValid) == 0)
+        {
+            throw new IOException(OperationError.DescriptorUnavailable);
+        }
+        if ((finalStatus & X99Platform.Spi.CycleInProgress) != 0)
+        {
+            throw new IOException(OperationError.SpiBusy);
+        }
+        if ((finalStatus & X99Platform.Spi.CompletionStatusWriteOneToClear) != 0)
+        {
+            throw new IOException(OperationError.SpiStatusClearFailed, new InvalidOperationException(
+                $"SPI completion status changed before FGO: HSFS=0x{finalStatus:X4}, FADDR=0x{address:X8}, HSFC=0x{command:X4}."));
+        }
+        if (command == X99Platform.Spi.Erase4KCycleCommand &&
+            (finalStatus & X99Platform.Spi.BlockEraseSizeMask) != X99Platform.Spi.BlockEraseSize4K)
+        {
+            throw new IOException(OperationError.FlashEraseSizeUnsupported);
+        }
+        uint finalAddress = registers.Read(X99Platform.Spi.FlashAddressRegister, X99Platform.Spi.DwordWidth);
+        if (finalAddress != address)
+        {
+            throw CreateCycleFailure(OperationError.SpiCycleError, address, command,
+                $"FADDR changed to 0x{finalAddress:X8} before the cycle command.");
+        }
         registers.Write(X99Platform.Spi.HardwareControlRegister, X99Platform.Spi.WordWidth, command);
 
         var timer = Stopwatch.StartNew();
@@ -1507,6 +1706,11 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             Thread.SpinWait(64);
         }
     }
+
+    private static IOException CreateCycleFailure(
+        string message, uint address, uint command, string detail) =>
+        new(message, new InvalidOperationException(
+            $"SPI cycle preflight failed: FADDR=0x{address:X8}, HSFC=0x{command:X4}: {detail}"));
 
     /// <summary>Raw FRAP value and PR0-PR4 registers; no register is modified to read them.</summary>
     public sealed record SpiProtectionSnapshot(uint Permissions, uint[] ProtectedRanges, byte BiosControl);

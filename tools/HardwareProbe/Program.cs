@@ -612,10 +612,22 @@ static ulong PollMailbox(ThrottleStopDriver driver)
     return response;
 }
 
+static IDisposable AcquireSpiGate()
+{
+    var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
+    if (!gate.WaitOne(TimeSpan.Zero))
+    {
+        gate.Dispose();
+        throw new IOException(OperationError.SpiBusy);
+    }
+    return new SpiGateLease(gate);
+}
+
 static int WriteMeClean(string backupPath)
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -647,6 +659,7 @@ static int WriteBiosRegion(string imagePath, string backupPath)
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -675,6 +688,7 @@ static int InstallUnlockDriver(string outputImage, string backupPath)
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -730,6 +744,7 @@ static int WriteEngineRegionRaw(string enginePath, string backupPath)
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -799,6 +814,7 @@ static int WriteEngineRegion(string enginePath, string backupPath)
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -837,6 +853,7 @@ static int CheckMeClean()
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         FirmwareReadSnapshot snapshot = new X99SpiReader(driver).ReadFirmware(null, timeout.Token);
@@ -962,6 +979,7 @@ static int ReadCmos()
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         // Safe read-only check through the standard CMOS index/data ports.
@@ -1027,6 +1045,7 @@ static int ReadS3Diag()
 {
     try
     {
+        using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         S3DiagReading reading = S3DiagReader.Read(driver);
@@ -1214,4 +1233,13 @@ static class ProbeArtifacts
     internal const string ErrorFileName = "error.txt";
     internal const string ExitCodeFileName = "exit-code.txt";
     internal const string UnverifiedReadFileNameFormat = "read-{0}.unverified.bin";
+}
+
+sealed class SpiGateLease(Semaphore gate) : IDisposable
+{
+    public void Dispose()
+    {
+        gate.Release();
+        gate.Dispose();
+    }
 }

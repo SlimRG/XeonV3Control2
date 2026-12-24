@@ -34,6 +34,7 @@ public static class OperationError
     public const string FlashSmmWriteProtectionAfterErase = nameof(FlashSmmWriteProtectionAfterErase);
     public const string FlashBiosWriteEnableUnavailable = nameof(FlashBiosWriteEnableUnavailable);
     public const string FlashBiosWriteRestoreFailed = nameof(FlashBiosWriteRestoreFailed);
+    public const string FlashSectorWriteAccessLost = nameof(FlashSectorWriteAccessLost);
     public const string FlashLayoutMismatch = nameof(FlashLayoutMismatch);
     public const string FlashIdentityMismatch = nameof(FlashIdentityMismatch);
     public const string FlashSourceChanged = nameof(FlashSourceChanged);

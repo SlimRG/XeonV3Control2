@@ -763,7 +763,7 @@
   "FlashSmmWriteProtectionEnabled": "BIOS_CNTL 中已启用 SMM_BWP。已停止从 Windows 直接刷写。BIOS 区域保持原样。固件在 S3 唤醒后会重新启用此保护，请重启系统后重试刷写。",
   "FlashSmmWriteProtectionAfterErase": "开始擦除 BIOS 后检测到 SMM_BWP。刷写已中断。请校验 BIOS 区域。再次刷写前请重启系统。",
   "FlashBiosWriteEnableUnavailable": "无法启用 BIOS_CNTL.BIOSWE，或固件立即将其清除。已在第一次擦除前阻止直接刷写。",
-  "FlashBiosWriteRestoreFailed": "BIOS 已写入，但无法恢复原始 BIOS_CNTL.BIOSWE 状态。再次执行固件操作前请重新启动系统。",
+  "FlashBiosWriteRestoreFailed": "BIOS 刷写操作失败，且无法恢复 BIOS_CNTL.BIOSWE 的原始状态。BIOS 区域可能未更改、已擦除或仅部分写入。请重启系统后再执行其他固件操作。",
   "TpmTransport": "TPM 传输接口",
   "NavPersonalization": "个性化",
   "PersonalizationTitle": "个性化",
@@ -1046,5 +1046,6 @@
   "BitLockerNotEncrypted": "未启用",
   "BitLockerUnknown": "未知",
   "BitLockerWarningTitle": "BitLocker 已启用",
-  "BitLockerWarningMessage": "刷写固件可能触发 BitLocker 恢复。刷写前请暂停或解密 BitLocker，或保留恢复密钥。"
+  "BitLockerWarningMessage": "刷写固件可能触发 BitLocker 恢复。刷写前请暂停或解密 BitLocker，或保留恢复密钥。",
+  "FlashSectorWriteAccessLost": "开始擦除后，对当前 SPI 扇区的写入权限被撤销。该扇区可能已擦除或仅部分写入且未经验证。刷写已停止；请重启系统后重新刷写。"
 }

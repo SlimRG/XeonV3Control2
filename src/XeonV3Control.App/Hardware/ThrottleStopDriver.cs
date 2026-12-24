@@ -470,6 +470,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             offset <= X99Platform.Spi.ProtectedRange4Register &&
             (offset - X99Platform.Spi.ProtectedRange0Register) % X99Platform.Spi.ProtectedRangeRegisterStride == 0;
         bool allowed = (offset == X99Platform.Spi.HardwareStatusRegister && width == X99Platform.Spi.WordWidth) ||
+            (offset == X99Platform.Spi.FlashAddressRegister && width == X99Platform.Spi.DwordWidth) ||
             (offset == X99Platform.Spi.FlashRegionAccessPermissionsRegister && width == X99Platform.Spi.DwordWidth) ||
             ((flashRegionRegister || protectedRangeRegister) && width == X99Platform.Spi.DwordWidth) ||
             (offset >= X99Platform.Spi.FlashData0Register && offset <= X99Platform.Spi.FlashDataLastRegister &&

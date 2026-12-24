@@ -180,6 +180,16 @@ public static class VerifiedDump
         {
             throw new InvalidDataException(FirmwareValidationError.InvalidBiosRegion);
         }
+        if (snapshot.Scope == FirmwareReadScope.FullSpi &&
+            snapshot.Regions.Any(region => !region.Readable))
+        {
+            throw new InvalidDataException(OperationError.DumpInvalid);
+        }
+        if (snapshot.Scope == FirmwareReadScope.BiosRegion &&
+            !snapshot.Regions.Any(region => region.Kind == FlashRegionKind.BIOS && region.Readable))
+        {
+            throw new InvalidDataException(OperationError.DumpInvalid);
+        }
     }
 
     private static bool SnapshotsMatch(FirmwareReadSnapshot first, FirmwareReadSnapshot second)

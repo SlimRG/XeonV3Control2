@@ -763,7 +763,7 @@
   "FlashSmmWriteProtectionEnabled": "SMM_BWP is enabled in BIOS_CNTL. Direct flashing from Windows was stopped. The BIOS region is unchanged. The firmware re-arms this protection after S3 resume, so reboot the system and retry before flashing.",
   "FlashSmmWriteProtectionAfterErase": "SMM_BWP was detected after BIOS erasing began. Flashing was interrupted. The BIOS region needs to be verified. Reboot the system before flashing again.",
   "FlashBiosWriteEnableUnavailable": "BIOS_CNTL.BIOSWE could not be enabled or did not remain enabled. Direct flashing was blocked before the first erase.",
-  "FlashBiosWriteRestoreFailed": "The BIOS was written, but the original BIOS_CNTL.BIOSWE state could not be restored. Reboot the system before another firmware operation.",
+  "FlashBiosWriteRestoreFailed": "The BIOS flash operation failed, and the original BIOS_CNTL.BIOSWE state could not be restored. The BIOS region may be unchanged, erased, or partially programmed. Reboot the system before another firmware operation.",
   "TpmTransport": "TPM transport",
   "NavPersonalization": "Personalization",
   "PersonalizationTitle": "Personalization",
@@ -1046,5 +1046,6 @@
   "BitLockerNotEncrypted": "not encrypted",
   "BitLockerUnknown": "unknown",
   "BitLockerWarningTitle": "BitLocker is enabled",
-  "BitLockerWarningMessage": "Flashing firmware can trigger BitLocker recovery. Suspend or decrypt BitLocker before flashing, or keep the recovery key available."
+  "BitLockerWarningMessage": "Flashing firmware can trigger BitLocker recovery. Suspend or decrypt BitLocker before flashing, or keep the recovery key available.",
+  "FlashSectorWriteAccessLost": "Write access to the current SPI sector was revoked after erasing began. The sector may be erased or partially programmed and was not verified. Flashing stopped; reboot the system and flash again."
 }

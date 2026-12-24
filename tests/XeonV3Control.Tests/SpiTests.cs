@@ -736,6 +736,35 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    public async Task FlasherPreservesVendorLiveBootFvWhileWritingChangedSector()
+    {
+        string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
+        byte[] originalTarget = await File.ReadAllBytesAsync(path);
+        BiosImage originalImage = BiosImageLoader.Analyze(originalTarget);
+        BiosImageLoader.EnsureValidBiosImage(originalImage);
+        byte[] current = originalTarget.ToArray();
+        int biosBase = checked((int)WritableRegisters.BiosStart);
+        current.AsSpan(biosBase, 0x40000).CopyTo(current.AsSpan(biosBase + 0x40000, 0x40000));
+        current[biosBase + 0x40000 + 0x1000] ^= 0x01;
+        current[biosBase + 0x88000] = 0x5A;
+        byte[] target = originalTarget.ToArray();
+        target[biosBase + 0x590000] = 0x7E;
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        BiosImageLoader.EnsureValidBiosImage(targetImage);
+        var registers = new WritableRegisters(current);
+
+        FirmwareFlashResult result = new X99SpiFlasher(registers).FlashBios(target, targetImage);
+
+        Assert.IsTrue(result.ChangedSectors >= 1);
+        Assert.AreEqual(0x7E, registers.Flash[biosBase + 0x590000]);
+        CollectionAssert.AreEqual(
+            current.AsSpan(biosBase + 0x40000, 0x50000).ToArray(),
+            registers.Flash.AsSpan(biosBase + 0x40000, 0x50000).ToArray(),
+            "The live-only vendor boot FV and opaque gap bytes must be preserved during a real flash.");
+        Assert.AreEqual(0x5A, registers.Flash[biosBase + 0x88000]);
+    }
+
+    [TestMethod]
     public async Task FlasherWritesOnlyChangedBiosSectorsAndVerifiesFinalImage()
     {
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
@@ -888,6 +917,523 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    [DataRow("read")]
+    [DataRow("write")]
+    public async Task BiosFlasherRequiresBiosReadAndWritePermissionBeforeAnyErase(string failure)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.Permissions &= failure == "read"
+            ? ~(1u << (int)FlashRegionKind.BIOS)
+            : ~(1u << (8 + (int)FlashRegionKind.BIOS));
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.WriteProtected, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.AreEqual((byte)0x08, registers.BiosControl);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task BiosRegionMapDriftAfterFirstEraseCompletesSectorThenStops()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.OnFirstErase = () =>
+            registers.BiosRegionValue = EncodeRegion(
+                WritableRegisters.BiosStart, WritableRegisters.BiosEndExclusive - 0x1000);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashProtectionStateChanged, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .First(index => source[index] != target[index]);
+        int sectorStart = firstChanged & ~0xFFF;
+        CollectionAssert.AreEqual(target.AsSpan(sectorStart, 4096).ToArray(),
+            registers.Flash.AsSpan(sectorStart, 4096).ToArray());
+    }
+
+    [TestMethod]
+    public async Task InitialOverlappingLiveRegionMapBlocksBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source)
+        {
+            BiosRegionValue = EncodeRegion(WritableRegisters.EngineStart, WritableRegisters.BiosEndExclusive)
+        };
+
+        InvalidDataException error = Assert.Throws<InvalidDataException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(FirmwareValidationError.OverlappingRegions, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.AreEqual((byte)0x08, registers.BiosControl);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task EraseSizeDriftAfterFirstEraseStopsBeforeNextSector()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.OnFirstErase = () =>
+            registers.Status = (registers.Status & ~X99Platform.Spi.BlockEraseSizeMask) | (2u << 3);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashEraseSizeUnsupported, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .First(index => source[index] != target[index]);
+        int sectorStart = firstChanged & ~0xFFF;
+        CollectionAssert.AreEqual(target.AsSpan(sectorStart, 4096).ToArray(),
+            registers.Flash.AsSpan(sectorStart, 4096).ToArray());
+    }
+
+    [TestMethod]
+    public async Task BleDriftAfterEraseCompletesSectorThenStops()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.OnFirstErase = () => registers.BiosControl ^= X99Platform.BiosLockEnable;
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashProtectionStateChanged, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .First(index => source[index] != target[index]);
+        int sectorStart = firstChanged & ~0xFFF;
+        CollectionAssert.AreEqual(target.AsSpan(sectorStart, 4096).ToArray(),
+            registers.Flash.AsSpan(sectorStart, 4096).ToArray());
+    }
+
+    [TestMethod]
+    public async Task StaleCompletionStatusBlocksFlasherBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source)
+        {
+            IgnoreCompletionStatusClear = true,
+            Status = X99Platform.Spi.DescriptorValid | X99Platform.Spi.FlashConfigurationLockDown |
+                X99Platform.Spi.BlockEraseSize4K | X99Platform.Spi.CycleDone
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.SpiStatusClearFailed, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task BusyControllerBlocksFlasherBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.Status |= X99Platform.Spi.CycleInProgress;
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.SpiBusy, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task EngineEraseSizeDriftAfterFirstEraseStopsBeforeNextSector()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] sourceEngine = source
+            .AsSpan((int)WritableRegisters.EngineStart, WritableRegisters.EngineLength)
+            .ToArray();
+        byte[] targetEngine = sourceEngine.ToArray();
+        targetEngine[0] ^= 0xFF;
+        targetEngine[4096] ^= 0xFF;
+        var registers = new WritableRegisters(source);
+        registers.OnFirstErase = () =>
+            registers.Status = (registers.Status & ~X99Platform.Spi.BlockEraseSizeMask) | (2u << 3);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashEngineRegionUnverified(source, image, targetEngine));
+
+        Assert.AreEqual(OperationError.FlashEraseSizeUnsupported, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        CollectionAssert.AreEqual(targetEngine.AsSpan(0, 4096).ToArray(),
+            registers.Flash.AsSpan((int)WritableRegisters.EngineStart, 4096).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("frap")]
+    [DataRow("pr")]
+    [DataRow("freg")]
+    public async Task BiosSectorWriteRevokedAfterEraseStopsBeforeProgram(string failure)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .First(index => source[index] != target[index]);
+        int sectorStart = firstChanged & ~0xFFF;
+        var registers = new WritableRegisters(source);
+        registers.OnFirstErase = () =>
+        {
+            if (failure == "frap")
+            {
+                registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.BIOS));
+            }
+            else if (failure == "pr")
+            {
+                registers.ProtectedRanges[0] = EncodeProtectedRange(
+                    (uint)sectorStart, (uint)(sectorStart + 4096));
+            }
+            else
+            {
+                registers.BiosRegionValue = sectorStart < WritableRegisters.BiosStart + 0x100000
+                    ? EncodeRegion(WritableRegisters.BiosStart + 0x100000, WritableRegisters.BiosEndExclusive)
+                    : EncodeRegion(WritableRegisters.BiosStart, WritableRegisters.BiosStart + 0x80000);
+            }
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashSectorWriteAccessLost, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.IsTrue(registers.Flash.AsSpan(sectorStart, 4096).IndexOfAnyExcept(byte.MaxValue) < 0,
+            "The erased sector must remain blank after write access is revoked.");
+    }
+
+    [TestMethod]
+    public async Task BiosSectorWriteRevokedAfterFirstProgramStopsBeforeNextChunk()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        registers.OnFirstProgram = () =>
+            registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.BIOS));
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashSectorWriteAccessLost, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(1, registers.ProgramCycles);
+    }
+
+    [TestMethod]
+    [DataRow("afterErase")]
+    [DataRow("afterProgram")]
+    public async Task EngineSectorWriteRevokedStopsProgramming(string failure)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = TpmBiosRepairImageUpdater.Apply(source,
+            TpmBiosRepairPlanner.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source);
+        if (failure == "afterErase")
+        {
+            registers.OnFirstErase = () =>
+                registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.ME));
+        }
+        else
+        {
+            registers.OnFirstProgram = () =>
+                registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.ME));
+        }
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashEngine(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashSectorWriteAccessLost, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(failure == "afterErase" ? 0 : 1, registers.ProgramCycles);
+    }
+
+    [TestMethod]
+    public async Task InitialBiosWriteEnableIsNotReenabledAfterExternalRevocation()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source)
+        {
+            BiosControl = (byte)(0x08 | X99Platform.BiosWriteEnable)
+        };
+        registers.OnFirstErase = () =>
+            registers.BiosControl &= unchecked((byte)~X99Platform.BiosWriteEnable);
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashSectorWriteAccessLost, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.AreEqual(0, registers.BiosControl & X99Platform.BiosWriteEnable,
+            "BIOSWE was enabled before the operation and must not be re-enabled after revocation.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BiosWriteRestoreFailureIsReported(bool eraseFails)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source)
+        {
+            RejectBiosWriteDisable = true,
+            FailFirstEraseCycle = eraseFails
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashBiosWriteRestoreFailed, error.Message);
+        Assert.IsTrue((registers.BiosControl & X99Platform.BiosWriteEnable) != 0);
+        if (eraseFails)
+        {
+            Assert.IsTrue(error.Data["Flash operation failure"]?.ToString()?
+                .Contains(OperationError.SpiCycleError, StringComparison.Ordinal) == true);
+            CollectionAssert.AreEqual(source, registers.Flash);
+        }
+        else
+        {
+            CollectionAssert.AreEqual(target, registers.Flash);
+        }
+    }
+
+    [TestMethod]
+    public async Task BusyAfterEraseBlocksProgramBeforeDataWindowWrite()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source) { BusyAfterFirstEraseCompletion = true };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.SpiBusy, error.Message);
+        Assert.AreEqual(1, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+    }
+
+    [TestMethod]
+    public async Task FlashAddressReadbackMismatchBlocksBeforeAnyErase()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        var registers = new WritableRegisters(source) { FlashAddressReadbackOverride = 0xDEAD0000 };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.SpiCycleError, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task EraseSizeChangeBetweenPreflightAndEraseStartBlocksCycle()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        int firstChanged = Enumerable.Range((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .First(index => source[index] != target[index]);
+        uint sectorAddress = (uint)(firstChanged & ~0xFFF);
+        int seen = 0;
+        var registers = new WritableRegisters(source);
+        registers.OnFlashAddressWrite = address =>
+        {
+            if (address == sectorAddress && ++seen == 3)
+            {
+                registers.Status = (registers.Status & ~X99Platform.Spi.BlockEraseSizeMask) | (2u << 3);
+            }
+        };
+
+        IOException error = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, targetImage));
+
+        Assert.AreEqual(OperationError.FlashEraseSizeUnsupported, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public void ReaderRejectsDescriptorAndLiveRegionMapMismatch()
+    {
+        var fake = new Registers();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            fake.Flash.AsSpan(IntelFlashDescriptorSpecification.MinimumRegionTableOffset +
+                IntelFlashDescriptorSpecification.RegionEntryBytes),
+            EncodeRegion(Registers.BiosStart, Registers.BiosEndExclusive - 0x1000));
+
+        InvalidDataException error = Assert.Throws<InvalidDataException>(() =>
+            new X99SpiReader(fake).ReadFirmware(null, CancellationToken.None));
+
+        Assert.AreEqual(FirmwareValidationError.InvalidDescriptor, error.Message);
+    }
+
+    [TestMethod]
+    public async Task VerifiedDumpRejectsFullSpiSnapshotWithUnreadableRegion()
+    {
+        string destination = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            byte[] data = FirmwareTests.Image();
+            var snapshot = new FirmwareReadSnapshot(
+                data,
+                FirmwareReadScope.FullSpi,
+                [
+                    new FirmwareRegionReadStatus(FlashRegionKind.BIOS, 0, data.Length, true),
+                    new FirmwareRegionReadStatus(FlashRegionKind.ME, 0, 0x1000, false)
+                ]);
+            var reader = new SnapshotReader(snapshot);
+
+            InvalidDataException error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                VerifiedDump.CreateAsync(reader, destination));
+
+            Assert.AreEqual(OperationError.DumpInvalid, error.Message);
+            Assert.IsFalse(File.Exists(destination));
+        }
+        finally
+        {
+            if (File.Exists(destination))
+            {
+                File.Delete(destination);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task FullSpiTargetWithDifferentBiosRegionOffsetIsRejected()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source,
+            LegacyTpmPackageBuilder.Plan(source, sourceImage));
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        BiosImage shiftedImage = targetImage with
+        {
+            Regions = targetImage.Regions
+                .Select(region => region.Kind == FlashRegionKind.BIOS
+                    ? region with { Offset = 0x400000 }
+                    : region)
+                .ToArray()
+        };
+        var registers = new WritableRegisters(source);
+
+        InvalidDataException error = Assert.Throws<InvalidDataException>(() =>
+            new X99SpiFlasher(registers).FlashBios(target, shiftedImage));
+
+        Assert.AreEqual(OperationError.FlashLayoutMismatch, error.Message);
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    public async Task RawBiosRegionTargetIsAcceptedWithoutDescriptorRegions()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        byte[] rawBios = source
+            .AsSpan((int)WritableRegisters.BiosStart, WritableRegisters.BiosLength)
+            .ToArray();
+        BiosImage rawImage = BiosImageLoader.Analyze(rawBios);
+        BiosImageLoader.EnsureValidBiosImage(rawImage);
+        Assert.HasCount(0, rawImage.Regions);
+        var registers = new WritableRegisters(source);
+
+        FirmwareFlashResult result = new X99SpiFlasher(registers).FlashBios(rawBios, rawImage);
+
+        Assert.AreEqual(0, result.ChangedSectors);
+        Assert.AreEqual(0, registers.EraseCycles);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
     public async Task CancellationAfterEraseFinishesCurrentSectorBeforeStopping()
     {
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
@@ -1002,10 +1548,17 @@ public sealed class SpiTests
         IOException error = Assert.Throws<IOException>(() =>
             new X99SpiFlasher(registers).FlashBios(target, targetImage));
 
-        Assert.AreEqual(OperationError.FlashSmmWriteProtectionAfterErase, error.Message);
+        Assert.AreEqual(
+            appearsWhenBiosWeIsReenabled
+                ? OperationError.FlashSectorWriteAccessLost
+                : OperationError.FlashSmmWriteProtectionAfterErase,
+            error.Message);
         Assert.AreEqual(1, registers.EraseCycles);
         Assert.AreEqual(0, registers.ProgramCycles);
-        Assert.AreEqual((byte)(X99Platform.BiosLockEnable | X99Platform.SmmBiosWriteProtection),
+        Assert.AreEqual(
+            appearsWhenBiosWeIsReenabled
+                ? (byte)X99Platform.BiosLockEnable
+                : (byte)(X99Platform.BiosLockEnable | X99Platform.SmmBiosWriteProtection),
             registers.BiosControl);
     }
 
@@ -1284,6 +1837,8 @@ public sealed class SpiTests
         private uint status = X99Platform.Spi.DescriptorValid | X99Platform.Spi.FlashConfigurationLockDown |
             X99Platform.Spi.BlockEraseSize4K;
         private bool firstErase = true;
+        private bool firstProgram = true;
+        private bool busyAfterEraseArmed;
 
         internal WritableRegisters(byte[] source)
         {
@@ -1297,14 +1852,23 @@ public sealed class SpiTests
         internal int ProgramCycles { get; private set; }
         internal uint Status { get => status; set => status = value; }
         internal uint Permissions { get; set; } =
+            (1u << (int)FlashRegionKind.BIOS) |
             (1u << (int)FlashRegionKind.ME) |
             (1u << (8 + (int)FlashRegionKind.ME)) |
             (1u << (8 + (int)FlashRegionKind.BIOS));
+        internal uint BiosRegionValue { get; set; } = EncodeRegion(BiosStart, BiosEndExclusive);
+        internal uint EngineRegionValue { get; set; } = EncodeRegion(EngineStart, EngineEndExclusive);
         internal Action? OnFirstErase { get; set; }
+        internal Action? OnFirstProgram { get; set; }
         internal Action? OnBiosWriteEnabled { get; set; }
+        internal Action<uint>? OnFlashAddressWrite { get; set; }
         internal byte BiosControl { get; set; } = 0x08;
         internal bool RejectBiosWriteEnable { get; set; }
+        internal bool RejectBiosWriteDisable { get; set; }
         internal bool FailFirstEraseCycle { get; set; }
+        internal bool IgnoreCompletionStatusClear { get; set; }
+        internal bool BusyAfterFirstEraseCompletion { get; set; }
+        internal uint? FlashAddressReadbackOverride { get; set; }
 
         public byte ReadBiosControl() => BiosControl;
 
@@ -1321,6 +1885,10 @@ public sealed class SpiTests
                 BiosControl = (byte)(BiosControl & ~X99Platform.BiosWriteEnable);
                 return;
             }
+            if (!enabled && RejectBiosWriteDisable)
+            {
+                return;
+            }
             BiosControl = enabled
                 ? (byte)(BiosControl | X99Platform.BiosWriteEnable)
                 : (byte)(BiosControl & ~X99Platform.BiosWriteEnable);
@@ -1335,7 +1903,18 @@ public sealed class SpiTests
             if (offset == X99Platform.Spi.HardwareStatusRegister)
             {
                 Assert.AreEqual(X99Platform.Spi.WordWidth, width);
-                return status;
+                uint result = status;
+                if (busyAfterEraseArmed)
+                {
+                    busyAfterEraseArmed = false;
+                    status |= X99Platform.Spi.CycleInProgress;
+                }
+                return result;
+            }
+            if (offset == X99Platform.Spi.FlashAddressRegister)
+            {
+                Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
+                return FlashAddressReadbackOverride ?? address;
             }
             if (offset == X99Platform.Spi.FlashRegionAccessPermissionsRegister)
             {
@@ -1345,12 +1924,12 @@ public sealed class SpiTests
             if (offset == X99Platform.Spi.BiosRegionRegister)
             {
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
-                return EncodeRegion(BiosStart, BiosEndExclusive);
+                return BiosRegionValue;
             }
             if (offset == X99Platform.Spi.ManagementEngineRegionRegister)
             {
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
-                return EncodeRegion(EngineStart, EngineEndExclusive);
+                return EngineRegionValue;
             }
             if (offset == X99Platform.Spi.FlashDescriptorRegionRegister)
             {
@@ -1384,7 +1963,10 @@ public sealed class SpiTests
             {
                 Assert.AreEqual(X99Platform.Spi.WordWidth, width);
                 Assert.AreEqual(0u, value & ~X99Platform.Spi.CompletionStatusWriteOneToClear);
-                status &= ~value;
+                if (!IgnoreCompletionStatusClear)
+                {
+                    status &= ~value;
+                }
                 return;
             }
             if (offset == X99Platform.Spi.FlashAddressRegister)
@@ -1392,11 +1974,14 @@ public sealed class SpiTests
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
                 Assert.IsTrue(value <= Flash.Length - X99Platform.Spi.TransferBytes);
                 address = value;
+                OnFlashAddressWrite?.Invoke(value);
                 return;
             }
             if (offset >= X99Platform.Spi.FlashData0Register && offset <= X99Platform.Spi.FlashDataLastRegister)
             {
                 Assert.AreEqual(X99Platform.Spi.DwordWidth, width);
+                Assert.AreEqual(0u, status & X99Platform.Spi.CycleInProgress,
+                    "FDATA must not be written while the SPI controller is busy.");
                 int dataOffset = offset - X99Platform.Spi.FlashData0Register;
                 BinaryPrimitives.WriteUInt32LittleEndian(dataWindow.AsSpan(dataOffset, sizeof(uint)), value);
                 return;
@@ -1418,6 +2003,11 @@ public sealed class SpiTests
                             "BIOS program cycle must not start with BIOSWE=0.");
                     }
                     dataWindow.AsSpan().CopyTo(Flash.AsSpan(checked((int)address), X99Platform.Spi.TransferBytes));
+                    if (firstProgram)
+                    {
+                        firstProgram = false;
+                        OnFirstProgram?.Invoke();
+                    }
                 }
                 else if (value == X99Platform.Spi.Erase4KCycleCommand)
                 {
@@ -1439,6 +2029,10 @@ public sealed class SpiTests
                     {
                         firstErase = false;
                         OnFirstErase?.Invoke();
+                    }
+                    if (BusyAfterFirstEraseCompletion && EraseCycles == 1)
+                    {
+                        busyAfterEraseArmed = true;
                     }
                 }
                 else
@@ -1490,7 +2084,7 @@ public sealed class SpiTests
         internal const uint BiosEndExclusive = BiosStart + BiosLength;
         internal const int FlashLength = (int)BiosEndExclusive;
 
-        private static readonly uint[] RegionRegisters =
+        public uint[] RegionRegisters { get; } =
         [
             EncodeRegion(DescriptorStart, DescriptorEndExclusive),
             EncodeRegion(BiosStart, BiosEndExclusive),
@@ -1510,12 +2104,27 @@ public sealed class SpiTests
             BinaryPrimitives.WriteUInt32LittleEndian(
                 Flash.AsSpan(IntelFlashDescriptorSpecification.SignatureOffset),
                 IntelFlashDescriptorSpecification.Signature);
-            uint flashMap0 = 3u << IntelFlashDescriptorSpecification.ComponentBaseFieldShift;
+            uint regionTableBase = checked((uint)(
+                IntelFlashDescriptorSpecification.MinimumRegionTableOffset /
+                IntelFlashDescriptorSpecification.RegionTableAddressUnitBytes));
+            uint componentBase = 4u;
+            uint flashMap0 =
+                componentBase << IntelFlashDescriptorSpecification.ComponentBaseFieldShift |
+                regionTableBase << IntelFlashDescriptorSpecification.RegionBaseFieldShift |
+                ((uint)(RegionRegisters.Length - 1)) << IntelFlashDescriptorSpecification.RegionCountFieldShift;
             BinaryPrimitives.WriteUInt32LittleEndian(
                 Flash.AsSpan(IntelFlashDescriptorSpecification.FlashMap0Offset),
                 flashMap0);
+            for (int index = 0; index < RegionRegisters.Length; index++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(
+                    Flash.AsSpan(IntelFlashDescriptorSpecification.MinimumRegionTableOffset +
+                        index * IntelFlashDescriptorSpecification.RegionEntryBytes),
+                    RegionRegisters[index]);
+            }
             BinaryPrimitives.WriteUInt32LittleEndian(
-                Flash.AsSpan(3 * IntelFlashDescriptorSpecification.ComponentSectionAddressUnitBytes),
+                Flash.AsSpan(checked((int)(componentBase *
+                    IntelFlashDescriptorSpecification.ComponentSectionAddressUnitBytes))),
                 1u); // One 1 MiB component on Wellsburg.
         }
 
@@ -1600,6 +2209,14 @@ public sealed class SpiTests
                     throw new AssertFailedException($"Unexpected register write at 0x{offset:X} with width {width}.");
             }
         }
+    }
+
+    private sealed class SnapshotReader(FirmwareReadSnapshot snapshot) : IFirmwareReader
+    {
+        public FirmwareCapabilities Capabilities => new(true, false, snapshot.Scope);
+
+        public FirmwareReadSnapshot ReadFirmware(IProgress<double>? progress, CancellationToken cancellationToken) =>
+            new(snapshot.Data.ToArray(), snapshot.Scope, snapshot.Regions.ToArray());
     }
 
     [TestMethod]
