@@ -26,6 +26,7 @@ internal static class ApplicationIdentity
     internal const string TurboCheckInstalledArtifactPrefix = "turbo-check-installed";
     internal const string TurboCheckUpdatedArtifactPrefix = "turbo-check-updated";
     internal const string TurboBoostPreparedArtifactPrefix = "turbo-boost-prepared";
+    internal const string NumaTopologyProfileArtifactPrefix = "numa-topology-profile";
     internal const string TurboBoostUnlockArtifactPrefix = "turbo-boost-unlock";
     internal const string TurboCheckRemovedArtifactPrefix = "turbo-check-removed";
     internal const string SpiReadSemaphoreName = @"Global\" + ProductId + ".SpiRead";

@@ -29,6 +29,7 @@ public sealed partial class MainWindow
     private void ClearTurboBoostDetails()
     {
         refreshCpuStateReadings = null;
+        numaProfileRender = null;
         TurboWarnings.Children.Clear();
         TurboBoostResults.Children.Clear();
         TurboSettings.Children.Clear();
@@ -277,21 +278,13 @@ public sealed partial class MainWindow
             ("FIVR Efficiency Management", "Disabled", text["BiosPatchesUnlock"]),
             ("DRAM VR Static Phase Shedding", "—", text["BiosPatchesStudy"]),
             ("MC0/MC1 PKGC CLK GATE DISABLE", "—", text["BiosPatchesStudy"]),
-            ("COD / Early Snoop / Open Page / Turnaround Opt", "—", text["BiosPatchesStudy"]),
+            ("Open Page / Turnaround Opt", "—", text["BiosPatchesStudy"]),
             ("PCH PCIE Clock Gating", "—", text["BiosPatchesStudy"])
         ];
         foreach ((string name, string value, string status) in patches)
             AddRow(card, name, $"{value} · {status}");
 
-        StackPanel topology = Card(parent, text["NumaTopologyTitle"]);
-        byte[] source = File.ReadAllBytes(image.FilePath!);
-        NumaTopologyReport numa = NumaTopologyAnalyzer.Analyze(source);
-        AddRow(topology, text["NumaTopologyNuma"], numa.Numa);
-        AddRow(topology, text["NumaTopologyCod"], numa.Cod);
-        AddRow(topology, text["NumaTopologyEarlySnoop"], numa.EarlySnoop);
-        AddRow(topology, text["NumaTopologyHomeSnoop"], numa.HomeSnoop);
-        AddRow(topology, text["NumaTopologyStatus"], numa.Reason);
-        topology.Children.Add(Label(text["NumaTopologyNote"]));
+        ShowNumaProfile(parent, image);
     }
 
     private void ShowTurboImageCard(BiosImage image)

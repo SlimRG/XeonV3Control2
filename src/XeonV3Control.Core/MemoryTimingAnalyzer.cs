@@ -73,54 +73,6 @@ public static class MemoryTimingAnalyzer
     }
 }
 
-/// <summary>NUMA/COD/Snoop settings found in a firmware image.</summary>
-public sealed record NumaTopologyReport(string Numa, string Cod, string EarlySnoop, string HomeSnoop,
-    bool CanPatch, string Reason);
-
-/// <summary>Read-only inventory of NUMA/COD/Snoop settings in a BIOS image.</summary>
-public static class NumaTopologyAnalyzer
-{
-    public static NumaTopologyReport Analyze(ReadOnlySpan<byte> image, CancellationToken token = default)
-    {
-        BiosImage bios = BiosImageLoader.Analyze(image, cancellationToken: token);
-        var questions = new Dictionary<string, HiiSetupQuestion>(StringComparer.Ordinal);
-        foreach (HiiSetupQuestion question in AmiSetupPackageScanner.FindAll(image, bios, token))
-        {
-            token.ThrowIfCancellationRequested();
-            if (!questions.ContainsKey(question.Prompt)) questions[question.Prompt] = question;
-        }
-
-        string ReadValue(string prompt, ReadOnlySpan<byte> source)
-        {
-            if (!questions.TryGetValue(prompt, out HiiSetupQuestion? question)) return "missing";
-            try
-            {
-                IReadOnlyDictionary<string, byte[]> variables = AmiNvram.ReadVariables(source, bios);
-                if (!variables.TryGetValue(question.StoreName, out byte[]? store) ||
-                    question.Offset + question.Width > store.Length)
-                {
-                    return "n/a";
-                }
-                uint raw = 0;
-                for (int index = 0; index < question.Width; ++index)
-                    raw |= (uint)store[question.Offset + index] << (8 * index);
-                return raw.ToString();
-            }
-            catch (Exception)
-            {
-                return "n/a";
-            }
-        }
-
-        bool canPatch = questions.ContainsKey("COD Enable") && questions.ContainsKey("Early Snoop") &&
-            questions["COD Enable"].Width == 1 && questions["Early Snoop"].Width == 1;
-        string reason = canPatch ? "patchable" : "not patchable";
-        byte[] copy = image.ToArray();
-        return new(ReadValue("Numa", copy), ReadValue("COD Enable", copy), ReadValue("Early Snoop", copy),
-            ReadValue("Home Dir Snoop with IVT- Style OSB Enable", copy), canPatch, reason);
-    }
-}
-
 /// <summary>One memory-related HII question found in an image.</summary>
 public sealed record MemoryTimingControl(ushort FormId, ushort QuestionId, string Prompt, string StoreName,
     ushort Offset, bool TimingOverride, bool Suppressed = false, bool GrayedOut = false, bool Disabled = false,

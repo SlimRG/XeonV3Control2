@@ -4,7 +4,18 @@
 
 The two optional actions on the TurboBoost page measure the running PC, not the selected BIOS file. Select the correct booted state manually. Run **Measure before unlock** with a stock configuration and **Measure after unlock** after flashing and restarting. Either order is supported. Use the same Windows installation, application build, CPU configuration, power plan, cooling and background load. Each action replaces only its own measurement; cancellation preserves the prior measurement. The pair is stored locally under the current user's application registry key; smoke tests do not persist settings. The older image-hash-bound results are not imported.
 
-The existing workload v2 measures scalar and AVX2 (when available), one worker and Environment.ProcessorCount workers, five samples per mode, reporting median and spread. Runtime, CPU identifiers, thread count and AVX2 availability must match for percentage comparison. Gain is `(after / before - 1) * 100`; negative gains are retained. This check cannot authenticate actual BIOS state, thermal conditions or power plan. The short synthetic test is not a sustained thermal or stability test. Do not use it as proof of S3 restoration. Historical PowerShell/.NET 11 measurements are not automatically comparable to this application's .NET 10 measurements.
+Workload v3 retains scalar and AVX2 (when available), one worker and `Environment.ProcessorCount` workers, with five samples per mode. It adds three samples per extended mode:
+
+| Mode | Measurement |
+| --- | --- |
+| L3-size working set | Randomized, dependent reads of a buffer at most half of the detected L3 and at least four times the detected L2 (ns/load). This measures observed read latency, including any TLB cost. |
+| RAM read bandwidth | Sequential read of a buffer at least four times the applicable cache (GB/s). This measures one worker's read bandwidth. |
+| RAM latency | Randomized, dependent reads over the RAM-size buffer (ns/load). |
+| Game-like CPU | Fixed-seed simulation of 2,048 objects: movement, spatial occupancy, steering, and camera culling (simulation steps/s). There is no rendering or FPS estimate. |
+
+The cache/RAM worker stays on one logical CPU selected from Windows cache topology. Page placement is controlled by Windows; these figures are not local/remote NUMA matrices. Modes without a supported working set or usable affinity are unavailable. Results record the workload protocol, CPU topology, affinity, working sets, and elapsed duration alongside median and spread. Older v2 results remain readable; gain is shown only for compatible measurements of the same version. For latency, a positive gain means that latency decreased.
+
+These short synthetic workloads cannot authenticate BIOS state, thermal conditions, power plan, long-term stability, or S3 restoration. Historical PowerShell/.NET 11 measurements are not automatically comparable to the app's .NET 10 measurements.
 
 ## Roadmap
 

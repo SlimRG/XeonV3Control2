@@ -357,7 +357,7 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(view.Contains("TurboBoostBenchmark.RunAsync", StringComparison.Ordinal));
         StringAssert.Contains(view, "ShowTurboBoostComparison();");
         string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostComparisonView.cs"));
-        StringAssert.Contains(comparison, "TurboBoostBenchmark.RunAsync(progress, token)");
+        StringAssert.Contains(comparison, "TurboBoostBenchmarkWindows.RunAsync(progress, token)");
         StringAssert.Contains(comparison, "TurboBoostComparison.GainPercent(before, after)");
         Assert.IsFalse(comparison.Contains("InstallFileAsync", StringComparison.Ordinal));
         StringAssert.Contains(view, "RenderTurboBoostUnlockActions");

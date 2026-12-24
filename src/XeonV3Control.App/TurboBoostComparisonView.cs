@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         TurboBoostComparison comparison = ReadTurboComparison();
         panel.Children.Add(ComparisonTable(comparison));
         panel.Children.Add(Label(text["TurboScoreUnits"]));
+        panel.Children.Add(Label(text["TurboBenchmarkExtendedHint"]));
         if (comparison.Before is not null) AddRow(panel, text["TurboBefore"], BenchmarkDate(comparison.Before));
         if (comparison.After is not null) AddRow(panel, text["TurboAfter"], BenchmarkDate(comparison.After));
         if (comparison.Before is not null && comparison.After is not null && !comparison.CanCompare)
@@ -103,9 +104,10 @@ public sealed partial class MainWindow
                         if (!token.IsCancellationRequested && currentOperationKind == UiOperationKind.MeasuringTurboBoostComparison)
                             Progress.Value = value * UiDesign.ProgressPercentageScale;
                     });
-                    TurboBoostBenchmarkResult measured = await Task.Run(() => TurboBoostBenchmark.RunAsync(progress, token), token);
+                    TurboBoostBenchmarkResult measured = await TurboBoostBenchmarkWindows.RunAsync(progress, token);
                     token.ThrowIfCancellationRequested();
-                    var measurement = new TurboBoostMeasurement(hardware, RuntimeInformation.FrameworkDescription, measured);
+                    string runtime = $"{RuntimeInformation.FrameworkDescription} | {RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture}";
+                    var measurement = new TurboBoostMeasurement(hardware, runtime, measured);
                     if (!measurement.IsValid) throw new InvalidDataException(OperationError.TurboBoostBenchmarkInvalid);
                     TurboBoostComparison previous = ReadTurboComparison();
                     SaveTurboComparison(before ? previous with { Before = measurement } : previous with { After = measurement });
@@ -118,8 +120,26 @@ public sealed partial class MainWindow
         }
     }
 
-    private string BenchmarkDate(TurboBoostMeasurement? measurement) => measurement is null ? text["NotAvailable"] :
-        $"{measurement.Result.MeasuredAt.ToLocalTime().ToString("g", text.Culture)} · {measurement.Result.LogicalProcessors.ToString("N0", text.Culture)}";
+    private string BenchmarkDate(TurboBoostMeasurement measurement)
+    {
+        TurboBoostBenchmarkResult result = measurement.Result;
+        string date = string.Format(text.Culture, text["TurboBenchmarkDate"],
+            result.MeasuredAt.ToLocalTime().ToString("g", text.Culture), result.WorkloadVersion, result.LogicalProcessors);
+        if (result.ElapsedMilliseconds is int elapsed)
+            date += " · " + string.Format(text.Culture, text["TurboBenchmarkDuration"], elapsed / 1_000d);
+        if (result.Topology is { } topology)
+        {
+            date += "\n" + string.Format(text.Culture, text["TurboBenchmarkTopology"], topology.Packages, topology.NumaNodes);
+            if (result.Memory is not null && topology.MemoryTarget is { } memory)
+            {
+                date += " · " + string.Format(text.Culture, text["TurboBenchmarkPinned"], memory.Group, memory.Cpu,
+                    Size(memory.L3WorkingSetBytes), Size(memory.RamWorkingSetBytes));
+            }
+        }
+        return date;
+
+        string Size(int bytes) => bytes == 0 ? "—" : (bytes / 1_048_576d).ToString("N2", text.Culture);
+    }
 
     private Grid ComparisonTable(TurboBoostComparison comparison)
     {
@@ -138,6 +158,10 @@ public sealed partial class MainWindow
         AddScore("TurboBoostScalarMulti", result => result.ScalarMulti);
         AddScore("TurboBoostAvx2Single", result => result.Avx2Single);
         AddScore("TurboBoostAvx2Multi", result => result.Avx2Multi);
+        AddMetric("TurboBenchmarkL3Latency", result => result.Memory?.L3LatencyNs, comparison.CanCompareMemory, lowerIsBetter: true);
+        AddMetric("TurboBenchmarkRamBandwidth", result => result.Memory?.RamReadGbps, comparison.CanCompareMemory);
+        AddMetric("TurboBenchmarkRamLatency", result => result.Memory?.RamLatencyNs, comparison.CanCompareMemory, lowerIsBetter: true);
+        AddMetric("TurboBenchmarkGame", result => result.GameStepsPerSecond, comparison.CanCompare);
         return table;
 
         void AddScore(string key, Func<TurboBoostBenchmarkResult, TurboBoostBenchmarkScore?> select)
@@ -145,25 +169,43 @@ public sealed partial class MainWindow
             TurboBoostBenchmarkScore? before = comparison.Before is { } first ? select(first.Result) : null;
             TurboBoostBenchmarkScore? after = comparison.After is { } second ? select(second.Result) : null;
             double? gain = comparison.CanCompare ? TurboBoostComparison.GainPercent(before, after) : null;
+            AddRowCells(key, Score(before), Score(after), gain, ScoreDetail(before), ScoreDetail(after));
+        }
+
+        void AddMetric(string key, Func<TurboBoostBenchmarkResult, TurboBoostBenchmarkMetric?> select,
+            bool comparable, bool lowerIsBetter = false)
+        {
+            TurboBoostBenchmarkMetric? before = comparison.Before is { } first ? select(first.Result) : null;
+            TurboBoostBenchmarkMetric? after = comparison.After is { } second ? select(second.Result) : null;
+            double? gain = comparable ? TurboBoostComparison.GainPercent(before, after, lowerIsBetter) : null;
+            AddRowCells(key, FormatValue(before?.Value), FormatValue(after?.Value), gain,
+                MetricDetail(before), MetricDetail(after));
+        }
+
+        void AddRowCells(string key, string before, string after, double? gain, string? beforeDetail, string? afterDetail)
+        {
             table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             AddCell(0, text[key]);
-            AddCell(1, Score(before), before);
-            AddCell(2, Score(after), after);
+            AddCell(1, before, beforeDetail);
+            AddCell(2, after, afterDetail);
             AddCell(3, gain is double percent ? percent.ToString("+0.0;-0.0;0.0", text.Culture) + "%" : "—");
         }
 
-        string Score(TurboBoostBenchmarkScore? score) =>
-            score is null ? "—" : (score.IterationsPerSecond / 1_000_000d).ToString("N2", text.Culture);
+        string FormatValue(double? value) => value?.ToString("N2", text.Culture) ?? "—";
+        string Score(TurboBoostBenchmarkScore? score) => FormatValue(score?.IterationsPerSecond / 1_000_000d);
+        string? ScoreDetail(TurboBoostBenchmarkScore? score) => score is null ? null :
+            string.Format(text.Culture, text["TurboBoostBenchmarkScore"],
+                score.IterationsPerSecond / 1_000_000d, score.SpreadPercent / 100d);
+        string? MetricDetail(TurboBoostBenchmarkMetric? metric) => metric is null ? null :
+            string.Format(text.Culture, text["TurboBenchmarkMetricSpread"], metric.SpreadPercent / 100d);
 
-        void AddCell(int column, string value, TurboBoostBenchmarkScore? score = null)
+        void AddCell(int column, string value, string? detail = null)
         {
             int row = table.RowDefinitions.Count - 1;
             var cell = Label(value);
             if (column != 0) cell.TextAlignment = TextAlignment.Right;
-            if (score is not null)
+            if (detail is not null)
             {
-                string detail = string.Format(text.Culture, text["TurboBoostBenchmarkScore"],
-                    score.IterationsPerSecond / 1_000_000d, score.SpreadPercent / 100d);
                 ToolTipService.SetToolTip(cell, detail);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cell, detail);
             }

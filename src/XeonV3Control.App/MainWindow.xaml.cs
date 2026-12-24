@@ -85,6 +85,7 @@ public sealed partial class MainWindow : Window
         FlashingIntelEngine,
         FlashingCleanedIntelMe,
         PreparingTurboBoost,
+        PreparingNumaTopology,
         InstallingTurboBoostUnlock,
         MeasuringTurboBoostComparison,
         TuningUndervolt,
@@ -1728,6 +1729,7 @@ public sealed partial class MainWindow : Window
         }
         if (operationKind is UiOperationKind.RemovingForeignUnlock or
             UiOperationKind.PreparingTurboBoost or
+            UiOperationKind.PreparingNumaTopology or
             UiOperationKind.InstallingTurboBoostUnlock or
             UiOperationKind.MeasuringTurboBoostComparison or
             UiOperationKind.TuningUndervolt or

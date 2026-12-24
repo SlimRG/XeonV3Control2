@@ -441,7 +441,8 @@ internal static class AmiCStateDefaultsEditor
     }
 
     internal static bool TryFindNvar(
-        ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize)
+        ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize,
+        bool followDataLinks = false)
     {
         // AMI NVAR GuidIndex entries count backwards from the end of each store, including nested stores.
         dataOffset = dataSize = 0;
@@ -450,8 +451,11 @@ internal static class AmiCStateDefaultsEditor
         const byte DataOnly = 0x08;
         const byte InlineGuid = 0x04;
         const byte AsciiName = 0x02;
+        const int EndOfChain = 0xFFFFFF;
         byte[] asciiName = Encoding.ASCII.GetBytes(name);
         int guidTableStart = store.Length;
+        int nextRecord = EndOfChain;
+        HashSet<int>? linkedRecords = followDataLinks ? [] : null;
         int offset = 0;
         while (offset <= guidTableStart - HeaderSize && store[offset..].StartsWith("NVAR"u8))
         {
@@ -462,6 +466,21 @@ internal static class AmiCStateDefaultsEditor
                 return false;
             }
             byte attributes = remaining[9];
+            if (linkedRecords is not null && (attributes & Valid) != 0 &&
+                TryReadNvarLink(remaining, offset, size, out int link) && link != EndOfChain &&
+                !linkedRecords.Add(link))
+            {
+                // Two valid records sharing a data record make ownership ambiguous.
+                return false;
+            }
+            if (nextRecord != EndOfChain && offset >= nextRecord)
+            {
+                if (offset != nextRecord || attributes != (Valid | DataOnly) || size != HeaderSize + dataSize)
+                    return false;
+                dataOffset = offset + HeaderSize;
+                if (!TryReadNvarLink(remaining, offset, size, out nextRecord))
+                    return false;
+            }
             if ((attributes & (Valid | DataOnly)) != Valid)
             {
                 offset += size;
@@ -495,8 +514,11 @@ internal static class AmiCStateDefaultsEditor
                 (ascii ? payload[..terminator].SequenceEqual(asciiName) :
                     string.Equals(Encoding.Unicode.GetString(payload[..terminator]), name, StringComparison.Ordinal)))
             {
-                // Edit only an unlinked record without an extended header, where all remaining bytes are data.
-                if (dataOffset != 0 || ReadUInt24(remaining[6..]) != 0xffffff || (attributes & 0x70) != 0)
+                // Defaults editors still accept only unlinked records. For a live variable,
+                // follow forward links to same-size, valid data-only records in this bank.
+                if (dataOffset != 0 || (attributes & 0x70) != 0 ||
+                    !TryReadNvarLink(remaining, offset, size, out nextRecord) ||
+                    (!followDataLinks && nextRecord != EndOfChain))
                 {
                     return false;
                 }
@@ -507,8 +529,16 @@ internal static class AmiCStateDefaultsEditor
             offset += size;
         }
 
-        return dataOffset != 0 && offset <= guidTableStart &&
+        return dataOffset != 0 && nextRecord == EndOfChain && offset <= guidTableStart &&
             store[offset..guidTableStart].IndexOfAnyExcept(byte.MaxValue) < 0;
+    }
+
+    private static bool TryReadNvarLink(ReadOnlySpan<byte> record, int offset, int size, out int next)
+    {
+        const int EndOfChain = 0xFFFFFF;
+        int relative = ReadUInt24(record[6..]);
+        next = relative == EndOfChain ? EndOfChain : offset + relative;
+        return relative >= size;
     }
 
     private static int FindNameEnd(ReadOnlySpan<byte> payload, bool ascii)

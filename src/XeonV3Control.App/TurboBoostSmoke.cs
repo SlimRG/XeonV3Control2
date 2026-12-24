@@ -48,9 +48,31 @@ public sealed partial class MainWindow
             image.Source is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 }) < 4)
             throw new IOException("Boot legend is incomplete.");
         legend.IsExpanded = false;
+        Expander technical = TurboBoostResults.Children.OfType<Expander>()
+            .Single(expander => Equals(expander.Header, text["TurboTechnical"]));
+        technical.IsExpanded = true;
+        Root.UpdateLayout();
+        await Task.Yield();
+        await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds * 2);
+        await (numaProfileRender ?? throw new IOException("NUMA profile card did not load."));
+        var technicalLabels = TurboTabElements().OfType<TextBlock>().Select(label => label.Text).ToHashSet();
+        if (!technicalLabels.Contains(text["NumaTopologyTitle"]) ||
+            !technicalLabels.Contains(text["NumaTopologyEarlySnoop"]) ||
+            (!technicalLabels.Contains(text["NumaTopologySystemDump"]) &&
+             !technicalLabels.Contains(text["NumaTopologyConfigured"])) ||
+            TurboTabElements().OfType<Button>().Any(button => Equals(button.Content, text["NumaTopologyApply"])))
+        {
+            throw new IOException("NUMA profile card is incomplete or allows preparation for an imported file.");
+        }
+        technical.IsExpanded = false;
         await Capture(TurboSettingsTab, "turbo-settings");
         await Capture(TurboDiagnosticsTab, "turbo-diagnostics");
         await Capture(TurboPerformanceTab, "turbo-performance");
+        var benchmarkLabels = TurboTabElements().OfType<TextBlock>().Select(label => label.Text).ToHashSet();
+        string[] measurements = ["TurboBenchmarkL3Latency", "TurboBenchmarkRamBandwidth",
+            "TurboBenchmarkRamLatency", "TurboBenchmarkGame"];
+        if (measurements.Any(key => !benchmarkLabels.Contains(text[key])))
+            throw new IOException("TurboBoost benchmark rows are incomplete.");
         TurboTabs.SelectedItem = TurboOverviewTab;
     }
 }
