@@ -25,7 +25,8 @@ internal sealed class SecureBootDbxUpdate
         }
 
         byte[] snapshot = data.ToArray();
-        if (!Sha256Identity.Matches(snapshot, expectedSha256))
+        string normalized = Sha256Identity.Normalize(expectedSha256, OperationError.CertificateHash);
+        if (!Sha256Identity.Matches(snapshot, normalized))
         {
             throw new InvalidDataException(OperationError.CertificateHash);
         }

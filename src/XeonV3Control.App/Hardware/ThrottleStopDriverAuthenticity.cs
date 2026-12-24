@@ -56,6 +56,7 @@ internal static class ThrottleStopDriverAuthenticity
         nint pathPointer = Marshal.StringToCoTaskMemUni(path);
         nint fileInfoPointer = 0;
         bool handleReferenceAdded = false;
+        WinTrustData data = default;
         try
         {
             fileHandle.DangerousAddRef(ref handleReferenceAdded);
@@ -68,14 +69,14 @@ internal static class ThrottleStopDriverAuthenticity
             fileInfoPointer = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
             Marshal.StructureToPtr(fileInfo, fileInfoPointer, false);
 
-            var data = new WinTrustData
+            data = new WinTrustData
             {
                 Size = (uint)Marshal.SizeOf<WinTrustData>(),
                 UiChoice = WinTrustDataUiChoice.None,
                 RevocationChecks = WinTrustDataRevocationChecks.None,
                 UnionChoice = WinTrustDataChoice.File,
                 File = fileInfoPointer,
-                StateAction = WinTrustDataStateAction.Ignore,
+                StateAction = WinTrustDataStateAction.Verify,
                 ProviderFlags = WinTrustDataProviderFlags.CacheOnlyUrlRetrieval
             };
 
@@ -85,9 +86,11 @@ internal static class ThrottleStopDriverAuthenticity
             {
                 throw new InvalidDataException(OperationError.DriverSignature);
             }
+            VerifySignerPin(data.StateData);
         }
         finally
         {
+            CloseTrustState(ref data);
             if (fileInfoPointer != 0)
             {
                 Marshal.FreeCoTaskMem(fileInfoPointer);
@@ -98,6 +101,70 @@ internal static class ThrottleStopDriverAuthenticity
             }
             Marshal.FreeCoTaskMem(pathPointer);
         }
+    }
+
+    private static void CloseTrustState(ref WinTrustData data)
+    {
+        if (data.StateData == 0)
+        {
+            return;
+        }
+        data.StateAction = WinTrustDataStateAction.Close;
+        Guid action = GenericVerifyV2;
+        _ = Native.WinVerifyTrust(0, ref action, ref data);
+        data.StateData = 0;
+    }
+
+    private static void VerifySignerPin(nint stateData)
+    {
+        if (stateData == 0)
+        {
+            throw new InvalidDataException(OperationError.DriverSignature);
+        }
+        nint provider = Native.WTHelperProvDataFromStateData(stateData);
+        nint signer = provider == 0 ? 0 : Native.WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+        nint providerCert = signer == 0 ? 0 : Native.WTHelperGetProvCertFromChain(signer, 0);
+        if (providerCert == 0)
+        {
+            throw new InvalidDataException(OperationError.DriverSignature);
+        }
+        CryptProviderCert certificate =
+            Marshal.PtrToStructure<CryptProviderCert>(providerCert);
+        if (certificate.Certificate == 0)
+        {
+            throw new InvalidDataException(OperationError.DriverSignature);
+        }
+        CertContext context = Marshal.PtrToStructure<CertContext>(certificate.Certificate);
+        if (context.EncodedCertificate == 0 || context.EncodedLength == 0 ||
+            context.EncodedLength > int.MaxValue)
+        {
+            throw new InvalidDataException(OperationError.DriverSignature);
+        }
+        byte[] raw = new byte[checked((int)context.EncodedLength)];
+        Marshal.Copy(context.EncodedCertificate, raw, 0, raw.Length);
+        if (!CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(raw),
+                Manifest.GetSignerCertificateSha256Bytes()))
+        {
+            throw new InvalidDataException(OperationError.DriverSignature);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CryptProviderCert
+    {
+        internal uint Size;
+        internal nint Certificate;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CertContext
+    {
+        internal uint EncodingType;
+        internal nint EncodedCertificate;
+        internal uint EncodedLength;
+        internal nint CertificateInfo;
+        internal nint CertificateStore;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -141,7 +208,9 @@ internal static class ThrottleStopDriverAuthenticity
     }
     private enum WinTrustDataStateAction : uint
     {
-        Ignore = 0
+        Ignore = 0,
+        Verify = 1,
+        Close = 2
     }
 
     [Flags]
@@ -154,5 +223,15 @@ internal static class ThrottleStopDriverAuthenticity
     {
         [DllImport("wintrust.dll", ExactSpelling = true, PreserveSig = true)]
         internal static extern int WinVerifyTrust(nint window, ref Guid actionId, ref WinTrustData trustData);
+
+        [DllImport("wintrust.dll", ExactSpelling = true)]
+        internal static extern nint WTHelperProvDataFromStateData(nint stateData);
+
+        [DllImport("wintrust.dll", ExactSpelling = true)]
+        internal static extern nint WTHelperGetProvSignerFromChain(
+            nint providerData, uint signerIndex, int counterSigner, uint counterSignerIndex);
+
+        [DllImport("wintrust.dll", ExactSpelling = true)]
+        internal static extern nint WTHelperGetProvCertFromChain(nint signer, uint certIndex);
     }
 }

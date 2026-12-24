@@ -19,8 +19,11 @@ public sealed class SecureBootTests
 
         SecureBootDbxUpdate update = SecureBootDbxUpdate.Load(authenticated, authenticated.Length, hash);
         Assert.AreEqual(2, update.EntryCounts[EfiSignatureDatabaseSpecification.Sha256SignatureType]);
+        _ = SecureBootDbxUpdate.Load(authenticated, authenticated.Length, hash.ToLowerInvariant());
         Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length - 1, hash));
         Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length, new string('0', 64)));
+        Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length, "00"));
+        Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated, authenticated.Length, new string('Z', 64)));
         Assert.ThrowsExactly<InvalidDataException>(() => SecureBootDbxUpdate.Load(authenticated));
 
         byte[] badLength = authenticated.ToArray();
@@ -439,6 +442,114 @@ public sealed class SecureBootTests
         Assert.IsFalse(report.HasCertificateIntegrityFailure);
         Assert.IsFalse(report.HasCertificateCryptographicWarning);
         Assert.AreEqual(0, report.InvalidCertificateCount);
+    }
+
+    [TestMethod]
+    public void InspectorVerifiesIssuerChainWhenIssuerCertificateIsPresent()
+    {
+        using RSA rootKey = RSA.Create(2048);
+        var rootRequest = new CertificateRequest(
+            "CN=Unit Chain Root", rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 root = rootRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA leafKey = RSA.Create(2048);
+        var leafRequest = new CertificateRequest(
+            "CN=Unit Chain Leaf", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        byte[] serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using X509Certificate2 leaf = leafRequest.Create(
+            root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(6), serial);
+
+        byte[] lists = [.. BuildX509SignatureList(root.Export(X509ContentType.Cert)),
+            .. BuildX509SignatureList(leaf.Export(X509ContentType.Cert))];
+
+        SecureBootReport report = SecureBootInspector.Inspect(lists);
+
+        Assert.AreEqual(2, report.Certificates.Count);
+        Assert.IsTrue(report.Certificates.All(certificate =>
+            certificate.SignatureStatus == CertificateSignatureStatus.Verified));
+        Assert.IsFalse(report.HasCertificateIntegrityFailure);
+    }
+
+    [TestMethod]
+    public void InspectorRejectsChainSignedByDifferentKeyWithSameIssuerName()
+    {
+        using RSA trustedRootKey = RSA.Create(2048);
+        var trustedRequest = new CertificateRequest(
+            "CN=Unit Chain Root", trustedRootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        trustedRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        trustedRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 trustedRoot = trustedRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA otherRootKey = RSA.Create(2048);
+        var otherRequest = new CertificateRequest(
+            "CN=Unit Chain Root", otherRootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        otherRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        otherRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 otherRoot = otherRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA leafKey = RSA.Create(2048);
+        var leafRequest = new CertificateRequest(
+            "CN=Unit Chain Leaf", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        byte[] serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using X509Certificate2 leaf = leafRequest.Create(
+            otherRoot, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(6), serial);
+
+        byte[] lists = [.. BuildX509SignatureList(trustedRoot.Export(X509ContentType.Cert)),
+            .. BuildX509SignatureList(leaf.Export(X509ContentType.Cert))];
+
+        SecureBootReport report = SecureBootInspector.Inspect(lists);
+
+        FirmwareCertificate inspectedLeaf = report.Certificates.Single(certificate => certificate.Name == "Unit Chain Leaf");
+        Assert.AreEqual(CertificateSignatureStatus.Invalid, inspectedLeaf.SignatureStatus);
+        Assert.IsTrue(report.HasCertificateIntegrityFailure);
+    }
+
+    [TestMethod]
+    public void InspectorDoesNotTreatCertificateWithoutKeyCertSignAsIssuer()
+    {
+        using RSA rootKey = RSA.Create(2048);
+        var rootRequest = new CertificateRequest(
+            "CN=Unit Chain Root", rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 root = rootRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA nonIssuerKey = RSA.Create(2048);
+        var nonIssuerRequest = new CertificateRequest(
+            "CN=Unit Chain Root", nonIssuerKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        nonIssuerRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        nonIssuerRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        using X509Certificate2 nonIssuer = nonIssuerRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA leafKey = RSA.Create(2048);
+        var leafRequest = new CertificateRequest(
+            "CN=Unit Chain Leaf", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        byte[] serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using X509Certificate2 leaf = leafRequest.Create(
+            root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(6), serial);
+
+        byte[] lists = [.. BuildX509SignatureList(nonIssuer.Export(X509ContentType.Cert)),
+            .. BuildX509SignatureList(leaf.Export(X509ContentType.Cert))];
+
+        SecureBootReport report = SecureBootInspector.Inspect(lists);
+
+        FirmwareCertificate inspectedLeaf = report.Certificates.Single(certificate => certificate.Name == "Unit Chain Leaf");
+        Assert.AreEqual(CertificateSignatureStatus.IssuerUnavailable, inspectedLeaf.SignatureStatus);
+        Assert.IsFalse(report.HasCertificateIntegrityFailure);
     }
 
     [TestMethod]

@@ -10,8 +10,16 @@ public sealed record BinaryIntegrityManifest(string FileName, string Sha256, str
     public static BinaryIntegrityManifest Load(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        BinaryIntegrityManifest manifest = JsonSerializer.Deserialize<BinaryIntegrityManifest>(stream)
-            ?? throw new InvalidDataException(OperationError.IntegrityManifest);
+        BinaryIntegrityManifest manifest;
+        try
+        {
+            manifest = JsonSerializer.Deserialize<BinaryIntegrityManifest>(stream)
+                ?? throw new InvalidDataException(OperationError.IntegrityManifest);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException(OperationError.IntegrityManifest, error);
+        }
 
         string fileName = ValidateFileName(manifest.FileName);
         string binaryHash = NormalizeSha256(manifest.Sha256);
@@ -26,7 +34,10 @@ public sealed record BinaryIntegrityManifest(string FileName, string Sha256, str
     {
         if (string.IsNullOrWhiteSpace(fileName) ||
             !string.Equals(fileName, Path.GetFileName(fileName), StringComparison.Ordinal) ||
-            fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            fileName is "." or ".." ||
+            fileName.EndsWith(' ') || fileName.EndsWith('.') ||
+            fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            fileName.Any(char.IsControl))
         {
             throw new InvalidDataException(OperationError.IntegrityManifest);
         }

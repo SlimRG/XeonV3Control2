@@ -31,6 +31,30 @@ internal static class Sha256Identity
         return Convert.ToHexString(bytes);
     }
 
-    internal static bool Matches(ReadOnlySpan<byte> data, string expectedHash) =>
-        CryptographicOperations.FixedTimeEquals(SHA256.HashData(data), Convert.FromHexString(expectedHash));
+    internal static bool Matches(ReadOnlySpan<byte> data, string expectedHash)
+    {
+        if (!TryParse(expectedHash, out byte[]? expected) || expected.Length != ByteCount)
+        {
+            return false;
+        }
+        return CryptographicOperations.FixedTimeEquals(SHA256.HashData(data), expected);
+    }
+
+    private static bool TryParse(string? value, out byte[] bytes)
+    {
+        bytes = [];
+        if (string.IsNullOrWhiteSpace(value) || value.Length != HexCharacterCount)
+        {
+            return false;
+        }
+        try
+        {
+            bytes = Convert.FromHexString(value);
+            return bytes.Length == ByteCount;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
 }

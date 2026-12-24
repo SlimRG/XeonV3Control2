@@ -120,6 +120,7 @@ public static class SecureBootInspector
     public static SecureBootReport Inspect(ReadOnlySpan<byte> image, CancellationToken token = default)
     {
         var found = new Dictionary<string, FirmwareCertificate>(StringComparer.Ordinal);
+        var foundDer = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var unknownDatabases = new Dictionary<Guid, HashSet<string>>();
         bool incomplete = false;
         int invalidCertificates = 0;
@@ -134,6 +135,7 @@ public static class SecureBootInspector
         int dbxUnknown = 0;
 
         Scan(image, SecureBootCertificateResources.RootLocation, 0);
+        ResolveCertificateChains(found, foundDer, token, ref incomplete);
 
         return new SecureBootReport(
             found.Values
@@ -473,6 +475,7 @@ public static class SecureBootInspector
                             entrySize - EfiSignatureDatabaseSpecification.SignatureOwnerBytes);
                         using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
                         string hash = Convert.ToHexString(SHA256.HashData(der));
+                        foundDer.TryAdd(hash, der.ToArray());
                         CatalogByHash.TryGetValue(hash, out BundledCertificate? bundled);
                         KnownIdentities.TryGetValue(hash, out KnownCertificateIdentity? known);
                         string signatureOid = certificate.SignatureAlgorithm.Value ?? string.Empty;
@@ -499,7 +502,7 @@ public static class SecureBootInspector
                             CertificateSignatureAlgorithms.Classify(signatureOid),
                             VerifySelfSignature(certificate, signatureOid)));
                     }
-                    catch (CryptographicException)
+                    catch (Exception error) when (error is CryptographicException or ArgumentException)
                     {
                         invalidCertificates++;
                         incomplete = true;
@@ -690,6 +693,20 @@ public static class SecureBootInspector
         return false;
     }
 
+    private static bool AllowsCertificateSigning(X509Certificate2 certificate)
+    {
+        const X509KeyUsageFlags keyCertSign = X509KeyUsageFlags.KeyCertSign;
+        foreach (X509Extension extension in certificate.Extensions)
+        {
+            if (extension is X509KeyUsageExtension usage)
+            {
+                return (usage.KeyUsages & keyCertSign) != 0;
+            }
+        }
+        // RFC 5280: an absent KeyUsage extension does not restrict the CA certificate.
+        return true;
+    }
+
     private static bool HasCodeSigningEnhancedKeyUsage(X509Certificate2 certificate)
     {
         const string codeSigningOid = "1.3.6.1.5.5.7.3.3";
@@ -739,13 +756,127 @@ public static class SecureBootInspector
         return (certificate.PublicKey.Oid.FriendlyName ?? certificate.PublicKey.Oid.Value ?? "?", 0, false);
     }
 
+    private static void ResolveCertificateChains(
+        Dictionary<string, FirmwareCertificate> found,
+        IReadOnlyDictionary<string, byte[]> ders,
+        CancellationToken token,
+        ref bool incomplete)
+    {
+        if (found.Count == 0 || ders.Count == 0)
+        {
+            return;
+        }
+        var parsed = new Dictionary<string, X509Certificate2>(StringComparer.Ordinal);
+        try
+        {
+            foreach (KeyValuePair<string, byte[]> item in ders)
+            {
+                try
+                {
+                    parsed[item.Key] = X509CertificateLoader.LoadCertificate(item.Value);
+                }
+                catch (Exception error) when (error is CryptographicException or ArgumentException)
+                {
+                    // Already accounted as an invalid certificate by the scanner.
+                }
+            }
+            var issuersBySubject = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, X509Certificate2> item in parsed)
+            {
+                if (!HasCertificateAuthorityConstraint(item.Value) ||
+                    !AllowsCertificateSigning(item.Value))
+                {
+                    continue;
+                }
+                string subject = Convert.ToHexString(item.Value.SubjectName.RawData);
+                if (!issuersBySubject.TryGetValue(subject, out List<string>? candidates))
+                {
+                    candidates = [];
+                    issuersBySubject.Add(subject, candidates);
+                }
+                candidates.Add(item.Key);
+            }
+
+            int attempts = 0;
+            foreach (KeyValuePair<string, FirmwareCertificate> item in found.ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                if (item.Value.SignatureStatus != CertificateSignatureStatus.IssuerUnavailable ||
+                    !parsed.TryGetValue(item.Key, out X509Certificate2? certificate))
+                {
+                    continue;
+                }
+                string issuer = Convert.ToHexString(certificate.IssuerName.RawData);
+                if (!issuersBySubject.TryGetValue(issuer, out List<string>? candidates) ||
+                    candidates.Count == 0)
+                {
+                    continue;
+                }
+                CertificateSignatureStatus resolved = CertificateSignatureStatus.IssuerUnavailable;
+                bool unsupported = false;
+                foreach (string candidateHash in candidates)
+                {
+                    if (candidateHash == item.Key ||
+                        !parsed.TryGetValue(candidateHash, out X509Certificate2? issuerCertificate))
+                    {
+                        continue;
+                    }
+                    if (++attempts > SecureBootInspectionPolicy.MaximumCertificateEntries)
+                    {
+                        incomplete = true;
+                        break;
+                    }
+                    CertificateSignatureStatus status = VerifyCertificateSignature(
+                        certificate,
+                        issuerCertificate,
+                        certificate.SignatureAlgorithm.Value ?? string.Empty);
+                    if (status == CertificateSignatureStatus.Verified)
+                    {
+                        resolved = CertificateSignatureStatus.Verified;
+                        break;
+                    }
+                    if (status == CertificateSignatureStatus.UnsupportedAlgorithm)
+                    {
+                        unsupported = true;
+                    }
+                    else
+                    {
+                        resolved = CertificateSignatureStatus.Invalid;
+                    }
+                }
+                if (unsupported && resolved == CertificateSignatureStatus.IssuerUnavailable)
+                {
+                    resolved = CertificateSignatureStatus.UnsupportedAlgorithm;
+                }
+                if (resolved != CertificateSignatureStatus.IssuerUnavailable)
+                {
+                    found[item.Key] = item.Value with { SignatureStatus = resolved };
+                }
+            }
+        }
+        finally
+        {
+            foreach (X509Certificate2 certificate in parsed.Values)
+            {
+                certificate.Dispose();
+            }
+        }
+    }
+
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)
     {
         if (!certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData))
         {
             return CertificateSignatureStatus.IssuerUnavailable;
         }
+        return VerifyCertificateSignature(certificate, certificate, expectedOid);
+    }
 
+    private static CertificateSignatureStatus VerifyCertificateSignature(
+        X509Certificate2 certificate,
+        X509Certificate2 issuer,
+        string expectedOid)
+    {
         try
         {
             var reader = new AsnReader(certificate.RawData, AsnEncodingRules.DER);
@@ -775,7 +906,7 @@ public static class SecureBootInspector
             bool verified;
             if (oid.StartsWith(CertificateSignatureAlgorithms.RsaOidPrefix, StringComparison.Ordinal))
             {
-                using RSA? rsa = certificate.GetRSAPublicKey();
+                using RSA? rsa = issuer.GetRSAPublicKey();
                 if (rsa is null)
                 {
                     return CertificateSignatureStatus.Invalid;
@@ -784,7 +915,7 @@ public static class SecureBootInspector
             }
             else if (oid.StartsWith(CertificateSignatureAlgorithms.EcdsaOidPrefix, StringComparison.Ordinal))
             {
-                using ECDsa? ecdsa = certificate.GetECDsaPublicKey();
+                using ECDsa? ecdsa = issuer.GetECDsaPublicKey();
                 if (ecdsa is null)
                 {
                     return CertificateSignatureStatus.Invalid;
@@ -881,7 +1012,8 @@ public static class SecureBootInspector
         foreach (KnownCertificateIdentity identity in identities)
         {
             if ((identity.TestKey && identity.OfficialMicrosoft) ||
-                (identity.TestKey && !identity.Dangerous))
+                (identity.TestKey && !identity.Dangerous) ||
+                (identity.OfficialMicrosoft && identity.Dangerous))
             {
                 throw new InvalidDataException(OperationError.CertificateCatalog);
             }

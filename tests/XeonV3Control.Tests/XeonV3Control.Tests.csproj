@@ -13,6 +13,9 @@
     <ProjectReference Include="../../src/XeonV3Control.Core/XeonV3Control.Core.csproj" />
     <Compile Include="../../src/XeonV3Control.App/Lifecycle/ApplicationCommandLine.cs" Link="ApplicationCommandLine.cs" />
     <Compile Include="../../src/XeonV3Control.App/Layout/ResponsiveLayout.cs" Link="ResponsiveLayout.cs" />
+    <Compile Include="../../src/XeonV3Control.App/Hardware/ThrottleStopDriverAuthenticity.cs" Link="ThrottleStopDriverAuthenticity.cs" />
+    <EmbeddedResource Include="../../third_party/ThrottleStop/integrity.json" LogicalName="ThrottleStop.integrity.json" />
+    <EmbeddedResource Include="../../third_party/ThrottleStop/ThrottleStop_x64.sys" LogicalName="ThrottleStop.driver" />
     <EmbeddedResource Include="../LegacyFixtures/TpmDebugFfs/*.ffs" LogicalName="XeonV3Control.Core.Firmware.TpmDebug.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
