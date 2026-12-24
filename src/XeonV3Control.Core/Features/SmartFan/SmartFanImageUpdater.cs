@@ -66,7 +66,7 @@ public static class SmartFanImageUpdater
             located.File.Type != peim) return false;
         var file = located.File;
         ReadOnlySpan<byte> stream = source.Slice(file.Offset, file.Size)[file.HeaderSize..];
-        return AmiLzmaFfsEditor.TryReadSections(stream, out var sections) &&
+        return AmiLzmaFfsEditor.TryReadSections(stream, out var sections, token) &&
             sections.Where(s => s.Type == UefiPiCode.SectionUserInterface).ToArray() is [var name] &&
             stream.Slice(name.Offset, name.Size)[name.HeaderSize..].SequenceEqual(ControllerName);
     }
@@ -79,7 +79,7 @@ public static class SmartFanImageUpdater
         var file = located.File;
         if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(source.Slice(file.Offset, file.Size), token,
                 out byte[] expanded, out _, out _, out _) ||
-            !AmiLzmaFfsEditor.TryReadSections(expanded, out var sections) ||
+            !AmiLzmaFfsEditor.TryReadSections(expanded, out var sections, token) ||
             sections is not [{ Type: UefiPiCode.SectionFreeformSubtypeGuid } board]) return false;
 
         ReadOnlySpan<byte> data = expanded.AsSpan(board.Offset, board.Size)[board.HeaderSize..];

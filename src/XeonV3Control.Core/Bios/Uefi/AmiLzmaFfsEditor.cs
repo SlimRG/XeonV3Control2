@@ -47,10 +47,18 @@ internal static class AmiLzmaFfsEditor
         foreach (FirmwareVolume volume in image.Volumes)
         {
             token.ThrowIfCancellationRequested();
-            if (!UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem) ||
-                !UefiFfsVolumeScanner.TryReadFiles(source, volume, token, out _, out IReadOnlyList<UefiFfsFileLocation> files))
+            if (!UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem))
             {
                 continue;
+            }
+            if (!UefiFfsVolumeScanner.TryReadFiles(source, volume, token, out _,
+                    out IReadOnlyList<UefiFfsFileLocation> files))
+            {
+                // A partially parsed volume could contain a second occurrence of the
+                // target in its unparsed tail, so uniqueness cannot be proven.
+                located = default;
+                ambiguous = true;
+                return false;
             }
 
             foreach (UefiFfsFileLocation file in files)
@@ -97,13 +105,17 @@ internal static class AmiLzmaFfsEditor
 
         int cursor = ffsHeaderSize;
         int guidedMatches = 0;
+        int sectionCount = 0;
+        int lastSectionEnd = ffsHeaderSize;
         while (cursor <= ffs.Length - AmiSecureBootSpecification.SectionHeaderBytes)
         {
             token.ThrowIfCancellationRequested();
-            if (!TryReadSection(ffs, cursor, ffs.Length, out SectionInfo section))
+            if (++sectionCount > UefiDriverInspectionPolicy.MaximumSections ||
+                !TryReadSection(ffs, cursor, ffs.Length, out SectionInfo section))
             {
                 return false;
             }
+            lastSectionEnd = section.Offset + section.Size;
 
             if (section.Type == AmiSecureBootSpecification.GuidedSectionType &&
                 section.HeaderSize == AmiSecureBootSpecification.SectionHeaderBytes &&
@@ -144,6 +156,12 @@ internal static class AmiLzmaFfsEditor
             cursor = section.AlignedEnd;
         }
 
+        // Trailing bytes beyond the last section's aligned footprint are malformed.
+        // Only a final section ending exactly at the stream end may stay unaligned.
+        if (cursor != ffs.Length && lastSectionEnd != ffs.Length)
+        {
+            return false;
+        }
         return guidedMatches == 1 && expanded.Length != 0;
     }
 
@@ -513,13 +531,16 @@ internal static class AmiLzmaFfsEditor
         return true;
     }
 
-    internal static bool TryReadSections(ReadOnlySpan<byte> stream, out IReadOnlyList<SectionInfo> sections)
+    internal static bool TryReadSections(ReadOnlySpan<byte> stream, out IReadOnlyList<SectionInfo> sections,
+        CancellationToken token = default)
     {
         var result = new List<SectionInfo>();
         int cursor = 0;
         while (cursor <= stream.Length - AmiSecureBootSpecification.SectionHeaderBytes)
         {
-            if (!TryReadSection(stream, cursor, stream.Length, out SectionInfo section))
+            token.ThrowIfCancellationRequested();
+            if (result.Count >= UefiDriverInspectionPolicy.MaximumSections ||
+                !TryReadSection(stream, cursor, stream.Length, out SectionInfo section))
             {
                 sections = [];
                 return false;

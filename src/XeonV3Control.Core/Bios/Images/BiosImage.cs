@@ -210,6 +210,8 @@ public static class BiosImageLoader
         }
 
         ReadOnlySpan<byte> body = data[payload..];
+        int scanStart = payload;
+        int scanEnd = data.Length;
         if (body.Length >= IntelFlashDescriptorSpecification.DescriptorWindowBytes &&
             U32(body, IntelFlashDescriptorSpecification.SignatureOffset) == IntelFlashDescriptorSpecification.Signature)
         {
@@ -271,13 +273,30 @@ public static class BiosImageLoader
                     }
                 }
             }
+
+            // When a descriptor defines a valid BIOS region, firmware volumes outside
+            // that region (or straddling its boundary) must not enter the analysis.
+            FlashRegion? biosRegion = regions.FirstOrDefault(region =>
+                region.Kind == FlashRegionKind.BIOS && region.WithinImage);
+            if (biosRegion is null)
+            {
+                scanStart = payload;
+                scanEnd = payload;
+            }
+            else
+            {
+                scanStart = checked((int)biosRegion.Offset);
+                scanEnd = checked((int)(biosRegion.Offset + biosRegion.Length));
+                scanStart = Math.Max(scanStart, payload);
+                scanEnd = Math.Clamp(scanEnd, scanStart, data.Length);
+            }
         }
 
-        int scan = payload + UefiFirmwareSpecification.FirmwareVolumeSignatureOffset;
-        while (scan <= data.Length - UefiFirmwareSpecification.FirmwareVolumeSignature.Length)
+        int scan = scanStart + UefiFirmwareSpecification.FirmwareVolumeSignatureOffset;
+        while (scan <= scanEnd - UefiFirmwareSpecification.FirmwareVolumeSignature.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int found = data[scan..].IndexOf(UefiFirmwareSpecification.FirmwareVolumeSignature);
+            int found = data[scan..scanEnd].IndexOf(UefiFirmwareSpecification.FirmwareVolumeSignature);
             if (found < 0)
             {
                 break;
@@ -285,13 +304,13 @@ public static class BiosImageLoader
 
             int start = scan + found - UefiFirmwareSpecification.FirmwareVolumeSignatureOffset;
             scan += found + UefiFirmwareSpecification.FirmwareVolumeSignature.Length;
-            if (start < payload || data.Length - start < UefiFirmwareSpecification.FirmwareVolumeMinimumHeaderBytes)
+            if (start < scanStart || scanEnd - start < UefiFirmwareSpecification.FirmwareVolumeMinimumHeaderBytes)
             {
                 issues.Add(FirmwareValidationError.InvalidVolume);
                 continue;
             }
 
-            FirmwareVolume? volume = ReadFirmwareVolumeHeader(data[start..], start, out bool invalidHeader, out bool badChecksum);
+            FirmwareVolume? volume = ReadFirmwareVolumeHeader(data[start..scanEnd], start, out bool invalidHeader, out bool badChecksum);
             if (invalidHeader)
             {
                 issues.Add(FirmwareValidationError.InvalidVolume);

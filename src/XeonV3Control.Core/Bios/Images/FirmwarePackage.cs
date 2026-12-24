@@ -189,7 +189,7 @@ public static class FirmwarePackageLoader
         return new FirmwarePackageInspection(path, candidates);
     }
 
-    private static bool TryInspectContainer(
+    internal static bool TryInspectContainer(
         Stream stream,
         string logicalPath,
         string extensionHint,
@@ -208,6 +208,7 @@ public static class FirmwarePackageLoader
         context.Token.ThrowIfCancellationRequested();
         long start = stream.Position;
         ReaderOptions options = CreateReaderOptions(extensionHint);
+        Dictionary<string, FirmwarePackageCandidate> candidateSnapshot = context.SnapshotCandidates();
 
         try
         {
@@ -236,6 +237,9 @@ public static class FirmwarePackageLoader
         }
         catch (Exception error) when (IsArchiveFormatFailure(error))
         {
+            // Drop candidates discovered during a failed attempt; otherwise a partial
+            // result of a corrupted archive could leak into a successful parent package.
+            context.RestoreCandidates(candidateSnapshot);
             stream.Position = start;
         }
 
@@ -247,6 +251,7 @@ public static class FirmwarePackageLoader
         }
         catch (Exception error) when (IsArchiveFormatFailure(error))
         {
+            context.RestoreCandidates(candidateSnapshot);
             stream.Position = start;
             return false;
         }
@@ -365,7 +370,7 @@ public static class FirmwarePackageLoader
 
         int maximumBytes = EntryReadLimit(entryPath, declaredSize);
         using Stream entryStream = openStream();
-        byte[] data = ReadBounded(entryStream, maximumBytes, context);
+        byte[] data = ReadBounded(entryStream, maximumBytes, context, expectedLength: declaredSize);
         if (data.Length == 0)
         {
             return;
@@ -462,7 +467,7 @@ public static class FirmwarePackageLoader
                     }
 
                     source.Position = offset;
-                    byte[] embedded = ReadBounded(source, checked((int)remaining), context, countExpanded: false);
+                    byte[] embedded = ReadBounded(source, checked((int)remaining), context);
                     using var nested = new MemoryStream(embedded, writable: false);
                     string extension = magic.AsSpan().SequenceEqual(s_embeddedArchiveMagic[0]) ? ".7z" :
                         magic.AsSpan().SequenceEqual(s_embeddedArchiveMagic[1]) ? ".rar" : ".zip";
@@ -801,11 +806,12 @@ public static class FirmwarePackageLoader
         return limit;
     }
 
-    private static byte[] ReadBounded(
+    internal static byte[] ReadBounded(
         Stream source,
         int maximumBytes,
         InspectionContext context,
-        bool countExpanded = true)
+        bool countExpanded = true,
+        long? expectedLength = null)
     {
         if (maximumBytes <= 0)
         {
@@ -841,6 +847,10 @@ public static class FirmwarePackageLoader
                 {
                     context.AddExpanded(read);
                 }
+            }
+            if (expectedLength is long expected && expected > 0 && total != expected)
+            {
+                throw new InvalidDataException(OperationError.PackageUnreadable);
             }
             return output.ToArray();
         }
@@ -1054,15 +1064,28 @@ public static class FirmwarePackageLoader
 
     private sealed record DellPfsEntry(string Guid, byte[] Data);
 
-    private sealed class InspectionContext(string packageFileName, CancellationToken token)
+    internal sealed class InspectionContext(string packageFileName, CancellationToken token)
     {
         private int _entries;
         private long _expandedBytes;
 
         internal string PackageFileName { get; } = packageFileName;
         internal CancellationToken Token { get; } = token;
+        internal int EntryCount => _entries;
         internal Dictionary<string, FirmwarePackageCandidate> Candidates { get; } =
             new(StringComparer.OrdinalIgnoreCase);
+
+        internal Dictionary<string, FirmwarePackageCandidate> SnapshotCandidates() =>
+            new(Candidates, StringComparer.OrdinalIgnoreCase);
+
+        internal void RestoreCandidates(Dictionary<string, FirmwarePackageCandidate> snapshot)
+        {
+            Candidates.Clear();
+            foreach ((string key, FirmwarePackageCandidate candidate) in snapshot)
+            {
+                Candidates.Add(key, candidate);
+            }
+        }
 
         internal void RegisterEntry()
         {

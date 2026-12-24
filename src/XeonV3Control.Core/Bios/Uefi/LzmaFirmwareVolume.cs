@@ -46,7 +46,7 @@ internal sealed class LzmaFirmwareVolume
             guidedOffset + guidedSize != ffs.Length || dataOffset != AmiSecureBootSpecification.GuidedSectionHeaderBytes ||
             BinaryPrimitives.ReadUInt16LittleEndian(
                 ffs[(guidedOffset + dataOffset - UefiPiCode.GuidedAttributesBytes)..]) != UefiPiCode.GuidedProcessingRequired ||
-            !AmiLzmaFfsEditor.TryReadSections(expanded, out var sections))
+            !AmiLzmaFfsEditor.TryReadSections(expanded, out var sections, token))
         {
             return false;
         }
@@ -66,7 +66,8 @@ internal sealed class LzmaFirmwareVolume
             int length = section.Size - section.HeaderSize;
             volume = BiosImageLoader.ReadFirmwareVolumeHeader(expanded.AsSpan(start, length), start, out _, out _);
             if (volume is not { HeaderChecksumValid: true } || volume.Length != length ||
-                !UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem))
+                !UefiFirmwareSpecification.StandardFirmwareFileSystems.Contains(volume.FileSystem) ||
+                !UefiFfsVolumeScanner.TryReadFiles(expanded, volume, token, out _, out _))
             {
                 return false;
             }
@@ -82,7 +83,7 @@ internal sealed class LzmaFirmwareVolume
 
     internal void Rewrite(ReadOnlySpan<byte> source, Span<byte> output, byte[] expanded, CancellationToken token)
     {
-        if (expanded.Length != Expanded.Length)
+        if (expanded.Length != Expanded.Length || !ValidateExpandedVolume(expanded, token))
         {
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         }
@@ -102,5 +103,54 @@ internal sealed class LzmaFirmwareVolume
 
         output[container.Offset..container.NextOffset].Fill(outerLayout.EraseByte);
         replacement.CopyTo(output[container.Offset..]);
+    }
+
+    private bool ValidateExpandedVolume(ReadOnlySpan<byte> data, CancellationToken token)
+    {
+        if (Volume.Offset < 0 || Volume.Length <= 0 ||
+            Volume.Offset > int.MaxValue || Volume.Length > int.MaxValue)
+        {
+            return false;
+        }
+        int offset = (int)Volume.Offset;
+        int length = (int)Volume.Length;
+        if (offset > data.Length || length > data.Length - offset)
+        {
+            return false;
+        }
+        if (!AmiLzmaFfsEditor.TryReadSections(data, out var sections, token))
+        {
+            return false;
+        }
+        bool foundImageSection = false;
+        foreach (var section in sections)
+        {
+            if (section.Type != UefiPiCode.SectionFirmwareVolumeImage)
+            {
+                continue;
+            }
+            if (foundImageSection ||
+                section.Offset + section.HeaderSize != offset ||
+                section.Size - section.HeaderSize != length)
+            {
+                return false;
+            }
+            foundImageSection = true;
+        }
+        if (!foundImageSection)
+        {
+            return false;
+        }
+        FirmwareVolume? current = BiosImageLoader.ReadFirmwareVolumeHeader(
+            data.Slice(offset, length),
+            offset,
+            out bool invalidHeader,
+            out bool badChecksum);
+        return !invalidHeader && !badChecksum &&
+            current is { HeaderChecksumValid: true } &&
+            current.Offset == Volume.Offset &&
+            current.Length == Volume.Length &&
+            current.FileSystem == Volume.FileSystem &&
+            UefiFfsVolumeScanner.TryReadFiles(data, current, token, out _, out _);
     }
 }

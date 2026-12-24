@@ -99,7 +99,7 @@ public static class PersonalizationInspector
                 out _,
                 out _,
                 out _) ||
-            !AmiLzmaFfsEditor.TryReadSections(expanded, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> sections))
+            !AmiLzmaFfsEditor.TryReadSections(expanded, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> sections, token))
         {
             return false;
         }

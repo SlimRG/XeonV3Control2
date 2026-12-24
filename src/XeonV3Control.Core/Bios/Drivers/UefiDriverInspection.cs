@@ -320,12 +320,23 @@ internal static class UefiFfsVolumeScanner
             ReadOnlySpan<byte> possibleHeader = source.Slice(cursor, AmiSecureBootSpecification.FfsFileHeaderBytes);
             if (IsFilled(possibleHeader, layout.EraseByte))
             {
+                // An erased header is only a valid end-of-volume when the whole
+                // remainder is erased; otherwise hidden trailing files exist.
                 files = result;
-                return true;
+                return IsFilled(source[cursor..layout.End], layout.EraseByte);
             }
 
             if (result.Count >= SecureBootRepairPolicy.MaximumFilesPerFirmwareVolume ||
                 !UefiFfsFileParser.TryRead(source, cursor, layout.End, layout.EraseByte, out FfsFileHeaderInfo header))
+            {
+                files = result;
+                return false;
+            }
+
+            // HeaderConstruction, HeaderValid and HeaderInvalid are incomplete or
+            // invalid states; their size field must not be used to skip ahead.
+            if (header.State is FfsFileState.HeaderConstruction or FfsFileState.HeaderValid or
+                FfsFileState.HeaderInvalid)
             {
                 files = result;
                 return false;

@@ -354,7 +354,7 @@ internal static class AmiCStateDefaultsEditor
         UefiFfsFileLocation file = platforms[0];
         int ffsPayloadOffset = file.Offset + file.HeaderSize;
         if (!AmiLzmaFfsEditor.TryReadSections(
-                nested.Expanded.AsSpan(ffsPayloadOffset, file.Size - file.HeaderSize), out var sections))
+                nested.Expanded.AsSpan(ffsPayloadOffset, file.Size - file.HeaderSize), out var sections, token))
         {
             return false;
         }

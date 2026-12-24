@@ -127,17 +127,26 @@ public static class MemoryTimingUnlock
         if (replacement.Length < ffs.Length)
         {
             // Keep the FFS size: a RAW section absorbs the difference so no
-            // neighbouring file has to move.
-            int deficit = ffs.Length - replacement.Length;
+            // neighbouring file has to move. The FFS header must declare the
+            // padded size and its checksum must be recalculated.
+            int padOffset = checked((replacement.Length + 3) & ~3);
+            int deficit = ffs.Length - padOffset;
             if (deficit < 4) throw new InvalidDataException("The unlocked module left no room for a pad section.");
             byte[] padded = new byte[ffs.Length];
             replacement.CopyTo(padded, 0);
-            Span<byte> pad = padded.AsSpan(replacement.Length, deficit);
+            Span<byte> pad = padded.AsSpan(padOffset, deficit);
             pad.Fill(byte.MaxValue);
             pad[0] = (byte)deficit;
             pad[1] = (byte)(deficit >> 8);
             pad[2] = (byte)(deficit >> 16);
             pad[3] = 0x19; // EFI_SECTION_RAW
+            padded[AmiSecureBootSpecification.FfsSizeOffset] = (byte)ffs.Length;
+            padded[AmiSecureBootSpecification.FfsSizeOffset + 1] = (byte)(ffs.Length >> 8);
+            padded[AmiSecureBootSpecification.FfsSizeOffset + 2] = (byte)(ffs.Length >> 16);
+            if (!UefiFfsChecksum.TryRecalculate(padded, AmiSecureBootSpecification.FfsFileHeaderBytes))
+            {
+                throw new InvalidDataException("The unlocked module checksum could not be recalculated.");
+            }
             replacement = padded;
         }
         if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(replacement, token,

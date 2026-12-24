@@ -262,7 +262,7 @@ public static class SecureBootInspector
             Dictionary<int, Guid> compressedOwners)
         {
             if (ScanUnknownLists(data, file) ||
-                !AmiLzmaFfsEditor.TryReadSections(data, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> fileSections))
+                !AmiLzmaFfsEditor.TryReadSections(data, out IReadOnlyList<AmiLzmaFfsEditor.SectionInfo> fileSections, token))
             {
                 return;
             }
