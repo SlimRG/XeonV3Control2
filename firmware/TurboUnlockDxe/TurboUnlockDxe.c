@@ -641,6 +641,14 @@ static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime);
 
 static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime);
 
+static uint64_t DiagToken(void)
+{
+    uint32_t low = 0, high = 0;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+    uint64_t token = ((uint64_t)high << 32) | low;
+    return token != 0 ? token : 1;
+}
+
 static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 {
     if (runtime == NULL || runtime->SetVariable == NULL) return 0;
@@ -659,10 +667,16 @@ static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 #endif
     uint8_t *page = (void *)(uintptr_t)address;
     for (size_t i = 0; i < S3_DIAG_PAGE_SIZE; ++i) page[i] = 0;
+    S3_DIAG_POINTER pointer;
+    pointer.Address = address;
+    pointer.Token = DiagToken();
     for (size_t i = 0; i < sizeof(S3_DIAG_MAGIC) - 1; ++i) page[i] = (uint8_t)S3_DIAG_MAGIC[i];
-    if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES, sizeof(address), &address)
-        != EFI_SUCCESS) {
-        /* Do not leave a previous boot's pointer published. */
+    for (size_t i = 0; i < sizeof(pointer.Token); ++i)
+        page[S3_DIAG_TOKEN_OFFSET + i] = (uint8_t)(pointer.Token >> (i * 8));
+    if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
+            sizeof(pointer), &pointer) != EFI_SUCCESS) {
+        /* Wipe the signature before releasing the page or leaving a stale pointer. */
+        for (size_t i = 0; i < S3_DIAG_PAGE_SIZE; ++i) page[i] = 0;
         (void)ClearS3Diag(runtime);
 #ifndef TURBO_UNLOCK_TEST
         if (boot->FreePages != NULL) (void)boot->FreePages(address, 1);
@@ -677,7 +691,7 @@ static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
     if (runtime == NULL || runtime->SetVariable == NULL) return 1;
     /* Drop a previous boot's page pointer when this boot did not arm S3. */
     if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL) == EFI_SUCCESS) return 1;
-    uint64_t zero = 0;
+    S3_DIAG_POINTER zero = {0, 0};
     return runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
         sizeof(zero), &zero) == EFI_SUCCESS;
 }
@@ -1184,6 +1198,8 @@ EFI_STATUS EFIAPI TurboUnlockEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     }
     mSetupBootRead = 0;
     mRuntime = system->RuntimeServices;
+    /* Bind the variable to this boot cycle before any driver event can arm it. */
+    if (mRuntime != NULL && mRuntime->SetVariable != NULL) (void)ClearS3Diag(mRuntime);
     EFI_EVENT event;
     EFI_STATUS status = boot->CreateEventEx(EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ReadyToBoot, system, &mReadyToBootGuid, &event);
     if (status == EFI_SUCCESS) {

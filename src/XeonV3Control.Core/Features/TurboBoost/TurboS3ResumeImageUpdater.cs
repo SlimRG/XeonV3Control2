@@ -421,10 +421,6 @@ public static class TurboS3ResumeImageUpdater
             volume.Slice(historical.Pad - volumeStart).StartsWith(PadHeader(FileOffset - historical.Pad)) &&
             volume.Slice(FileOffset + header.Size - volumeStart, HeaderSize).SequenceEqual(
                 PadHeader(historical.End - (FileOffset + header.Size))) &&
-            (historical.End < RightPad + HeaderSize ||
-             (volume.Slice(FileOffset + header.Size + HeaderSize - volumeStart,
-                  RightPad - (FileOffset + header.Size + HeaderSize)).IndexOfAnyExcept(byte.MaxValue) < 0 &&
-              ((historical.End - RightPad) & 7) == 0)) &&
             Matches(bounded, true, historical, checkPadHeader: false))
         {
             return historical;
@@ -536,8 +532,15 @@ public static class TurboS3ResumeImageUpdater
             }
             else
             {
+                int storedLength = StoredLengthFor(target);
+                ReadOnlySpan<byte> bounded = BoundedVolume(volume);
+                int relative = FileOffset - target.Volume;
+                int growthStart = relative + storedLength + HeaderSize;
+                int growthEnd = relative + Template.Length + HeaderSize;
                 if (target.End < RightPad + HeaderSize || ((target.End - RightPad) & 7) != 0 ||
-                    target.End - RightPad >= ImageSize)
+                    target.End - RightPad >= ImageSize || growthStart < 0 || growthEnd < growthStart ||
+                    growthEnd > bounded.Length ||
+                    bounded[growthStart..growthEnd].IndexOfAnyExcept(byte.MaxValue) >= 0)
                     throw new InvalidDataException(OperationError.S3LayoutUnstable);
                 PadHeader(FileOffset - target.Pad).CopyTo(candidate.AsSpan(target.Pad));
                 Customize(profile).CopyTo(candidate.AsSpan(FileOffset));

@@ -484,15 +484,23 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
     }
     if (name == mS3DiagName) {
         if (rejectDiagWrite) return EFI_DEVICE_ERROR;
+        assert(guid == &mS3DiagGuid);
         if (size == 0 && data == NULL && attributes == 0) {
-            assert(guid == &mS3DiagGuid);
             ++diagCleared;
             return EFI_SUCCESS;
         }
-        uint64_t address;
-        assert(guid == &mS3DiagGuid && attributes == S3_DIAG_ATTRIBUTES && size == sizeof(address));
-        memcpy(&address, data, sizeof(address));
-        assert(address == (uintptr_t)mS3DiagPage && memcmp(mS3DiagPage, S3_DIAG_MAGIC, 8) == 0);
+        assert(attributes == S3_DIAG_ATTRIBUTES && size == sizeof(S3_DIAG_POINTER) && data != NULL);
+        S3_DIAG_POINTER pointer;
+        memcpy(&pointer, data, sizeof(pointer));
+        if (pointer.Address == 0 && pointer.Token == 0) {
+            ++diagCleared;
+            return EFI_SUCCESS;
+        }
+        assert(pointer.Address == (uintptr_t)mS3DiagPage && pointer.Token != 0);
+        uint64_t stored = 0;
+        for (size_t i = 0; i < sizeof(stored); ++i)
+            stored |= (uint64_t)mS3DiagPage[S3_DIAG_TOKEN_OFFSET + i] << (i * 8);
+        assert(pointer.Token == stored && memcmp(mS3DiagPage, S3_DIAG_MAGIC, 8) == 0);
         ++diagArmed;
         return EFI_SUCCESS;
     }
@@ -1171,12 +1179,12 @@ static void TestEmptyS3Tables(int failAllocation, int failSetup)
     if (failAllocation || failSetup) {
         assert(mS3Status == (failAllocation ? S3Allocation : S3SocketSetup));
         assert(allocatedPages == (failAllocation ? 1 : 2) && freedPages == allocatedPages && diagArmed == 0);
-        assert(diagCleared == 1);
+        assert(diagCleared == 2);
         assert(memcmp(original, nvs, sizeof(original)) == 0);
         return;
     }
     assert(mS3Status == S3Configured && allocatedPages == 2 && freedPages == 0 && diagArmed == 1);
-    assert(diagCleared == 0);
+    assert(diagCleared == 1);
     unsigned owners[F8dSockets] = {0};
     for (size_t i = 0; i < total; ++i) {
         S3_REGISTER_TABLE *table = &nvs->Post[i];

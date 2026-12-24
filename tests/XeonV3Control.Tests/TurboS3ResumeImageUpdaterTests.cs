@@ -40,13 +40,25 @@ public sealed class TurboS3ResumeImageUpdaterTests
         TurboS3ResumeImageUpdater.PadHeader(end - offset - pei.Length).CopyTo(image, offset + pei.Length);
         int firstPadByte = offset + pei.Length + 24;
         image[firstPadByte] = 0;
-        Assert.AreEqual(TurboS3ResumeState.Conflict, BiosImageLoader.Analyze(image).TurboS3Resume);
-        image[firstPadByte] = 0xff;
-        var previous = BiosImageLoader.Analyze(image);
-        Assert.AreEqual(TurboS3ResumeState.Installed, previous.TurboS3Resume);
         var directory = Directory.CreateTempSubdirectory();
         try
         {
+            // A historical PEIM is recognized for removal even when the growth
+            // area is not erased; upgrading into it must fail before publication.
+            var constrained = BiosImageLoader.Analyze(image);
+            Assert.AreEqual(TurboS3ResumeState.Installed, constrained.TurboS3Resume);
+            string constrainedPath = Path.Combine(directory.FullName, "constrained.bin");
+            await File.WriteAllBytesAsync(constrainedPath, image);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                TurboBoostUnlockImageUpdater.InstallFileAsync(constrainedPath,
+                    Path.Combine(directory.FullName, "must-not-exist.bin"), constrained.Sha256));
+            var removed = await TurboS3ResumeImageUpdater.SetEnabledFileAsync(constrainedPath,
+                Path.Combine(directory.FullName, "removed.bin"), constrained.Sha256, false);
+            Assert.IsTrue(removed.TurboS3Resume is TurboS3ResumeState.Available or TurboS3ResumeState.Unsupported);
+
+            image[firstPadByte] = 0xff;
+            var previous = BiosImageLoader.Analyze(image);
+            Assert.AreEqual(TurboS3ResumeState.Installed, previous.TurboS3Resume);
             string input = Path.Combine(directory.FullName, "before.bin");
             await File.WriteAllBytesAsync(input, image);
             var updated = await TurboBoostUnlockImageUpdater.InstallFileAsync(input,

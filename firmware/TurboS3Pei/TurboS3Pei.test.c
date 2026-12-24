@@ -23,6 +23,7 @@ static struct {
     unsigned FaultCommands, RejectFault, UnknownFault;
     uint64_t Reply;
     uint64_t RatioMsr[3];
+    uint64_t DiagToken;
     int DiagPresent;
 } test;
 
@@ -171,10 +172,11 @@ static EFI_STATUS EFIAPI GetVariable(const PEI_VARIABLES *vars, const CHAR16 *na
     assert(vars);
     if (name == mS3DiagName) {
         uint64_t address = test.DiagAddress ? test.DiagAddress : (uintptr_t)diagPage;
-        assert(guid == &mS3DiagGuid && *size == sizeof(address));
+        assert(guid == &mS3DiagGuid && *size == sizeof(S3_DIAG_POINTER));
         if (!test.DiagPresent) return EFI_NOT_FOUND;
+        S3_DIAG_POINTER pointer = {.Address = address, .Token = test.DiagToken};
         *attributes = test.DiagAttributes ? test.DiagAttributes : S3_DIAG_ATTRIBUTES;
-        memcpy(data, &address, sizeof(address));
+        memcpy(data, &pointer, sizeof(pointer));
         return EFI_SUCCESS;
     }
     assert(name == mSetupName && guid == &mSetupGuid && *size == sizeof(SETUP_SETTINGS));
@@ -220,6 +222,9 @@ static void Init(size_t count)
     memset(&test, 0, sizeof(test));
     memset(diagPage, 0, sizeof(diagPage));
     memcpy(diagPage, S3_DIAG_MAGIC, sizeof(S3_DIAG_MAGIC) - 1);
+    test.DiagToken = UINT64_C(0x1122334455667788);
+    for (size_t i = 0; i < sizeof(test.DiagToken); ++i)
+        diagPage[S3_DIAG_TOKEN_OFFSET + i] = (uint8_t)(test.DiagToken >> (i * 8));
     MakeHandoff(&diagHobs, sizeof(diagHobs), &diagHobs.End);
     diagHobs.Memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
         .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 6};
@@ -439,10 +444,8 @@ int main(void)
     // Page lookup is fail-closed without a HOB list and uses runtime/ACPI-NVS memory HOBs otherwise.
     static const PEI_SERVICES noHobs = {.LocatePpi = Locate, .GetBootMode = GetMode};
     const PEI_SERVICES *local = &noHobs;
-    assert(FindDiag(&local, diagPage, sizeof(diagPage)) == NULL);
     assert(PageInRamHobs(&local, (uintptr_t)diagPage) == 0);
     _Alignas(4096) uint8_t blank[S3_DIAG_PAGE_SIZE] = {0};
-    assert(FindDiag(&local, blank, sizeof(blank)) == NULL);
     // With a HOB list only RuntimeServicesData/ACPI-NVS memory HOBs are accepted.
     static const PEI_SERVICES withHobs = {.LocatePpi = Locate, .GetBootMode = GetMode, .GetHobList = GetHobs};
     const PEI_SERVICES *hobServices = &withHobs;
@@ -454,10 +457,8 @@ int main(void)
         .Base = (uintptr_t)blank, .Length = sizeof(blank), .MemoryType = 6};
     *hobsEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = hobs;
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     memory->Base = (uintptr_t)diagPage;
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
     memory->MemoryType = 7; // ordinary system memory is not a diagnostics reservation
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
@@ -489,7 +490,6 @@ int main(void)
     conflictResource->PhysicalStart = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE / 2; // partial MMIO overlap
     conflictResource->ResourceType = 1;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     conflictResource->ResourceType = 0;
 
     // A malformed short resource HOB fails closed instead of being ignored.
@@ -532,16 +532,12 @@ int main(void)
     *descriptor2End = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = descriptor2Hobs;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     descriptor2Resource->Base.ResourceType = 0;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
     descriptor2Resource->MemoryAttributes = 0x2000; // EFI_MEMORY_RP
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     descriptor2Resource->MemoryAttributes = 0x20000; // EFI_MEMORY_RO
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     descriptor2Resource->MemoryAttributes = 0x1000; // EFI_MEMORY_WP
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     descriptor2Resource->MemoryAttributes = 0;
@@ -562,7 +558,6 @@ int main(void)
     *shortEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = shortDescriptor2Hobs;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
 
     // A Resource HOB describing ordinary System RAM never reserves the page for
     // the DXE diagnostic allocation: a stale variable must not pass this check.
@@ -578,7 +573,6 @@ int main(void)
     mockHobList = resourceOnlyHobs;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     assert(OpenDiag(&hobServices) == NULL);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
     resourceOnly->PhysicalStart = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE / 2;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     resourceOnly->PhysicalStart = (uintptr_t)diagPage;
@@ -604,7 +598,6 @@ int main(void)
     *unusedEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = unusedHobs;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
-    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
     mockHobList = &diagHobs;
     // A corrupted diagnostic page address or attribute set must not be dereferenced.
     Init(2); test.DiagAddress = (uintptr_t)diagPage + 1; Resume();
@@ -612,6 +605,8 @@ int main(void)
     Init(2); test.DiagAddress = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
     Init(2); test.DiagAttributes = EFI_VARIABLE_BOOTSERVICE_ACCESS; Resume();
+    assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
+    Init(2); test.DiagToken ^= 1; Resume();
     assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
     Init(2); test.Settings.Version++; ExpectSkipped();
     ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);

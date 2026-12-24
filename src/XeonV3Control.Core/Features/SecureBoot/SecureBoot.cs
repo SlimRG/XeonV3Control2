@@ -1096,7 +1096,7 @@ public static class SecureBootInspector
             CanonicalName(certificate.IssuerName.RawData), StringComparison.Ordinal);
 
     // RFC 5280 §7.1: equivalent names may use different string types or RDN order.
-    private static string CanonicalName(ReadOnlyMemory<byte> raw)
+    internal static string CanonicalName(ReadOnlyMemory<byte> raw)
     {
         try
         {
@@ -1145,47 +1145,7 @@ public static class SecureBootInspector
     private static string NormalizeNameString(string value)
     {
         string normalized = value.Normalize(NormalizationForm.FormKC);
-        var folded = new StringBuilder(normalized.Length);
-        foreach (char character in normalized)
-        {
-            string? replacement = character switch
-            {
-                '\u00DF' => "ss",
-                '\u1E9E' => "ss",
-                '\u0130' => "i\u0307",
-                '\u0149' => "\u02BCn",
-                '\u01F0' => "j\u030C",
-                '\u0390' => "\u03B9\u0308\u0301",
-                '\u03B0' => "\u03C5\u0308\u0301",
-                '\u03C2' => "\u03C3",
-                '\u0587' => "\u0565\u0582",
-                '\u1E96' => "h\u0331",
-                '\u1E97' => "t\u0308",
-                '\u1E98' => "w\u030A",
-                '\u1E99' => "y\u030A",
-                '\u1E9A' => "a\u02BE",
-                '\u1F50' => "\u03C5\u0313",
-                '\u1F52' => "\u03C5\u0313\u0300",
-                '\u1F54' => "\u03C5\u0313\u0301",
-                '\u1F56' => "\u03C5\u0313\u0342",
-                '\u1FB6' => "\u03B1\u0342",
-                '\u1FC6' => "\u03B7\u0342",
-                '\u1FD2' => "\u03B9\u0308\u0300",
-                '\u1FD3' => "\u03B9\u0308\u0301",
-                '\u1FD6' => "\u03B9\u0342",
-                '\u1FD7' => "\u03B9\u0308\u0342",
-                '\u1FE2' => "\u03C5\u0308\u0300",
-                '\u1FE3' => "\u03C5\u0308\u0301",
-                '\u1FE4' => "\u03C1\u0313",
-                '\u1FE6' => "\u03C5\u0342",
-                '\u1FE7' => "\u03C5\u0308\u0342",
-                '\u1FF6' => "\u03C9\u0342",
-                _ => null
-            };
-            if (replacement is not null) folded.Append(replacement);
-            else folded.Append(character);
-        }
-        string lower = folded.ToString().ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        string lower = UnicodeCaseFolding.Fold(normalized).Normalize(NormalizationForm.FormC);
         var result = new StringBuilder(lower.Length);
         bool pendingSpace = false;
         foreach (char character in lower)

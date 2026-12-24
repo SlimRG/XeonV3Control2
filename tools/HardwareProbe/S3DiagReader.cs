@@ -125,7 +125,7 @@ internal static class S3DiagReader
     private static ulong ReadVariableAddress()
     {
         EnableEnvironmentPrivilege();
-        byte[] buffer = new byte[8];
+        byte[] buffer = new byte[16];
         uint length = GetFirmwareEnvironmentVariable(
             VariableName, VariableGuid, buffer, (uint)buffer.Length);
         if (length == 0)
@@ -141,14 +141,16 @@ internal static class S3DiagReader
         if (length != buffer.Length)
         {
             throw new InvalidDataException(
-                string.Create(CultureInfo.InvariantCulture, $"XV3S3Diag size {length} != 8."));
+                string.Create(CultureInfo.InvariantCulture, $"XV3S3Diag size {length} != 16."));
         }
 
         ulong address = BinaryPrimitives.ReadUInt64LittleEndian(buffer);
-        if (address == 0 || address > uint.MaxValue - 0xFFF)
+        ulong token = BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(8));
+        if (address == 0 || address > uint.MaxValue - 0xFFF || token == 0)
         {
             throw new InvalidDataException(
-                string.Create(CultureInfo.InvariantCulture, $"XV3S3Diag address 0x{address:X} is not a page below 4 GB."));
+                string.Create(CultureInfo.InvariantCulture,
+                    $"XV3S3Diag address 0x{address:X} token 0x{token:X16} is invalid."));
         }
 
         return address;

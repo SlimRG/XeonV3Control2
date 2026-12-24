@@ -4,10 +4,10 @@
 /* S3 resume stage-marker ABI shared by the DXE driver and the resume PEIM.
  *
  * On every configured S3 boot the DXE driver reserves one ACPI NVS page,
- * stamps it with S3_DIAG_MAGIC and publishes the page address in the
- * XV3S3Diag variable (NV|BS|RT). The resume PEIM verifies the magic and
- * records the stage it reaches (S3_DIAG_STAGE_OFFSET) plus the failure
- * code and detail when one occurs. Stage 0 therefore means the PEIM never
+ * stamps it with S3_DIAG_MAGIC and a per-arm token, and publishes the address
+ * and token in the XV3S3Diag variable (NV|BS|RT). The resume PEIM verifies the
+ * magic and token and records the stage it reaches (S3_DIAG_STAGE_OFFSET) plus
+ * the failure code and detail when one occurs. Stage 0 therefore means the PEIM never
  * ran or never opened the page, while a nonzero stage names the step in
  * progress.
  * The page survives S3 and is read back from Windows by HardwareProbe
@@ -22,6 +22,12 @@
    already dumps the whole page, so no ABI change is needed. */
 #define S3_DIAG_POWER_BEFORE_OFFSET 16U
 #define S3_DIAG_POWER_AFTER_OFFSET 24U
+/* Per-arm token binds the published address to the page of this S3 cycle. */
+#define S3_DIAG_TOKEN_OFFSET 128U
+typedef struct {
+    uint64_t Address;
+    uint64_t Token;
+} S3_DIAG_POINTER;
 /* Turbo ratio limit MSRs (0x1AD-0x1AF, 8 bytes each in order) captured at
    resume entry. Comparing them with the post-resume state tells whether the
    platform or the OS rewrote the ratio table. */
@@ -32,12 +38,11 @@
 // runtime data, which the OS never reclaims (ACPI NVS is reused after resume).
 #define S3_DIAG_FIXED_ADDRESS 0x7AA66000U
 // The DXE driver allocates the page from RuntimeServicesData below 4 GB and
-// publishes it in XV3S3Diag. To close stale-pointer writes, the PEIM accepts
-// only a page covered by an explicit RuntimeServicesData/ACPI NVS allocation
-// HOB; fixed/fallback lookup uses the same strict requirement. Without a valid
-// HOB list diagnostics are disabled instead of touching unvalidated memory.
-#define S3_DIAG_FALLBACK_BASE 0x7A000000U
-#define S3_DIAG_FALLBACK_SIZE 0x01000000U
+// publishes its address plus a per-arm token in XV3S3Diag. The PEIM accepts
+// only that exact page when covered by an explicit RuntimeServicesData/ACPI NVS
+// allocation HOB, stamped with the magic and the matching token. There is no
+// fixed-address or magic-scan fallback: without a valid published page the
+// PEIM leaves diagnostics disabled instead of touching unvalidated memory.
 #define S3_DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
                             EFI_VARIABLE_RUNTIME_ACCESS)
 
