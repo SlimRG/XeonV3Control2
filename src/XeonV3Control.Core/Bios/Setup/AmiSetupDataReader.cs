@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace XeonV3Control.Core;
 
 /// <summary>One AMITSE setup-page control.</summary>
@@ -21,68 +23,99 @@ public static class AmiSetupDataReader
 
     public static AmiSetupDataReport Read(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token = default)
     {
-        var issues = new List<string>();
-        var controls = new List<AmiSetupControlAudit>();
+        token.ThrowIfCancellationRequested();
         if (!TryExpand(image, bios, token, out byte[] expanded))
         {
-            issues.Add("AMITSESetupData not found or not decodable");
-            return new AmiSetupDataReport(0, 0, controls, issues);
+            return new AmiSetupDataReport(0, 0, [], ["AMITSESetupData not found or not decodable"]);
         }
-        if (expanded.Length < PageArray + 4 || !expanded.AsSpan(Payload, 4).SequenceEqual("$SPF"u8))
+        return ReadExpanded(expanded, token);
+    }
+
+    internal static AmiSetupDataReport ReadExpanded(ReadOnlySpan<byte> expanded, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var issues = new List<string>();
+        var controls = new List<AmiSetupControlAudit>();
+        if (expanded.Length < PageArray + 4 || !expanded.Slice(Payload, 4).SequenceEqual("$SPF"u8))
         {
             issues.Add("$SPF signature missing");
             return new AmiSetupDataReport(0, 0, controls, issues);
         }
-        int controlBase = Payload + (int)BitConverter.ToUInt32(expanded, 0x44);
-        int varStoreTable = Payload + (int)BitConverter.ToUInt32(expanded, 0x48);
-        int formSetTable = Payload + (int)BitConverter.ToUInt32(expanded, 0x54);
-        int end = Payload + (int)BitConverter.ToUInt32(expanded, 0x58);
-        if (controlBase < PageArray || varStoreTable <= controlBase || formSetTable <= varStoreTable ||
-            end > expanded.Length || end <= formSetTable)
+        long controlBaseLong = Payload + (long)U32(expanded, 0x44);
+        long varStoreTableLong = Payload + (long)U32(expanded, 0x48);
+        long formSetTableLong = Payload + (long)U32(expanded, 0x54);
+        long endLong = Payload + (long)U32(expanded, 0x58);
+        if (controlBaseLong < PageArray || varStoreTableLong <= controlBaseLong ||
+            formSetTableLong <= varStoreTableLong || endLong > expanded.Length || endLong <= formSetTableLong ||
+            controlBaseLong > expanded.Length || varStoreTableLong > expanded.Length ||
+            formSetTableLong > expanded.Length)
         {
-            issues.Add($"$SPF header ranges are inconsistent: c=0x{controlBase:X} v=0x{varStoreTable:X} " +
-                $"f=0x{formSetTable:X} e=0x{end:X} len=0x{expanded.Length:X}");
+            issues.Add($"$SPF header ranges are inconsistent: c=0x{controlBaseLong:X} v=0x{varStoreTableLong:X} " +
+                $"f=0x{formSetTableLong:X} e=0x{endLong:X} len=0x{expanded.Length:X}");
             return new AmiSetupDataReport(0, 0, controls, issues);
         }
-        int pageCount = (int)BitConverter.ToUInt32(expanded, PageArray - 0x18 + 0x14);
-        if (pageCount <= 0 || PageArray + pageCount * 4 > controlBase)
+        int controlBase = (int)controlBaseLong;
+        int varStoreTable = (int)varStoreTableLong;
+        int formSetTable = (int)formSetTableLong;
+        int end = (int)endLong;
+        long pageCountLong = U32(expanded, PageArray - 0x18 + 0x14);
+        if (pageCountLong <= 0 || (long)PageArray + pageCountLong * 4 > controlBase)
         {
-            issues.Add($"implausible page count {pageCount}");
+            issues.Add($"implausible page count {pageCountLong}");
             return new AmiSetupDataReport(0, 0, controls, issues);
         }
+        int pageCount = (int)pageCountLong;
         // FormSet table: count at the base, u32 entry offsets at +4, entries of 0x14.
-        int formSetCount = (int)BitConverter.ToUInt32(expanded, formSetTable);
-        if (formSetCount <= 0 || formSetTable + 4 + (formSetCount + 1) * 4 > end)
+        if (formSetTable > end - 4)
         {
-            issues.Add($"implausible formset count {formSetCount}");
+            issues.Add("implausible formset count: table header is truncated");
             return new AmiSetupDataReport(0, 0, controls, issues);
         }
+        long formSetCountLong = U32(expanded, formSetTable);
+        if (formSetCountLong <= 0 ||
+            (long)formSetTable + 4 + (formSetCountLong + 1) * 4 > end)
+        {
+            issues.Add($"implausible formset count {formSetCountLong}");
+            return new AmiSetupDataReport(0, 0, controls, issues);
+        }
+        int formSetCount = (int)formSetCountLong;
         var formSets = new List<Guid>();
         for (int index = 0; index < formSetCount; ++index)
         {
-            int entry = formSetTable + (int)BitConverter.ToUInt32(expanded, formSetTable + 4 + index * 4);
-            if (entry < formSetTable || entry > end - 0x14)
+            token.ThrowIfCancellationRequested();
+            long entryLong = formSetTable + (long)U32(
+                expanded, formSetTable + 4 + index * 4);
+            if (entryLong < formSetTable || entryLong > end - 0x14)
             {
-                issues.Add($"formset {index} entry 0x{entry:X} is out of range");
+                issues.Add($"formset {index} entry 0x{entryLong:X} is out of range");
                 formSets.Add(Guid.Empty);
                 continue;
             }
-            formSets.Add(new Guid(expanded.AsSpan(entry, 16)));
+            formSets.Add(new Guid(expanded.Slice((int)entryLong, 16)));
         }
 
+        var visitedPages = new HashSet<int>();
+        int maximumControls = Math.Max(1, expanded.Length / 4);
         for (int page = 0; page < pageCount; ++page)
         {
-            int pageOffset = Payload + (int)BitConverter.ToUInt32(expanded, PageArray + page * 4);
-            if (pageOffset < Payload || pageOffset > controlBase - 0x20)
+            token.ThrowIfCancellationRequested();
+            long pageOffsetLong = Payload + (long)U32(expanded, PageArray + page * 4);
+            if (pageOffsetLong < Payload || pageOffsetLong > controlBase - 0x20)
             {
-                issues.Add($"page {page} offset 0x{pageOffset:X} is out of range");
+                issues.Add($"page {page} offset 0x{pageOffsetLong:X} is out of range");
                 continue;
             }
-            ushort formSetIndex = BitConverter.ToUInt16(expanded, pageOffset + 0x08);
-            ushort formId = BitConverter.ToUInt16(expanded, pageOffset + 0x0A);
-            ushort pageId = BitConverter.ToUInt16(expanded, pageOffset + 0x10);
-            ushort parent = BitConverter.ToUInt16(expanded, pageOffset + 0x12);
-            uint controlCount = BitConverter.ToUInt32(expanded, pageOffset + 0x1C);
+            int pageOffset = (int)pageOffsetLong;
+            if (!visitedPages.Add(pageOffset))
+            {
+                issues.Add($"page {page} reuses page offset 0x{pageOffset:X}");
+                continue;
+            }
+            ushort formSetIndex = U16(expanded, pageOffset + 0x08);
+            ushort formId = U16(expanded, pageOffset + 0x0A);
+            ushort pageId = U16(expanded, pageOffset + 0x10);
+            ushort parent = U16(expanded, pageOffset + 0x12);
+            uint controlCount = U32(expanded, pageOffset + 0x1C);
             if (formSetIndex >= formSets.Count)
             {
                 issues.Add($"page {page} uses formset index {formSetIndex}");
@@ -96,28 +129,45 @@ public static class AmiSetupDataReader
                 continue;
             }
             Guid formSet = formSets[formSetIndex];
-            for (int control = 0; control < (int)controlCount; ++control)
+            int pageControlCount = (int)controlCount;
+            for (int control = 0; control < pageControlCount; ++control)
             {
-                int controlOffset = controlBase +
-                    (int)BitConverter.ToUInt32(expanded, pageOffset + 0x20 + control * 4);
-                if (controlOffset < controlBase || controlOffset > varStoreTable - 0x40)
+                token.ThrowIfCancellationRequested();
+                long controlOffsetLong = controlBase + (long)U32(
+                    expanded, pageOffset + 0x20 + control * 4);
+                if (controlOffsetLong < controlBase || controlOffsetLong > varStoreTable - 0x40)
                 {
                     issues.Add($"page {page} control {control} offset is out of range");
                     continue;
                 }
+                if (controls.Count >= maximumControls)
+                {
+                    issues.Add($"control budget exceeded at page {page} control {control}");
+                    return new AmiSetupDataReport(pageCount, controls.Count, controls, issues);
+                }
+                int controlOffset = (int)controlOffsetLong;
                 controls.Add(new AmiSetupControlAudit(
-                    BitConverter.ToUInt32(expanded, controlOffset + 0x08),
-                    BitConverter.ToUInt32(expanded, controlOffset + 0x0C),
+                    U32(expanded, controlOffset + 0x08),
+                    U32(expanded, controlOffset + 0x0C),
                     formSet,
                     formId,
-                    BitConverter.ToInt64(expanded, controlOffset + 0x28),
-                    BitConverter.ToUInt16(expanded, controlOffset + 0x38),
-                    BitConverter.ToUInt32(expanded, controlOffset + 0x18),
-                    BitConverter.ToUInt16(expanded, controlOffset + 0x14)));
+                    I64(expanded, controlOffset + 0x28),
+                    U16(expanded, controlOffset + 0x38),
+                    U32(expanded, controlOffset + 0x18),
+                    U16(expanded, controlOffset + 0x14)));
             }
         }
         return new AmiSetupDataReport(pageCount, controls.Count, controls, issues);
     }
+
+    private static uint U32(ReadOnlySpan<byte> data, int offset) =>
+        BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);
+
+    private static ushort U16(ReadOnlySpan<byte> data, int offset) =>
+        BinaryPrimitives.ReadUInt16LittleEndian(data[offset..]);
+
+    private static long I64(ReadOnlySpan<byte> data, int offset) =>
+        BinaryPrimitives.ReadInt64LittleEndian(data[offset..]);
 
     private static bool TryExpand(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token, out byte[] expanded)
     {

@@ -98,22 +98,42 @@ public static class SetupQuestionAccess
 
                 int rawOffset = file.Offset + file.HeaderSize;
                 ReadOnlySpan<byte> raw = image.Slice(rawOffset, file.Size - file.HeaderSize);
-                if (AmiCStateDefaultsEditor.TryFindNvar(raw, "StdDefaults", AmiDefaultsGuid,
-                        out int defaultsOffset, out int defaultsSize) &&
-                    AmiCStateDefaultsEditor.TryFindNvar(raw.Slice(defaultsOffset, defaultsSize),
-                        question.StoreName, question.StoreGuid, out int variableOffset, out int variableSize))
+                AmiCStateDefaultsEditor.NvarLookupStatus defaults = AmiCStateDefaultsEditor.FindNvar(
+                    raw, "StdDefaults", AmiDefaultsGuid, out int defaultsOffset, out int defaultsSize);
+                if (defaults == AmiCStateDefaultsEditor.NvarLookupStatus.Invalid)
                 {
-                    if (variableSize != question.StoreSize) return false;
-                    locations.Add((file, rawOffset + defaultsOffset + variableOffset + question.Offset));
+                    return false;
+                }
+                if (defaults == AmiCStateDefaultsEditor.NvarLookupStatus.Found)
+                {
+                    AmiCStateDefaultsEditor.NvarLookupStatus nested = AmiCStateDefaultsEditor.FindNvar(
+                        raw.Slice(defaultsOffset, defaultsSize),
+                        question.StoreName, question.StoreGuid, out int variableOffset, out int variableSize);
+                    if (nested == AmiCStateDefaultsEditor.NvarLookupStatus.Invalid)
+                    {
+                        return false;
+                    }
+                    if (nested == AmiCStateDefaultsEditor.NvarLookupStatus.Found)
+                    {
+                        if (variableSize != question.StoreSize) return false;
+                        locations.Add((file, rawOffset + defaultsOffset + variableOffset + question.Offset));
+                    }
                 }
 
                 // IntelSetup may also have a direct record alongside the defaults.
-                if (question.StoreName == "IntelSetup" &&
-                    AmiCStateDefaultsEditor.TryFindNvar(raw, question.StoreName, question.StoreGuid,
-                        out int directOffset, out int directSize))
+                if (question.StoreName == "IntelSetup")
                 {
-                    if (directSize != question.StoreSize) return false;
-                    locations.Add((file, rawOffset + directOffset + question.Offset));
+                    AmiCStateDefaultsEditor.NvarLookupStatus direct = AmiCStateDefaultsEditor.FindNvar(
+                        raw, question.StoreName, question.StoreGuid, out int directOffset, out int directSize);
+                    if (direct == AmiCStateDefaultsEditor.NvarLookupStatus.Invalid)
+                    {
+                        return false;
+                    }
+                    if (direct == AmiCStateDefaultsEditor.NvarLookupStatus.Found)
+                    {
+                        if (directSize != question.StoreSize) return false;
+                        locations.Add((file, rawOffset + directOffset + question.Offset));
+                    }
                 }
             }
         }

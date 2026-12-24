@@ -228,7 +228,8 @@ internal static class AmiCStateDefaultsEditor
             decoded = AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
                     fileData, token, out byte[] expanded, out _, out _, out _) &&
                 TryReadHii(expanded, token, out variable, out settings, out packageCStateSkipped, overrides);
-            if (!decoded && TryReadHii(
+            if (!decoded && AmiLzmaFfsEditor.TryReadSections(fileData[platform.HeaderSize..], out _) &&
+                TryReadHii(
                     fileData[platform.HeaderSize..], token, out variable, out settings, out bool rawSkipped, overrides))
             {
                 // The HII package is embedded in the module's own sections (for example the
@@ -273,6 +274,14 @@ internal static class AmiCStateDefaultsEditor
             }
             nested = null;
             formsOffset = 0;
+        }
+
+        if (nested is not null &&
+            UefiFfsVolumeScanner.TryReadFiles(nested.Expanded, nested.Volume, token, out _, out var nestedFiles) &&
+            nestedFiles.Any(file => file.State == FfsFileState.DataValid && file.Guid == NvarStoreFile))
+        {
+            // A nested NVAR copy would remain stale when only top-level/default stores are updated.
+            return false;
         }
 
         var stores = new List<DefaultsStore>();
@@ -440,7 +449,19 @@ internal static class AmiCStateDefaultsEditor
         return true;
     }
 
+    internal enum NvarLookupStatus
+    {
+        Found,
+        NotFound,
+        Invalid
+    }
+
     internal static bool TryFindNvar(
+        ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize,
+        bool followDataLinks = false) =>
+        FindNvar(store, name, guid, out dataOffset, out dataSize, followDataLinks) == NvarLookupStatus.Found;
+
+    internal static NvarLookupStatus FindNvar(
         ReadOnlySpan<byte> store, string name, Guid guid, out int dataOffset, out int dataSize,
         bool followDataLinks = false)
     {
@@ -463,7 +484,7 @@ internal static class AmiCStateDefaultsEditor
             int size = ReadUInt16(remaining[4..]);
             if (size <= HeaderSize || size > remaining.Length)
             {
-                return false;
+                return NvarLookupStatus.Invalid;
             }
             byte attributes = remaining[9];
             if (linkedRecords is not null && (attributes & Valid) != 0 &&
@@ -471,15 +492,19 @@ internal static class AmiCStateDefaultsEditor
                 !linkedRecords.Add(link))
             {
                 // Two valid records sharing a data record make ownership ambiguous.
-                return false;
+                return NvarLookupStatus.Invalid;
             }
             if (nextRecord != EndOfChain && offset >= nextRecord)
             {
                 if (offset != nextRecord || attributes != (Valid | DataOnly) || size != HeaderSize + dataSize)
-                    return false;
+                {
+                    return NvarLookupStatus.Invalid;
+                }
                 dataOffset = offset + HeaderSize;
                 if (!TryReadNvarLink(remaining, offset, size, out nextRecord))
-                    return false;
+                {
+                    return NvarLookupStatus.Invalid;
+                }
             }
             if ((attributes & (Valid | DataOnly)) != Valid)
             {
@@ -491,7 +516,7 @@ internal static class AmiCStateDefaultsEditor
             int nameOffset = HeaderSize + (inline ? 16 : 1);
             if (size <= nameOffset)
             {
-                return false;
+                return NvarLookupStatus.Invalid;
             }
             int guidOffset = inline ? offset + HeaderSize : store.Length - 16 * (remaining[HeaderSize] + 1);
             if (!inline)
@@ -499,7 +524,7 @@ internal static class AmiCStateDefaultsEditor
                 guidTableStart = Math.Min(guidTableStart, guidOffset);
                 if (offset + size > guidTableStart)
                 {
-                    return false;
+                    return NvarLookupStatus.Invalid;
                 }
             }
 
@@ -508,7 +533,7 @@ internal static class AmiCStateDefaultsEditor
             int terminator = FindNameEnd(payload, ascii);
             if (terminator <= 0)
             {
-                return false;
+                return NvarLookupStatus.Invalid;
             }
             if (new Guid(store.Slice(guidOffset, 16)) == guid &&
                 (ascii ? payload[..terminator].SequenceEqual(asciiName) :
@@ -520,7 +545,7 @@ internal static class AmiCStateDefaultsEditor
                     !TryReadNvarLink(remaining, offset, size, out nextRecord) ||
                     (!followDataLinks && nextRecord != EndOfChain))
                 {
-                    return false;
+                    return NvarLookupStatus.Invalid;
                 }
                 terminator += ascii ? 1 : 2;
                 dataOffset = offset + nameOffset + terminator;
@@ -529,16 +554,34 @@ internal static class AmiCStateDefaultsEditor
             offset += size;
         }
 
-        return dataOffset != 0 && nextRecord == EndOfChain && offset <= guidTableStart &&
-            store[offset..guidTableStart].IndexOfAnyExcept(byte.MaxValue) < 0;
+        if (offset > guidTableStart ||
+            store[offset..guidTableStart].IndexOfAnyExcept(byte.MaxValue) >= 0)
+        {
+            return NvarLookupStatus.Invalid;
+        }
+        if (dataOffset == 0)
+        {
+            return NvarLookupStatus.NotFound;
+        }
+        return nextRecord == EndOfChain ? NvarLookupStatus.Found : NvarLookupStatus.Invalid;
     }
 
     private static bool TryReadNvarLink(ReadOnlySpan<byte> record, int offset, int size, out int next)
     {
         const int EndOfChain = 0xFFFFFF;
         int relative = ReadUInt24(record[6..]);
-        next = relative == EndOfChain ? EndOfChain : offset + relative;
-        return relative >= size;
+        if (relative == EndOfChain)
+        {
+            next = EndOfChain;
+            return true;
+        }
+        if (relative < size || offset > int.MaxValue - relative)
+        {
+            next = 0;
+            return false;
+        }
+        next = offset + relative;
+        return true;
     }
 
     private static int FindNameEnd(ReadOnlySpan<byte> payload, bool ascii)
@@ -690,8 +733,19 @@ internal static class AmiCStateDefaultsEditor
                     }
                     ushort minimum = width == 1 ? op[14] : ReadUInt16(op[14..]);
                     ushort maximum = width == 1 ? op[15] : ReadUInt16(op[16..]);
-                    ushort desired = NumericSettings[index].Prompt == IccPrompt
-                        ? (ushort)overrides.IccMax : NumericSettings[index].Desired;
+                    ushort desired;
+                    if (NumericSettings[index].Prompt == IccPrompt)
+                    {
+                        if (overrides.IccMax is < 0 or > ushort.MaxValue)
+                        {
+                            return false;
+                        }
+                        desired = (ushort)overrides.IccMax;
+                    }
+                    else
+                    {
+                        desired = NumericSettings[index].Desired;
+                    }
                     if (desired != KeepCurrent && (minimum > maximum || desired < minimum || desired > maximum))
                     {
                         continue;
@@ -719,14 +773,48 @@ internal static class AmiCStateDefaultsEditor
         }
         complete = complete.Where(item => !item.Numeric || item.StoreId == complete[0].StoreId).ToArray();
 
-        ushort storeId = complete[0].StoreId;
         ushort storeSize = variable.Size;
-        if (complete.Any(item => item.StoreId != storeId || item.Offset + item.Width > storeSize) ||
-            complete.Select(item => item.Offset).Distinct().Count() != complete.Length)
+        if (!TryValidateFieldLayout(
+                complete.Select(item => ((int)item.StoreId, (int)item.Offset, item.Width)), storeSize))
         {
             return false;
         }
         settings = complete;
+        return true;
+    }
+
+    internal static bool TryValidateFieldLayout(
+        IEnumerable<(int StoreId, int Offset, int Width)> fields, int storeSize)
+    {
+        (int StoreId, int Offset, int Width)[] items = fields.ToArray();
+        if (items.Length == 0 || storeSize <= 0)
+        {
+            return false;
+        }
+        int storeId = items[0].StoreId;
+        for (int index = 0; index < items.Length; index++)
+        {
+            (int itemStore, int offset, int width) = items[index];
+            if (itemStore != storeId || offset < 0 || width <= 0 || width > storeSize ||
+                offset > storeSize - width)
+            {
+                return false;
+            }
+        }
+        for (int left = 0; left < items.Length; left++)
+        {
+            int leftStart = items[left].Offset;
+            int leftEnd = leftStart + items[left].Width;
+            for (int right = left + 1; right < items.Length; right++)
+            {
+                int rightStart = items[right].Offset;
+                int rightEnd = rightStart + items[right].Width;
+                if (leftStart < rightEnd && rightStart < leftEnd)
+                {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
