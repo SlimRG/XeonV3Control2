@@ -2294,7 +2294,7 @@ int main(void)
     assert(nvs->Entries[2][6].Index == MSR_FLEX_RATIO && (nvs->Entries[2][6].Value & OC_LOCK) != 0);
 
     static const S3_STATUS failures[] = {S3DataRange, S3TableRange, S3Apic, S3SocketSetup, S3SocketSetup,
-        S3RowFormat, S3TableRange, S3TableRange, S3Allocation, S3Capacity, S3Variable};
+        S3RowFormat, S3TableRange, S3TableRange, S3Allocation, S3Capacity};
     for (size_t failure = 0; failure < sizeof(failures) / sizeof(failures[0]); ++failure) {
         SetupNativeS3();
         if (failure == 0) nvsAddress = 0x1000;
@@ -2326,21 +2326,25 @@ int main(void)
                 table->Length = table->AllocatedSize / sizeof(S3_MSR_ENTRY);
             }
         }
-        if (failure == 10) {
-            DeleteS3Records(&nvs->Post[2], 1, 3);
-            nvs->Post[0].AllocatedSize = nvs->Post[0].Length * sizeof(S3_MSR_ENTRY);
-            nvs->Post[2].AllocatedSize = nvs->Post[2].Length * sizeof(S3_MSR_ENTRY);
-            useVariables = 1;
-            rejectDiagWrite = 1;
-        }
         uint8_t original[sizeof(*nvs)];
         memcpy(original, nvs, sizeof(*nvs));
         Boot(1);
         assert(mS3Status == failures[failure] && strstr(output[6], S3StatusText()) != NULL);
         assert(memcmp(original, nvs, sizeof(*nvs)) == 0);
-        if (failure == 10) assert(allocatedPages > 0 && freedPages == allocatedPages && diagArmed == 0);
         if (failure != 3 && failure != 4) assert(cpus[0].Writes == 3 && cpus[1].Writes == 3);
     }
+    // A diagnostic variable failure must not turn a successful socket setup into
+    // a failure or free pages already referenced by the S3 register tables.
+    SetupNativeS3();
+    DeleteS3Records(&nvs->Post[2], 1, 3);
+    nvs->Post[0].AllocatedSize = nvs->Post[0].Length * sizeof(S3_MSR_ENTRY);
+    nvs->Post[2].AllocatedSize = nvs->Post[2].Length * sizeof(S3_MSR_ENTRY);
+    useVariables = 1;
+    rejectDiagWrite = 1;
+    Boot(1);
+    assert(mS3Status == S3Configured && strstr(output[6], "configured") != NULL);
+    assert(allocatedPages > 0 && freedPages == 0 && diagArmed == 0);
+    assert(nvs->Post[2].Entries == (void *)nvs->Pages[0]);
     SetupNativeS3();
     skipEndOfDxe = 1;
     Boot(1);

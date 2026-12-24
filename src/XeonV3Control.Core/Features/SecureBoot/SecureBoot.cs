@@ -1111,17 +1111,21 @@ public static class SecureBootInspector
                 {
                     AsnReader atv = rdn.ReadSequence();
                     string oid = atv.ReadObjectIdentifier();
-                    attributes.Add(oid + "=" + NormalizeNameValue(atv));
+                    attributes.Add(oid.Length + ":" + oid + "=" + NormalizeNameValue(atv));
                 }
                 attributes.Sort(StringComparer.Ordinal);
-                name.Append('{').AppendJoin(',', attributes).Append('}');
+                name.Append(attributes.Count).Append('|');
+                foreach (string attribute in attributes)
+                {
+                    name.Append(attribute.Length).Append(':').Append(attribute);
+                }
             }
             if (reader.HasData) throw new AsnContentException();
-            return name.ToString();
+            return "N" + name;
         }
-        catch (AsnContentException)
+        catch (Exception error) when (error is AsnContentException or ArgumentException)
         {
-            return "raw:" + Convert.ToHexString(raw.Span);
+            return "R" + raw.Length + ":" + Convert.ToHexString(raw.Span);
         }
     }
 
@@ -1133,25 +1137,72 @@ public static class SecureBootInspector
             tagValue is 12 or 18 or 19 or 20 or 22 or 26 or 28 or 30)
         {
             string value = reader.ReadCharacterString((UniversalTagNumber)tagValue);
-            var normalized = new StringBuilder(value.Length);
-            bool pendingSpace = false;
-            foreach (char character in value.Normalize(NormalizationForm.FormKC))
-            {
-                if (char.IsWhiteSpace(character))
-                {
-                    pendingSpace = normalized.Length > 0;
-                    continue;
-                }
-                if (pendingSpace)
-                {
-                    normalized.Append(' ');
-                    pendingSpace = false;
-                }
-                normalized.Append(char.ToUpperInvariant(character));
-            }
-            return normalized.ToString();
+            return "S" + NormalizeNameString(value);
         }
-        return "raw:" + Convert.ToHexString(reader.ReadEncodedValue().Span);
+        return "R" + Convert.ToHexString(reader.ReadEncodedValue().Span);
+    }
+
+    private static string NormalizeNameString(string value)
+    {
+        string normalized = value.Normalize(NormalizationForm.FormKC);
+        var folded = new StringBuilder(normalized.Length);
+        foreach (char character in normalized)
+        {
+            string? replacement = character switch
+            {
+                '\u00DF' => "ss",
+                '\u1E9E' => "ss",
+                '\u0130' => "i\u0307",
+                '\u0149' => "\u02BCn",
+                '\u01F0' => "j\u030C",
+                '\u0390' => "\u03B9\u0308\u0301",
+                '\u03B0' => "\u03C5\u0308\u0301",
+                '\u03C2' => "\u03C3",
+                '\u0587' => "\u0565\u0582",
+                '\u1E96' => "h\u0331",
+                '\u1E97' => "t\u0308",
+                '\u1E98' => "w\u030A",
+                '\u1E99' => "y\u030A",
+                '\u1E9A' => "a\u02BE",
+                '\u1F50' => "\u03C5\u0313",
+                '\u1F52' => "\u03C5\u0313\u0300",
+                '\u1F54' => "\u03C5\u0313\u0301",
+                '\u1F56' => "\u03C5\u0313\u0342",
+                '\u1FB6' => "\u03B1\u0342",
+                '\u1FC6' => "\u03B7\u0342",
+                '\u1FD2' => "\u03B9\u0308\u0300",
+                '\u1FD3' => "\u03B9\u0308\u0301",
+                '\u1FD6' => "\u03B9\u0342",
+                '\u1FD7' => "\u03B9\u0308\u0342",
+                '\u1FE2' => "\u03C5\u0308\u0300",
+                '\u1FE3' => "\u03C5\u0308\u0301",
+                '\u1FE4' => "\u03C1\u0313",
+                '\u1FE6' => "\u03C5\u0342",
+                '\u1FE7' => "\u03C5\u0308\u0342",
+                '\u1FF6' => "\u03C9\u0342",
+                _ => null
+            };
+            if (replacement is not null) folded.Append(replacement);
+            else folded.Append(character);
+        }
+        string lower = folded.ToString().ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        var result = new StringBuilder(lower.Length);
+        bool pendingSpace = false;
+        foreach (char character in lower)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                pendingSpace = result.Length > 0;
+                continue;
+            }
+            if (pendingSpace)
+            {
+                result.Append(' ');
+                pendingSpace = false;
+            }
+            result.Append(character);
+        }
+        return result.ToString();
     }
 
     private static CertificateSignatureStatus VerifySelfSignature(X509Certificate2 certificate, string expectedOid)

@@ -198,10 +198,15 @@ public static class TurboS3ResumeImageUpdater
         Apply(bytes, image, enabled ? null : profile, enabled ? profile : default, preferRelocated);
         BiosImage result = BiosImageLoader.Analyze(bytes, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(result);
-        TurboS3ResumeState expected = enabled ? TurboS3ResumeState.Installed :
-            TurboBoostUnlockImageUpdater.IsInstalled(image) ? TurboS3ResumeState.Available : TurboS3ResumeState.Unsupported;
-        if (result.TurboS3Resume != expected)
+        if (enabled)
+        {
+            if (result.TurboS3Resume != TurboS3ResumeState.Installed)
+                throw new InvalidDataException(OperationError.S3StateUnstable);
+        }
+        else if (result.TurboS3Resume is TurboS3ResumeState.Installed or TurboS3ResumeState.Conflict)
+        {
             throw new InvalidDataException(OperationError.S3StateUnstable);
+        }
         await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(result.FilePath, bytes, token);
         return result;
     }
@@ -307,6 +312,10 @@ public static class TurboS3ResumeImageUpdater
                     FileOffset + storedLength + HeaderSize > end ||
                     FileOffset - volumeStart + storedLength + HeaderSize > volume.Length)
                     return null;
+            }
+            else if (FileOffset + Template.Length + HeaderSize > end)
+            {
+                return null;
             }
         }
         byte[] restored = volume.ToArray();
@@ -536,15 +545,20 @@ public static class TurboS3ResumeImageUpdater
             }
         }
         else RestorePad(volume, target);
-        Layout? verified = IdentifyLayout(volume, enable, target.Volume);
-        if (verified is null || (enable
-                ? verified.Volume != target.Volume || verified.Pad != target.Pad ||
-                  verified.End != target.End || verified.Relocated != target.Relocated ||
-                  ModuleOffset(verified) != ModuleOffset(target) || verified.Digest != target.Digest ||
-                  StoredLengthFor(verified) != TemplateFor(verified).Length
-                : verified.Volume != target.Volume || verified.Pad != target.Pad ||
-                  verified.End != target.End || verified.Digest != target.Digest))
+        if (enable)
+        {
+            Layout? verified = IdentifyLayout(volume, true, target.Volume);
+            if (verified is null ||
+                verified.Volume != target.Volume || verified.Pad != target.Pad ||
+                verified.End != target.End || verified.Relocated != target.Relocated ||
+                ModuleOffset(verified) != ModuleOffset(target) || verified.Digest != target.Digest ||
+                StoredLengthFor(verified) != TemplateFor(verified).Length)
+                throw new InvalidDataException(OperationError.S3LayoutUnstable);
+        }
+        else if (!Matches(BoundedVolume(volume), false, target, checkPadHeader: false))
+        {
             throw new InvalidDataException(OperationError.S3LayoutUnstable);
+        }
         candidate.CopyTo(bytes);
     }
 

@@ -643,7 +643,7 @@ static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime);
 
 static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 {
-    if (runtime == NULL || runtime->SetVariable == NULL) return 1;
+    if (runtime == NULL || runtime->SetVariable == NULL) return 0;
     uint64_t address;
 #ifdef TURBO_UNLOCK_TEST
     (void)boot;
@@ -664,6 +664,9 @@ static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
         != EFI_SUCCESS) {
         /* Do not leave a previous boot's pointer published. */
         (void)ClearS3Diag(runtime);
+#ifndef TURBO_UNLOCK_TEST
+        if (boot->FreePages != NULL) (void)boot->FreePages(address, 1);
+#endif
         return 0;
     }
     return 1;
@@ -1074,9 +1077,8 @@ static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
 {
     PrepareS3(event, context);
     EFI_SYSTEM_TABLE *system = context;
-    if (mS3Status != S3Configured && system != NULL &&
-        !ClearS3Diag(system->RuntimeServices))
-        mS3Status = S3Variable;
+    if (system != NULL && (mS3Status != S3Configured || !mS3DiagArmed))
+        (void)ClearS3Diag(system->RuntimeServices);
     if (mSetupForm == NULL) return;
     const char *s3 = mSetupBoot.Values.Enabled ? S3StatusText() : "skipped";
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {

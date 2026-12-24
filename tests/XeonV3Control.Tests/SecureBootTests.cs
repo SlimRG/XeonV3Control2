@@ -919,6 +919,36 @@ public sealed class SecureBootTests
     }
 
     [TestMethod]
+    public void PlatformKeyUnicodeCaseFoldNamesAreTreatedAsSelfIssued()
+    {
+        byte[] sharpS = [0x30, 0x12, 0x31, 0x10, 0x30, 0x0E, 0x06, 0x03, 0x55, 0x04, 0x03,
+            0x0C, 0x07, 0x53, 0x74, 0x72, 0x61, 0xC3, 0x9F, 0x65];
+        byte[] doubleS = [0x30, 0x12, 0x31, 0x10, 0x30, 0x0E, 0x06, 0x03, 0x55, 0x04, 0x03,
+            0x0C, 0x07, 0x53, 0x54, 0x52, 0x41, 0x53, 0x53, 0x45];
+        using RSA key = RSA.Create(2048);
+        var issuerRequest = new CertificateRequest(
+            new X500DistinguishedName(sharpS), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        issuerRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        issuerRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 equivalent = issuerRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-4), DateTimeOffset.UtcNow.AddYears(1));
+        var subjectRequest = new CertificateRequest(
+            new X500DistinguishedName(doubleS), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        subjectRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        subjectRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        byte[] serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using X509Certificate2 selfIssued = subjectRequest.Create(
+            equivalent, DateTimeOffset.UtcNow.AddDays(-3), DateTimeOffset.UtcNow.AddMonths(8), serial);
+        byte[] damaged = selfIssued.Export(X509ContentType.Cert);
+        damaged[^1] ^= 0xFF;
+        SecureBootReport report = SecureBootInspector.Inspect(BuildX509SignatureList(damaged));
+        FirmwareCertificate inspected = report.Certificates.Single();
+        Assert.IsTrue(inspected.SelfIssued);
+        Assert.IsFalse(SecureBootImageUpdater.IsUsablePlatformKey(inspected));
+    }
+
+    [TestMethod]
     public void MutationPolicyMatchesUpdaterSafetyBoundary()
     {
         Assert.IsFalse(SecureBootMutationPolicy.CanModify(new SecureBootReport([], [], true, 0)));

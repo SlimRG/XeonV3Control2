@@ -72,6 +72,7 @@ static const EFI_GUID mEndOfDxeGuid = {0x02CE967A, 0xDD7E, 0x4FFC, {0x9E, 0xE7, 
 static const EFI_GUID mPcdGuid = {0x11B34006, 0xD85B, 0x4D0A, {0xA2, 0x90, 0xD5, 0xA5, 0x71, 0x31, 0x0E, 0xF7}};
 static TOPOLOGY mS3Topology;
 static S3_STATUS mS3Status;
+static int mS3DiagArmed;
 typedef struct { uint32_t Count, Reserved; S3_MSR_ENTRY Rows[32];
     uint32_t SetupMode, SetupSa, ProfileSa[MAX_SOCKETS]; } S3_TABLE_DUMP;
 static S3_TABLE_DUMP mS3TableDump;
@@ -482,6 +483,7 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
     EFI_MP_SERVICES *mp;
     void *interface = NULL;
     mS3Status = S3Event;
+    mS3DiagArmed = 0;
     if (boot->CloseEvent(event) != EFI_SUCCESS) return;
     SetupReadBoot(system);
     SetupRegister(system);
@@ -537,23 +539,24 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
                     mS3Status = S3SocketSetup;
                     int configured = ApplySockets(mp, &mS3Topology);
                     if (configured) {
-                        if (ArmS3Diag(boot, system->RuntimeServices)) {
-                            UpdateS3Records(&mS3Topology, &plan);
-                            mS3Status = S3Configured;
-                            /* Variables survive S3; the NVS page region past the
-                               stage bytes is reused by platform code. */
-                            if (system->RuntimeServices != NULL &&
-                                system->RuntimeServices->SetVariable != NULL) {
-                                mS3TableDump.SetupMode = mSetupBoot.Values.Undervolt;
-                                mS3TableDump.SetupSa = mSetupBoot.Values.Reserved;
-                                for (size_t slot = 0; slot < MAX_SOCKETS; ++slot)
-                                    mS3TableDump.ProfileSa[slot] = mUvConfig.Entries[slot].Reserved;
-                                system->RuntimeServices->SetVariable(mS3TableName, &mS3TableGuid,
-                                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                                    EFI_VARIABLE_RUNTIME_ACCESS,
-                                    sizeof(mS3TableDump), &mS3TableDump);
-                            }
-                        } else mS3Status = S3Variable;
+                        /* Diagnostic publication is auxiliary and must not turn a
+                           successful socket configuration into a failure. */
+                        mS3DiagArmed = ArmS3Diag(boot, system->RuntimeServices);
+                        UpdateS3Records(&mS3Topology, &plan);
+                        mS3Status = S3Configured;
+                        /* Variables survive S3; the NVS page region past the
+                           stage bytes is reused by platform code. */
+                        if (system->RuntimeServices != NULL &&
+                            system->RuntimeServices->SetVariable != NULL) {
+                            mS3TableDump.SetupMode = mSetupBoot.Values.Undervolt;
+                            mS3TableDump.SetupSa = mSetupBoot.Values.Reserved;
+                            for (size_t slot = 0; slot < MAX_SOCKETS; ++slot)
+                                mS3TableDump.ProfileSa[slot] = mUvConfig.Entries[slot].Reserved;
+                            system->RuntimeServices->SetVariable(mS3TableName, &mS3TableGuid,
+                                EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                                EFI_VARIABLE_RUNTIME_ACCESS,
+                                sizeof(mS3TableDump), &mS3TableDump);
+                        }
                     }
                 }
                 if (mS3Status != S3Configured) {
