@@ -42,29 +42,26 @@ typedef struct {
     uint64_t PhysicalStart, ResourceLength;
 } RESOURCE_HOB;
 
+typedef struct {
+    RESOURCE_HOB Base;
+    uint64_t MemoryAttributes;
+} RESOURCE_HOB2;
+
 // EFI_RESOURCE_SYSTEM_MEMORY (PI 1.9); MMIO/IO/FW/reserved/unaccepted are not RAM.
 static int IsRamResourceType(uint32_t type) { return type == 0; }
 
 // PI 1.9 EFI_RESOURCE_ATTRIBUTE_*: present | initialized, readable and writable.
 #define RESOURCE_ATTRIBUTE_USABLE 0x00000003U
-#define RESOURCE_ATTRIBUTE_UNSAFE 0x00040080U /* READ_PROTECTED | READ_ONLY_PROTECTED */
+#define RESOURCE_ATTRIBUTE_UNSAFE 0x00040180U /* READ_PROTECTED | WRITE_PROTECTED | READ_ONLY_PROTECTED */
+
+// EFI_MEMORY_WP | EFI_MEMORY_RP | EFI_MEMORY_RO from descriptor2 MemoryAttributes.
+#define RESOURCE_MEMORY_RESTRICTED (0x00001000ULL | 0x00002000ULL | 0x00020000ULL)
+
+#define S3_DIAG_WINDOW_PAGES (S3_DIAG_FALLBACK_SIZE / S3_DIAG_PAGE_SIZE)
+#define S3_DIAG_WINDOW_WORDS ((S3_DIAG_WINDOW_PAGES + 63U) / 64U)
 
 // EFI_MEMORY_TYPE RAM classes reserved for the DXE runtime-diagnostics page.
 static int IsDiagMemoryType(uint32_t type) { return type == 6 || type == 10; }
-
-static int HobRamRange(const HOB_HEADER *hob, uint64_t *base, uint64_t *length)
-{
-    if (hob->Type == 0x0002 && hob->Length >= sizeof(MEMORY_HOB)) {
-        const MEMORY_HOB *memory = (const void *)hob;
-        if (!IsDiagMemoryType(memory->MemoryType) || memory->Length == 0 ||
-            (memory->Base & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
-            (memory->Length & (S3_DIAG_PAGE_SIZE - 1)) != 0) return 0;
-        *base = memory->Base;
-        *length = memory->Length;
-        return 1;
-    }
-    return 0;
-}
 
 static int HobWalkInit(PEI services, HOB_WALK *walk)
 {
@@ -113,41 +110,88 @@ static const HOB_HEADER *HobWalkNext(HOB_WALK *walk)
     return hob;
 }
 
-static int HobListValid(PEI services)
+static void MarkDiagPages(uint64_t *bits, size_t first, size_t end)
 {
-    HOB_WALK walk;
-    if (!HobWalkInit(services, &walk)) return 0;
-    while (HobWalkNext(&walk) != NULL) {}
-    return walk.Completed;
+    while (first < end) {
+        size_t word = first >> 6;
+        size_t offset = first & 63U;
+        size_t count = 64U - offset;
+        if (count > end - first) count = end - first;
+        uint64_t mask = count == 64U ? ~UINT64_C(0) :
+            ((UINT64_C(1) << count) - 1U) << offset;
+        bits[word] |= mask;
+        first += count;
+    }
 }
 
-static int PageInRamHobs(PEI services, uintptr_t address);
-
 // The scan window may cover MMIO on other boards, and reading that faults.
-// Only RAM-HOB pages are examined; without a HOB list diagnostics are disabled.
+// Only allowed memory pages without any resource denial are examined; without
+// a HOB list diagnostics are disabled.
 static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
 {
-    if (!HobListValid(services)) return NULL;
+    uintptr_t first = (uintptr_t)base;
+    if (base == NULL || length == 0 || length > S3_DIAG_FALLBACK_SIZE ||
+        (length & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
+        (first & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
+        first + length < first) return NULL;
     HOB_WALK walk;
     if (!HobWalkInit(services, &walk)) return NULL;
-    uintptr_t first = (uintptr_t)base, last = first + length;
+    uint64_t allowed[S3_DIAG_WINDOW_WORDS] = {0};
+    uint64_t denied[S3_DIAG_WINDOW_WORDS] = {0};
+    uint64_t windowStart = first;
+    uint64_t windowEnd = first + length;
+    size_t pageCount = length / S3_DIAG_PAGE_SIZE;
     const HOB_HEADER *hob;
     while ((hob = HobWalkNext(&walk)) != NULL) {
-        uint64_t start, bytes;
-        if (!HobRamRange(hob, &start, &bytes)) continue;
-        uint64_t end = start + bytes;
-        if (end < start) continue;
-        uint64_t limit = end < (uint64_t)last ? end : (uint64_t)last;
-        uint64_t page = start;
-        if (page < (uint64_t)first) {
-            uint64_t skip = ((uint64_t)first - page + S3_DIAG_PAGE_SIZE - 1) / S3_DIAG_PAGE_SIZE;
-            if (skip > (UINT64_MAX - page) / S3_DIAG_PAGE_SIZE) continue;
-            page += skip * S3_DIAG_PAGE_SIZE;
+        if (hob->Type == 0x0002) {
+            if (hob->Length < sizeof(MEMORY_HOB)) return NULL;
+            const MEMORY_HOB *memory = (const void *)hob;
+            uint64_t end = memory->Base + memory->Length;
+            if (end < memory->Base || memory->Length == 0 ||
+                (memory->Base & (S3_DIAG_PAGE_SIZE - 1)) != 0 ||
+                (memory->Length & (S3_DIAG_PAGE_SIZE - 1)) != 0) return NULL;
+            if (memory->Base >= windowEnd || end <= windowStart) continue;
+            uint64_t overlapStart = memory->Base > windowStart ? memory->Base : windowStart;
+            uint64_t overlapEnd = end < windowEnd ? end : windowEnd;
+            size_t pageStart = (size_t)((overlapStart - windowStart) / S3_DIAG_PAGE_SIZE);
+            size_t pageEnd = (size_t)((overlapEnd - windowStart + S3_DIAG_PAGE_SIZE - 1) /
+                S3_DIAG_PAGE_SIZE);
+            if (pageEnd > pageCount) pageEnd = pageCount;
+            if (IsDiagMemoryType(memory->MemoryType)) {
+                MarkDiagPages(allowed, pageStart, pageEnd);
+            } else {
+                MarkDiagPages(denied, pageStart, pageEnd);
+            }
+        } else if (hob->Type == 0x0003 || hob->Type == 0x000D) {
+            int descriptor2 = hob->Type == 0x000D;
+            if (hob->Length < (descriptor2 ? sizeof(RESOURCE_HOB2) : sizeof(RESOURCE_HOB)))
+                return NULL;
+            const RESOURCE_HOB2 *resource = (const void *)hob;
+            uint64_t end = resource->Base.PhysicalStart + resource->Base.ResourceLength;
+            if (end < resource->Base.PhysicalStart) return NULL;
+            if (resource->Base.PhysicalStart >= windowEnd || end <= windowStart) continue;
+            if (IsRamResourceType(resource->Base.ResourceType) &&
+                (resource->Base.ResourceAttribute & RESOURCE_ATTRIBUTE_USABLE) ==
+                    RESOURCE_ATTRIBUTE_USABLE &&
+                (resource->Base.ResourceAttribute & RESOURCE_ATTRIBUTE_UNSAFE) == 0 &&
+                (!descriptor2 || (resource->MemoryAttributes & RESOURCE_MEMORY_RESTRICTED) == 0))
+                continue;
+            uint64_t overlapStart = resource->Base.PhysicalStart > windowStart
+                ? resource->Base.PhysicalStart : windowStart;
+            uint64_t overlapEnd = end < windowEnd ? end : windowEnd;
+            size_t pageStart = (size_t)((overlapStart - windowStart) / S3_DIAG_PAGE_SIZE);
+            size_t pageEnd = (size_t)((overlapEnd - windowStart + S3_DIAG_PAGE_SIZE - 1) /
+                S3_DIAG_PAGE_SIZE);
+            if (pageEnd > pageCount) pageEnd = pageCount;
+            MarkDiagPages(denied, pageStart, pageEnd);
         }
-        for (; page <= end && end - page >= S3_DIAG_PAGE_SIZE && page < limit;
-             page += S3_DIAG_PAGE_SIZE) {
-            if (PageInRamHobs(services, (uintptr_t)page) &&
-                HasMagic((const uint8_t *)(uintptr_t)page)) return (uint8_t *)(uintptr_t)page;
+    }
+    if (!walk.Completed) return NULL;
+    for (size_t page = 0; page < pageCount; ++page) {
+        uint64_t mask = UINT64_C(1) << (page & 63U);
+        if ((allowed[page >> 6] & mask) != 0 && (denied[page >> 6] & mask) == 0) {
+            uint8_t *candidate = (uint8_t *)(first + page * S3_DIAG_PAGE_SIZE);
+            if (HasMagic(candidate)) return candidate;
         }
     }
     return NULL;
@@ -177,14 +221,19 @@ static int PageInRamHobs(PEI services, uintptr_t address)
             if (!IsDiagMemoryType(memory->MemoryType)) return 0;
             if (page >= memory->Base && end - page >= S3_DIAG_PAGE_SIZE) covered = 1;
         } else if (hob->Type == 0x0003 || hob->Type == 0x000D) {
-            if (hob->Length < sizeof(RESOURCE_HOB)) return 0;
-            const RESOURCE_HOB *resource = (const void *)hob;
+            int descriptor2 = hob->Type == 0x000D;
+            if (hob->Length < (descriptor2 ? sizeof(RESOURCE_HOB2) : sizeof(RESOURCE_HOB)))
+                return 0;
+            const RESOURCE_HOB2 *resource2 = (const void *)hob;
+            const RESOURCE_HOB *resource = &resource2->Base;
             uint64_t end = resource->PhysicalStart + resource->ResourceLength;
             if (end < resource->PhysicalStart) return 0;
             if (page >= end || resource->PhysicalStart >= pageEnd) continue; /* no overlap */
             if (!IsRamResourceType(resource->ResourceType) ||
                 (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_USABLE) != RESOURCE_ATTRIBUTE_USABLE ||
-                (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_UNSAFE) != 0) return 0;
+                (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_UNSAFE) != 0 ||
+                (descriptor2 && (resource2->MemoryAttributes & RESOURCE_MEMORY_RESTRICTED) != 0))
+                return 0;
         }
     }
     return walk.Completed && covered;

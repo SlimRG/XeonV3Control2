@@ -906,7 +906,7 @@ public static class SecureBootInspector
                 bool sawMismatch = false;
                 bool sawUnsupported = false;
                 bool sawVerifiedCandidate = false;
-                bool edgeLimitHit = false;
+                bool limitHit = false;
                 int steps = 0;
                 var visited = new HashSet<string>(StringComparer.Ordinal) { targetHash };
 
@@ -917,6 +917,7 @@ public static class SecureBootInspector
                         ++steps > SecureBootInspectionPolicy.MaximumCertificateEntries * 16)
                     {
                         localIncomplete = true;
+                        limitHit = true;
                         return false;
                     }
                     if (initialStatuses[currentHash] == CertificateSignatureStatus.Verified)
@@ -957,7 +958,7 @@ public static class SecureBootInspector
                             if (attempts >= SecureBootInspectionPolicy.MaximumCertificateEntries * 8)
                             {
                                 localIncomplete = true;
-                                edgeLimitHit = true;
+                                limitHit = true;
                                 continue;
                             }
                             ++attempts;
@@ -1009,7 +1010,7 @@ public static class SecureBootInspector
                 {
                     return CertificateSignatureStatus.Verified;
                 }
-                if (chainInvalid)
+                if (chainInvalid && !limitHit)
                 {
                     return CertificateSignatureStatus.Invalid;
                 }
@@ -1017,7 +1018,7 @@ public static class SecureBootInspector
                 {
                     return CertificateSignatureStatus.UnsupportedAlgorithm;
                 }
-                if (sawMismatch && !sawVerifiedCandidate && !edgeLimitHit)
+                if (sawMismatch && !sawVerifiedCandidate && !limitHit)
                 {
                     return CertificateSignatureStatus.Invalid;
                 }

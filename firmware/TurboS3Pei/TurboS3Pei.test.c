@@ -512,24 +512,57 @@ int main(void)
     conflictHandoff->FreeMemoryBottom = savedFreeBottom;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
 
-    // A resource descriptor2 (0x000D) describing the same range as MMIO also denies access.
+    // A resource descriptor2 (0x000D) describing the same range as MMIO or
+    // restricted memory (WP/RP/RO) also denies access; its 56-byte layout is required.
     _Alignas(8) uint8_t descriptor2Hobs[
-        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB) + sizeof(HOB_HEADER)];
+        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB2) + sizeof(HOB_HEADER)];
     MEMORY_HOB *descriptor2Memory = (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB));
-    RESOURCE_HOB *descriptor2Resource = (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    RESOURCE_HOB2 *descriptor2Resource =
+        (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
     HOB_HEADER *descriptor2End =
-        (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB));
+        (void *)(descriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB2));
     MakeHandoff(descriptor2Hobs, sizeof(descriptor2Hobs), descriptor2End);
     *descriptor2Memory = (MEMORY_HOB){.Header = {.Type = 0x0002, .Length = sizeof(MEMORY_HOB)},
         .Base = (uintptr_t)diagPage, .Length = sizeof(diagPage), .MemoryType = 10};
-    *descriptor2Resource = (RESOURCE_HOB){.Header = {.Type = 0x000D, .Length = sizeof(RESOURCE_HOB)},
-        .ResourceType = 1, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
-        .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)};
+    *descriptor2Resource = (RESOURCE_HOB2){
+        .Base = {.Header = {.Type = 0x000D, .Length = sizeof(RESOURCE_HOB2)},
+            .ResourceType = 1, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
+            .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)},
+        .MemoryAttributes = 0};
     *descriptor2End = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = descriptor2Hobs;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
-    descriptor2Resource->ResourceType = 0;
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    descriptor2Resource->Base.ResourceType = 0;
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
+    descriptor2Resource->MemoryAttributes = 0x2000; // EFI_MEMORY_RP
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    descriptor2Resource->MemoryAttributes = 0x20000; // EFI_MEMORY_RO
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    descriptor2Resource->MemoryAttributes = 0x1000; // EFI_MEMORY_WP
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    descriptor2Resource->MemoryAttributes = 0;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
+
+    // A truncated 48-byte descriptor2 must fail closed rather than be misread.
+    _Alignas(8) uint8_t shortDescriptor2Hobs[
+        sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB) + sizeof(HOB_HEADER)];
+    MEMORY_HOB *shortMemory = (void *)(shortDescriptor2Hobs + sizeof(HANDOFF_HOB));
+    RESOURCE_HOB *shortResource = (void *)(shortDescriptor2Hobs + sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB));
+    HOB_HEADER *shortEnd = (void *)(shortDescriptor2Hobs + sizeof(HANDOFF_HOB) +
+        sizeof(MEMORY_HOB) + sizeof(RESOURCE_HOB));
+    MakeHandoff(shortDescriptor2Hobs, sizeof(shortDescriptor2Hobs), shortEnd);
+    *shortMemory = *descriptor2Memory;
+    *shortResource = (RESOURCE_HOB){.Header = {.Type = 0x000D, .Length = sizeof(RESOURCE_HOB)},
+        .ResourceType = 0, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
+        .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)};
+    *shortEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = shortDescriptor2Hobs;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
 
     // EFI_HOB_TYPE_UNUSED (0xFFFE) is a valid placeholder and must not stop the walk.
     _Alignas(8) uint8_t unusedHobs[
