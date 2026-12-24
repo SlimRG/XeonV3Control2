@@ -14,6 +14,8 @@ static struct {
     EFI_STATUS VariableStatus;
     SETUP_SETTINGS Settings;
     int NoMp, NoVariables, DispatchFailure, RejectWrite, Busy;
+    uint64_t DiagAddress;
+    uint32_t DiagAttributes;
     int TurboDisabled, RatioReadOnly, InvalidRatio, CoreResetsSa, DefiniteFaultsDisabled;
     unsigned AbortWrite;
     unsigned TimeoutDispatch, Dispatches, MailboxCommands, Writes;
@@ -24,7 +26,7 @@ static struct {
     int DiagPresent;
 } test;
 
-static uint8_t diagPage[S3_DIAG_PAGE_SIZE];
+_Alignas(4096) static uint8_t diagPage[S3_DIAG_PAGE_SIZE];
 
 static jmp_buf apTimeout;
 #define EFI_TIMEOUT (EFI_ERROR_BIT | 18)
@@ -155,10 +157,10 @@ static EFI_STATUS EFIAPI GetVariable(const PEI_VARIABLES *vars, const CHAR16 *na
 {
     assert(vars);
     if (name == mS3DiagName) {
-        uint64_t address = (uintptr_t)diagPage;
+        uint64_t address = test.DiagAddress ? test.DiagAddress : (uintptr_t)diagPage;
         assert(guid == &mS3DiagGuid && *size == sizeof(address));
         if (!test.DiagPresent) return EFI_NOT_FOUND;
-        *attributes = S3_DIAG_ATTRIBUTES;
+        *attributes = test.DiagAttributes ? test.DiagAttributes : S3_DIAG_ATTRIBUTES;
         memcpy(data, &address, sizeof(address));
         return EFI_SUCCESS;
     }
@@ -433,9 +435,16 @@ int main(void)
     *(HOB_HEADER *)(hobs + sizeof(MEMORY_HOB)) = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
     mockHobList = hobs;
     assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     memory->Base = (uintptr_t)diagPage;
     assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == diagPage);
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 1);
     mockHobList = NULL;
+    // A corrupted diagnostic page address or attribute set must not be dereferenced.
+    Init(2); test.DiagAddress = (uintptr_t)diagPage + 1; Resume();
+    assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
+    Init(2); test.DiagAttributes = EFI_VARIABLE_BOOTSERVICE_ACCESS; Resume();
+    assert(test.Writes == 4 && diagPage[S3_DIAG_STAGE_OFFSET] == 0);
     Init(2); test.Settings.Version++; ExpectSkipped();
     ExpectStage(S3DiagResume, S3DiagSettingsFail, 0);
     Init(2); test.Settings.Values.Enabled = 0; ExpectSkipped();

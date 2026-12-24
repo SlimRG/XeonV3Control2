@@ -250,7 +250,7 @@ static int UvFivrRestore(SOCKET *socket)
             !UvCommand(NULL, fivrDomains[i], 0x10, 0, &response) ||
             ((response ^ socket->UvFivrPrevious[i]) & UV_VERIFY_MASK) != 0) ok = 0;
     }
-    socket->UvFivrChanged = 0;
+    if (ok) socket->UvFivrChanged = 0;
     return ok;
 }
 static int UvRestore(SOCKET *socket)

@@ -37,6 +37,8 @@ typedef struct {
     unsigned UvReads;
     int VaryUvReadback, CoreResetsSa;
     int RejectWrite;
+    int RejectRapl;
+    int RejectIcc;
     uint64_t RejectedSelector;
     unsigned RejectedSelectorWrites;
 } TEST_CPU;
@@ -210,8 +212,8 @@ static void WriteMsr(uint32_t index, uint64_t value)
 {
     TEST_CPU *cpu = &cpus[processors[running].Package];
     if (index == MSR_BIOS_SIGN_ID) { assert(value == 0); return; }
-    if (index == MSR_PACKAGE_POWER_LIMIT) { cpu->Rapl = value; return; }
-    if (index == MSR_PKG_CURRENT_LIMIT) { cpu->Icc = value; return; }
+    if (index == MSR_PACKAGE_POWER_LIMIT) { if (!cpu->RejectRapl) cpu->Rapl = value; return; }
+    if (index == MSR_PKG_CURRENT_LIMIT) { if (!cpu->RejectIcc) cpu->Icc = value; return; }
     if (index == MSR_POWER_CTL) { cpu->PowerCtl = value; return; }
     if (index == MSR_EPB_CONTROL) { cpu->A01 = value; return; }
     if (index == MSR_EPB) { cpu->Epb = value; return; }
@@ -1931,6 +1933,29 @@ int main(void)
     cpus[0].Icc = cpus[1].Icc = UINT64_C(0x80000580); /* locked */
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].Icc == UINT64_C(0x80000580));
+    /* A failed RAPL/current write must roll back sockets whose only changed state is power policy. */
+    const uint64_t initialRapl = UINT64_C(0x0000000000C86400);
+    Reset(2);
+    cpus[0].Uncore = cpus[1].Uncore = UINT64_C(0x1E1E);
+    cpus[0].Rapl = cpus[1].Rapl = initialRapl;
+    cpus[1].RejectRapl = 1;
+    Boot(1);
+    assert(cpus[0].Rapl == initialRapl && cpus[1].Rapl == initialRapl);
+    assert(cpus[0].Uncore == UINT64_C(0x1E1E));
+
+    Reset(2);
+    savedSettings = mSetupDefaults;
+    savedSettings.IccMax[0] = 0x00;
+    savedSettings.IccMax[1] = 0x08;
+    useVariables = variablePresent = 1;
+    cpus[0].Uncore = cpus[1].Uncore = UINT64_C(0x1E1E);
+    const uint64_t targetRapl = POWER_PL1_ENABLE | POWER_PL2_ENABLE |
+        UINT64_C(250) | (UINT64_C(300) << 32);
+    cpus[0].Rapl = cpus[1].Rapl = targetRapl;
+    cpus[0].Icc = cpus[1].Icc = UINT64_C(0x0000000000000580);
+    cpus[1].RejectIcc = 1;
+    Boot(1);
+    assert(cpus[0].Icc == UINT64_C(0x580) && cpus[1].Icc == UINT64_C(0x580));
     savedSettings = mSetupDefaults;
     useVariables = variablePresent = 0;
     /* C1E is a two-state Setup choice applied to MSR_POWER_CTL bit 1. */

@@ -43,12 +43,13 @@ static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
     uintptr_t first = (uintptr_t)base, last = first + length;
     for (const HOB_HEADER *hob = list; !(hob->Type & 0x8000) && hob->Length >= sizeof(HOB_HEADER);
          hob = (const HOB_HEADER *)((const uint8_t *)hob + hob->Length)) {
-        if (hob->Type != 0x0002) continue; /* EFI_HOB_TYPE_MEMORY_ALLOCATION */
+        if (hob->Type != 0x0002 || hob->Length < sizeof(MEMORY_HOB)) continue; /* EFI_HOB_TYPE_MEMORY_ALLOCATION */
         const MEMORY_HOB *memory = (const void *)hob;
         if (memory->MemoryType == 0 || memory->MemoryType > 10) continue; /* reserved/MMIO are not RAM */
         uint64_t end = memory->Base + memory->Length;
         if (end < memory->Base) continue;
-        for (uint64_t page = memory->Base; page + S3_DIAG_PAGE_SIZE <= end; page += S3_DIAG_PAGE_SIZE) {
+        for (uint64_t page = memory->Base;
+             page <= end && end - page >= S3_DIAG_PAGE_SIZE; page += S3_DIAG_PAGE_SIZE) {
             if (page < first || page >= last) continue;
             if (HasMagic((const uint8_t *)(uintptr_t)page)) return (uint8_t *)(uintptr_t)page;
         }
@@ -59,6 +60,26 @@ static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
 // Stage page published by the DXE driver (XV3S3Diag); NULL when absent.
 // The XIP PEIM has no writable globals, so the pointer travels in the
 // resume context (stack) instead of static storage.
+static int PageInRamHobs(PEI services, uintptr_t address)
+{
+    void *list = NULL;
+    if ((*services)->GetHobList == NULL ||
+        (*services)->GetHobList(services, &list) != EFI_SUCCESS || list == NULL)
+        return 1; /* No HOB context: preserve the fixed/fallback diagnostic path. */
+    uint64_t page = address;
+    if (page + S3_DIAG_PAGE_SIZE < page) return 0;
+    for (const HOB_HEADER *hob = list; !(hob->Type & 0x8000) && hob->Length >= sizeof(HOB_HEADER);
+         hob = (const HOB_HEADER *)((const uint8_t *)hob + hob->Length)) {
+        if (hob->Type != 0x0002 || hob->Length < sizeof(MEMORY_HOB)) continue;
+        const MEMORY_HOB *memory = (const void *)hob;
+        if (memory->MemoryType == 0 || memory->MemoryType > 10) continue;
+        uint64_t end = memory->Base + memory->Length;
+        if (end < memory->Base) continue;
+        if (page >= memory->Base && page + S3_DIAG_PAGE_SIZE <= end) return 1;
+    }
+    return 0;
+}
+
 static uint8_t *OpenDiag(PEI services)
 {
     void *ppi = NULL;
@@ -70,16 +91,20 @@ static uint8_t *OpenDiag(PEI services)
         size_t size = sizeof(address);
         if (vars && vars->GetVariable &&
             vars->GetVariable(vars, mS3DiagName, &mS3DiagGuid, &attributes, &size, &address) == EFI_SUCCESS &&
-            address != 0
+            attributes == S3_DIAG_ATTRIBUTES && size == sizeof(address) && address != 0 &&
+            (address & (S3_DIAG_PAGE_SIZE - 1)) == 0
 #ifndef TURBO_UNLOCK_TEST // The XIP PEIM is IA32; the NVS page must lie below 4 GB.
             && address <= UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)
 #endif
+            && PageInRamHobs(services, (uintptr_t)address)
            ) page = (void *)(uintptr_t)address;
     }
 #ifndef TURBO_UNLOCK_TEST
     // The DXE reserves this exact page first; fall back to the NVS window.
-    if (page == NULL || !HasMagic(page)) page = (uint8_t *)(uintptr_t)S3_DIAG_FIXED_ADDRESS;
-    if (!HasMagic(page))
+    if (page == NULL || !HasMagic(page)) page = PageInRamHobs(services, S3_DIAG_FIXED_ADDRESS)
+        ? (uint8_t *)(uintptr_t)S3_DIAG_FIXED_ADDRESS : NULL;
+    if (page != NULL && !HasMagic(page)) page = NULL;
+    if (page == NULL)
         page = FindDiag(services, (uint8_t *)(uintptr_t)S3_DIAG_FALLBACK_BASE, S3_DIAG_FALLBACK_SIZE);
 #endif
     if (page == NULL || !HasMagic(page)) return NULL;

@@ -532,6 +532,13 @@ static int ProbeSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
     return allReady && UvTopologyValid(topology);
 }
 
+static int SocketNeedsRestore(const SOCKET *socket)
+{
+    return socket->Changed || socket->UvChanged || socket->UvSaChanged || socket->UvFivrChanged ||
+        socket->UvUncoreChanged || socket->PowerChanged || socket->IccChanged ||
+        socket->C1eChanged || socket->PmA01Changed || socket->PmEpbChanged;
+}
+
 static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
 {
     for (size_t i = 0; i < topology->Count; ++i) {
@@ -542,8 +549,7 @@ static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
 
         for (size_t rollback = i + 1; rollback != 0; --rollback) {
             SOCKET *previous = &topology->Sockets[topology->Order[rollback - 1]];
-            if (!previous->Changed && !previous->UvChanged &&
-                !previous->UvSaChanged && !previous->UvFivrChanged) continue;
+            if (!SocketNeedsRestore(previous)) continue;
             STAGE result = previous->Stage;
             RunOnProcessor(mp, topology->Bsp, previous->Processor, previous, RestoreSocket);
             previous->Restore = previous->Stage;
