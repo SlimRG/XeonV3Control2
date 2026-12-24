@@ -823,7 +823,10 @@ public static class SecureBootImageUpdater
         !certificate.Dangerous &&
         certificate.StrongPublicKey &&
         certificate.SignatureAlgorithmStatus == CertificateSignatureAlgorithmStatus.Strong &&
-        certificate.SignatureStatus == CertificateSignatureStatus.Verified;
+        (certificate.SignatureStatus == CertificateSignatureStatus.Verified ||
+         // UEFI allows a PK issued by an external CA; the PK FFS carries no issuer
+         // certificate, so an external issuer is legitimately unresolved.
+         (!certificate.SelfIssued && certificate.SignatureStatus == CertificateSignatureStatus.IssuerUnavailable));
 
     private static bool ManagedCertificateStoresRequireUpdate(
         ReadOnlySpan<byte> source,

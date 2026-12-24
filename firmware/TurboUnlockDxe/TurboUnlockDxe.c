@@ -665,6 +665,13 @@ static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
     }
 }
 
+static void ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
+{
+    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    /* Drop a previous boot's page pointer when this boot did not arm S3. */
+    (void)runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL);
+}
+
 static CHAR16 *Append(CHAR16 *line, const char *value)
 {
     while (*value != '\0') *line++ = (uint8_t)*value++;
@@ -1059,6 +1066,9 @@ static void PublishDiagnostics(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *resu
 static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
 {
     PrepareS3(event, context);
+    EFI_SYSTEM_TABLE *system = context;
+    if (mS3Status != S3Configured && system != NULL)
+        ClearS3Diag(system->RuntimeServices);
     if (mSetupForm == NULL) return;
     const char *s3 = mSetupBoot.Values.Enabled ? S3StatusText() : "skipped";
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {

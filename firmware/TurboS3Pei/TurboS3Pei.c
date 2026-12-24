@@ -125,8 +125,8 @@ static void MarkDiagPages(uint64_t *bits, size_t first, size_t end)
 }
 
 // The scan window may cover MMIO on other boards, and reading that faults.
-// Only allowed memory pages without any resource denial are examined; without
-// a HOB list diagnostics are disabled.
+// Only explicitly reserved RuntimeServicesData/ACPI-NVS memory pages without
+// any resource denial are examined; without a HOB list diagnostics are disabled.
 static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
 {
     uintptr_t first = (uintptr_t)base;
@@ -200,7 +200,7 @@ static uint8_t *FindDiag(PEI services, uint8_t *base, size_t length)
 // Stage page published by the DXE driver (XV3S3Diag); NULL when absent.
 // The XIP PEIM has no writable globals, so the pointer travels in the
 // resume context (stack) instead of static storage.
-static int PageInRamHobs(PEI services, uintptr_t address)
+static int PageInRamHobsCoverage(PEI services, uintptr_t address, int allowResourceRam)
 {
     HOB_WALK walk;
     if (!HobWalkInit(services, &walk)) return 0;
@@ -234,9 +234,19 @@ static int PageInRamHobs(PEI services, uintptr_t address)
                 (resource->ResourceAttribute & RESOURCE_ATTRIBUTE_UNSAFE) != 0 ||
                 (descriptor2 && (resource2->MemoryAttributes & RESOURCE_MEMORY_RESTRICTED) != 0))
                 return 0;
+            // The DXE allocation is not represented by a PI Memory Allocation HOB
+            // during S3 resume. The published page may sit in usable System RAM
+            // described by a resource HOB, but only after the caller verified the
+            // fresh DXE variable and the page magic.
+            if (allowResourceRam && resource->PhysicalStart <= page && end >= pageEnd) covered = 1;
         }
     }
     return walk.Completed && covered;
+}
+
+static int PageInRamHobs(PEI services, uintptr_t address)
+{
+    return PageInRamHobsCoverage(services, address, 0);
 }
 
 static uint8_t *OpenDiag(PEI services)
@@ -255,7 +265,7 @@ static uint8_t *OpenDiag(PEI services)
 #ifndef TURBO_UNLOCK_TEST // The XIP PEIM is IA32; the NVS page must lie below 4 GB.
             && address <= UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)
 #endif
-            && PageInRamHobs(services, (uintptr_t)address)
+            && PageInRamHobsCoverage(services, (uintptr_t)address, 1)
            ) page = (void *)(uintptr_t)address;
     }
 #ifndef TURBO_UNLOCK_TEST

@@ -802,6 +802,49 @@ public sealed class SecureBootTests
     }
 
     [TestMethod]
+    public void PlatformKeyFromExternalCaIsUsableButDamagedSelfSignatureIsNot()
+    {
+        using RSA caKey = RSA.Create(2048);
+        var caRequest = new CertificateRequest(
+            "CN=OEM External CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, critical: true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, critical: true));
+        using X509Certificate2 ca = caRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-4), DateTimeOffset.UtcNow.AddYears(1));
+
+        using RSA pkKey = RSA.Create(2048);
+        var pkRequest = new CertificateRequest(
+            "CN=OEM Platform Key", pkKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        pkRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        pkRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        byte[] serial = new byte[8];
+        RandomNumberGenerator.Fill(serial);
+        using X509Certificate2 externalPk = pkRequest.Create(
+            ca, DateTimeOffset.UtcNow.AddDays(-3), DateTimeOffset.UtcNow.AddMonths(8), serial);
+
+        SecureBootReport external = SecureBootInspector.Inspect(
+            BuildX509SignatureList(externalPk.Export(X509ContentType.Cert)));
+        FirmwareCertificate inspectedExternal = external.Certificates.Single();
+        Assert.AreEqual(CertificateSignatureStatus.IssuerUnavailable, inspectedExternal.SignatureStatus);
+        Assert.IsFalse(inspectedExternal.SelfIssued);
+        Assert.IsTrue(SecureBootImageUpdater.IsUsablePlatformKey(inspectedExternal));
+
+        var selfRequest = new CertificateRequest(
+            "CN=OEM Self Signed PK", pkKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        selfRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        selfRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        using X509Certificate2 selfSigned = selfRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-3), DateTimeOffset.UtcNow.AddMonths(8));
+        byte[] damagedSelf = selfSigned.Export(X509ContentType.Cert);
+        damagedSelf[^1] ^= 0xFF;
+        SecureBootReport damagedReport = SecureBootInspector.Inspect(BuildX509SignatureList(damagedSelf));
+        FirmwareCertificate inspectedDamaged = damagedReport.Certificates.Single();
+        Assert.IsTrue(inspectedDamaged.SelfIssued);
+        Assert.AreEqual(CertificateSignatureStatus.IssuerUnavailable, inspectedDamaged.SignatureStatus);
+        Assert.IsFalse(SecureBootImageUpdater.IsUsablePlatformKey(inspectedDamaged));
+    }
+
+    [TestMethod]
     public void SignatureAlgorithmPolicySeparatesStrengthFromVerificationSupport()
     {
         Assert.AreEqual(CertificateSignatureAlgorithmStatus.Strong,

@@ -52,7 +52,12 @@ public sealed record FirmwareCertificate(
     int PublicKeyBits,
     bool StrongPublicKey,
     CertificateSignatureAlgorithmStatus SignatureAlgorithmStatus,
-    CertificateSignatureStatus SignatureStatus);
+    CertificateSignatureStatus SignatureStatus)
+{
+    // SubjectName equals IssuerName. A self-issued certificate whose self-signature
+    // does not verify is not the same as a certificate signed by an external CA.
+    public bool SelfIssued { get; init; } = true;
+}
 
 public sealed record SecureBootReport(
     IReadOnlyList<FirmwareCertificate> Certificates,
@@ -500,7 +505,10 @@ public static class SecureBootInspector
                             keyBits,
                             strongKey,
                             CertificateSignatureAlgorithms.Classify(signatureOid),
-                            VerifySelfSignature(certificate, signatureOid)));
+                            VerifySelfSignature(certificate, signatureOid))
+                        {
+                            SelfIssued = SelfIssued(certificate)
+                        });
                         foundDer.TryAdd(hash, der.ToArray());
                     }
                     catch (Exception error) when (error is CryptographicException or ArgumentException)
@@ -899,6 +907,9 @@ public static class SecureBootInspector
 
             var edgeResults = new Dictionary<(string Child, string Issuer), SignatureVerification>();
             int attempts = 0;
+            int operations = 0;
+            int maximumOperations = SecureBootInspectionPolicy.MaximumCertificateEntries * 16;
+            bool globalLimitHit = false;
 
             CertificateSignatureStatus Resolve(string targetHash)
             {
@@ -907,14 +918,20 @@ public static class SecureBootInspector
                 bool sawUnsupported = false;
                 bool sawVerifiedCandidate = false;
                 bool limitHit = false;
-                int steps = 0;
                 var visited = new HashSet<string>(StringComparer.Ordinal) { targetHash };
 
                 bool Validate(string currentHash, int belowCurrent, int depth, bool trustedPath)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (depth > 256 ||
-                        ++steps > SecureBootInspectionPolicy.MaximumCertificateEntries * 16)
+                    if (globalLimitHit || operations >= maximumOperations)
+                    {
+                        globalLimitHit = true;
+                        localIncomplete = true;
+                        limitHit = true;
+                        return false;
+                    }
+                    ++operations;
+                    if (depth > 256)
                     {
                         localIncomplete = true;
                         limitHit = true;
@@ -947,6 +964,14 @@ public static class SecureBootInspector
                     foreach (string candidateHash in candidates)
                     {
                         token.ThrowIfCancellationRequested();
+                        if (globalLimitHit || operations >= maximumOperations)
+                        {
+                            globalLimitHit = true;
+                            localIncomplete = true;
+                            limitHit = true;
+                            break;
+                        }
+                        ++operations;
                         if (candidateHash == currentHash || visited.Contains(candidateHash) ||
                             !parsed.TryGetValue(candidateHash, out X509Certificate2? issuerCertificate))
                         {
@@ -1010,7 +1035,11 @@ public static class SecureBootInspector
                 {
                     return CertificateSignatureStatus.Verified;
                 }
-                if (chainInvalid && !limitHit)
+                if (limitHit)
+                {
+                    return CertificateSignatureStatus.IssuerUnavailable;
+                }
+                if (chainInvalid)
                 {
                     return CertificateSignatureStatus.Invalid;
                 }
@@ -1018,7 +1047,7 @@ public static class SecureBootInspector
                 {
                     return CertificateSignatureStatus.UnsupportedAlgorithm;
                 }
-                if (sawMismatch && !sawVerifiedCandidate && !limitHit)
+                if (sawMismatch && !sawVerifiedCandidate)
                 {
                     return CertificateSignatureStatus.Invalid;
                 }
@@ -1030,11 +1059,21 @@ public static class SecureBootInspector
                 token.ThrowIfCancellationRequested();
                 FirmwareCertificate item = found[targetHash];
                 CertificateSignatureStatus initial = initialStatuses[targetHash];
-                CertificateSignatureStatus resolved =
-                    initial is CertificateSignatureStatus.Verified or CertificateSignatureStatus.Invalid
-                        or CertificateSignatureStatus.UnsupportedAlgorithm
-                        ? initial
-                        : Resolve(targetHash);
+                CertificateSignatureStatus resolved;
+                if (initial is CertificateSignatureStatus.Verified or CertificateSignatureStatus.Invalid
+                    or CertificateSignatureStatus.UnsupportedAlgorithm)
+                {
+                    resolved = initial;
+                }
+                else if (globalLimitHit)
+                {
+                    localIncomplete = true;
+                    resolved = CertificateSignatureStatus.IssuerUnavailable;
+                }
+                else
+                {
+                    resolved = Resolve(targetHash);
+                }
                 if (resolved != item.SignatureStatus)
                 {
                     found[targetHash] = item with { SignatureStatus = resolved };

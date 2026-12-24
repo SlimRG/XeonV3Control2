@@ -380,23 +380,34 @@ public static class TurboS3ResumeImageUpdater
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
         if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         // A smaller historical PEIM can grow only into erased bytes of its right pad.
+        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
         if (UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) &&
             header.Size < Template.Length && header.Size + HeaderSize <= slot.Length &&
             MatchesPreviousPeim(slot[..header.Size], profile) &&
-            slot[header.Size..].StartsWith(PadHeader(slot.Length - header.Size)) &&
+            Discover(bounded, volumeStart) is { } historical &&
+            historical.Pad <= FileOffset - HeaderSize &&
+            ((FileOffset - historical.Pad) & 7) == 0 &&
+            historical.End >= RightPad + HeaderSize &&
+            ((historical.End - RightPad) & 7) == 0 &&
+            historical.End >= FileOffset + header.Size + HeaderSize &&
+            ((historical.End - (FileOffset + header.Size)) & 7) == 0 &&
+            volume.Slice(historical.Pad - volumeStart).StartsWith(PadHeader(FileOffset - historical.Pad)) &&
+            volume.Slice(FileOffset + header.Size - volumeStart, HeaderSize).SequenceEqual(
+                PadHeader(historical.End - (FileOffset + header.Size))) &&
             slot.Slice(header.Size + HeaderSize, Template.Length - header.Size).IndexOfAnyExcept(byte.MaxValue) < 0)
         {
-            // Preserve the restored volume digest when the right pad moves.
+            // Preserve the restored volume digest when the right pad moves, using the
+            // discovered volume top rather than the constant PadEnd of known layouts.
             byte[] normalized = volume.ToArray();
             Template.CopyTo(normalized.AsSpan(FileOffset - volumeStart));
-            PadHeader(PadEnd - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
+            PadHeader(historical.End - RightPad).CopyTo(normalized.AsSpan(RightPad - volumeStart));
             Layout? layout = IdentifyLayout(normalized, true, volumeStart, preferRelocated);
-            return layout is not null && layout.Pad <= FileOffset - HeaderSize &&
+            return layout is not null && layout.Pad == historical.Pad && layout.End == historical.End &&
+                layout.Pad <= FileOffset - HeaderSize &&
                 volume[(layout.Pad - volumeStart)..].StartsWith(PadHeader(FileOffset - layout.Pad)) ? layout : null;
         }
 
         // Pad-placed relocatable PEIM: the module ends at the volume top file.
-        ReadOnlySpan<byte> bounded = BoundedVolume(volume);
         if (Discover(bounded, volumeStart, relocated: true) is { } relocated)
         {
             int module = ModuleOffset(relocated);

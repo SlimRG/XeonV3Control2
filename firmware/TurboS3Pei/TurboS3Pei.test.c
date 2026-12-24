@@ -564,6 +564,32 @@ int main(void)
     assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
     assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
 
+    // At S3 resume the DXE RuntimeServicesData allocation normally has no PI
+    // Memory Allocation HOB; a fresh XV3S3Diag variable may point into a usable
+    // System Memory resource descriptor while still rejecting MMIO/protected ranges.
+    _Alignas(8) uint8_t resourceOnlyHobs[
+        sizeof(HANDOFF_HOB) + sizeof(RESOURCE_HOB) + sizeof(HOB_HEADER)];
+    RESOURCE_HOB *resourceOnly = (void *)(resourceOnlyHobs + sizeof(HANDOFF_HOB));
+    HOB_HEADER *resourceOnlyEnd = (void *)(resourceOnlyHobs + sizeof(HANDOFF_HOB) + sizeof(RESOURCE_HOB));
+    MakeHandoff(resourceOnlyHobs, sizeof(resourceOnlyHobs), resourceOnlyEnd);
+    *resourceOnly = (RESOURCE_HOB){.Header = {.Type = 0x0003, .Length = sizeof(RESOURCE_HOB)},
+        .ResourceType = 0, .ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE,
+        .PhysicalStart = (uintptr_t)diagPage, .ResourceLength = sizeof(diagPage)};
+    *resourceOnlyEnd = (HOB_HEADER){.Type = 0xFFFF, .Length = sizeof(HOB_HEADER)};
+    mockHobList = resourceOnlyHobs;
+    assert(PageInRamHobs(&hobServices, (uintptr_t)diagPage) == 0);
+    assert(PageInRamHobsCoverage(&hobServices, (uintptr_t)diagPage, 1) == 1);
+    assert(OpenDiag(&hobServices) == diagPage);
+    assert(FindDiag(&hobServices, diagPage, sizeof(diagPage)) == NULL);
+    resourceOnly->PhysicalStart = (uintptr_t)diagPage + S3_DIAG_PAGE_SIZE / 2;
+    assert(PageInRamHobsCoverage(&hobServices, (uintptr_t)diagPage, 1) == 0);
+    resourceOnly->PhysicalStart = (uintptr_t)diagPage;
+    resourceOnly->ResourceType = 1; // MMIO
+    assert(PageInRamHobsCoverage(&hobServices, (uintptr_t)diagPage, 1) == 0);
+    resourceOnly->ResourceType = 0;
+    resourceOnly->ResourceAttribute = RESOURCE_ATTRIBUTE_USABLE | 0x80U; // read-protected
+    assert(PageInRamHobsCoverage(&hobServices, (uintptr_t)diagPage, 1) == 0);
+
     // EFI_HOB_TYPE_UNUSED (0xFFFE) is a valid placeholder and must not stop the walk.
     _Alignas(8) uint8_t unusedHobs[
         sizeof(HANDOFF_HOB) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER) + sizeof(MEMORY_HOB) + sizeof(HOB_HEADER)];

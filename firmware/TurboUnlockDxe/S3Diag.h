@@ -31,9 +31,12 @@
 // the PEIM can find the page without any variable or memory scan. It is kept as
 // runtime data, which the OS never reclaims (ACPI NVS is reused after resume).
 #define S3_DIAG_FIXED_ADDRESS 0x7AA66000U
-// The DXE driver allocates the page from RuntimeServicesData/ACPI NVS below 4 GB.
-// The PEIM locates it by magic only inside valid RAM memory/resource HOBs; without
-// a HOB list diagnostics are disabled instead of touching unvalidated memory.
+// The DXE driver allocates the page from RuntimeServicesData below 4 GB and
+// publishes it in XV3S3Diag only on a boot that configured S3 (stale values are
+// cleared at EndOfDxe). The PEIM accepts the published page in a valid RAM
+// MemoryAllocation/Resource HOB; fixed/fallback magic lookup requires an
+// explicit RuntimeServicesData/ACPI NVS allocation HOB. Without a valid HOB
+// list diagnostics are disabled instead of touching unvalidated memory.
 #define S3_DIAG_FALLBACK_BASE 0x7A000000U
 #define S3_DIAG_FALLBACK_SIZE 0x01000000U
 #define S3_DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
