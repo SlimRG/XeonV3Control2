@@ -128,3 +128,66 @@ Strict PEIM rebasing is intentionally narrower than generic PE rebasing: it is a
 Executor postconditions are fail-closed: re-read/re-analyze exact source SHA before mutation; re-plan the exact transition; verify embedded candidate SHA; reparse the rebuilt FV; require the exact candidate once; preserve unrelated driver semantic identities (offset change allowed only for non-fixed files under `RebuildFirmwareVolume`); preserve TurboBoost modules semantically; preserve all microcodes exactly and preserve `HasXeonE5V3CpuPatch`; preserve image kind/size/regions/FV metadata; write only a new side file and never overwrite an existing destination.
 
 Regression fixtures cover exact RST in-place update, RSTe growth into free FV tail, consumption/regeneration of adjacent PAD, full FV rebuild with a moved ordinary DXE, fail-closed `RequiresRebase` for a PEIM whose relocation cannot be proven, and successful relocation of a synthetic direct IA32 PE32 XIP PEIM with a valid base-relocation block. `tests/8DPV11.bin` already contains exact RST `14.8.0.2377` and must report `UpToDate`.
+
+## Collection coverage (offline harness)
+
+Source: `D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_collection_2026-09-06` — 1373 records in `x99_bios_database.csv`, files present for **930** records, **992 files on disk (7.25 GiB)**: 711 zip, 114 exe, 85 flash, 14 rar, 9 ROM, 3 bin, 3 uxz and others; 22 vendors (ASUS 261, GIGABYTE 173, HPE 137, Lenovo 93, Supermicro 83, MSI 80, MACHINIST 54, Intel 24, HP 22, ASRock 21, HUANANZHI 20, …). Manifests: `bios_manifest.csv`, `bios_paths.json`.
+
+Harness: `tools/CollectionHarness` (standalone console, not in the solution). Per file: open → analyze → S3 detect → TurboBoost prepare → install Unlock DXE (test undervolt profile) → install S3 PEIM → remove S3 PEIM → remove Unlock DXE. Originals are only read; artifacts land in `work/collection-harness/artifacts/<sha>/`; per-file results in `work/collection-harness/results/<sha>.json`; merged report in `work/collection-harness/report.md`. Resumable by content SHA-256; `--workers N` for parallelism; `--report-only` to regenerate the report.
+
+### Run 2026-12-25 (794 unique images, 992 files, 40:35, 12 workers)
+
+| Metric | Unique | % | Files | % |
+| --- | --- | --- | --- | --- |
+| Opened | 609 | 76.7% | 705 | 71.1% |
+| Opened + prepared | 486 | 61.2% | 562 | 56.7% |
+| S3 PEIM installed | 239 | 30.1% | — | — |
+| Full cycle (complete) | 239 | 30.1% | — | — |
+
+**Consumer X99 (541 unique): 450/531 = 84.7% prepared/opened** — the >80% target is met on the product's target platform. Server/vendor boards (253 unique): 36/78 = 46.2%.
+
+Originals unchanged after the run: **794/794**.
+
+### Unsupported and partial classes
+
+| Class | Count | Reason | Decision |
+| --- | --- | --- | --- |
+| HPE `.signed.flash` | 56 | `InvalidVolume` — HPE signed wrapper, raw UEFI inside | HPE format; needs a signed-flash parser or extension acceptance |
+| HPE date-version extensions | 36 | `ImageSize` — outside 1–128 MiB | HPE format; same as above |
+| Lenovo packages | 58 | `PackageUnreadable` — Lenovo UXZ/exe format | Needs investigation; 3 `.uxz` sniff as zip |
+| MACHINIST / HP packages | 17 | `PackageUnreadable` | Needs investigation |
+| Supermicro / ASRock / Dell | 63 | `TurboCheckIncomplete` — analysis incomplete | Product class; TurboCheck driver analysis |
+| GIGABYTE | 56 | `TurboBoostCStateUnsupported` — C-state form not recognized | Product class; AmiCStateDefaultsEditor |
+| Intel server | 5 | `PackageNoBiosImage` | Server format |
+| S3 PEIM module conflict | 183 | `TurboBoostUnlockModuleConflict` at s3-install | Prepared + Unlock installed, but S3 PEIM not installable (no S3 modules or conflict) |
+| Unlock install conflict | 57 | `TurboBoostUnlockModuleConflict` at unlock-install | Prepared, but Unlock DXE install blocked |
+| Unlock no space | 7 | `TurboCheckNoSpace` | Prepared, but no FV space for Unlock |
+| Prepare output invalid | 3 | `TurboBoostCStateOutputInvalid` | Product class |
+
+### Non-X99 / Grantley / Supermax
+
+Server and vendor-board images (HPE 92, Lenovo 70, Supermicro 70, Intel 5, HP 7, Inspur 6, Dell 2, ASRock Rack 1 = 253 unique) are **not** consumer X99. They fail or partially pass for structural reasons, not parse errors:
+
+- **HPE ProLiant** (DL160/DL180/DL360/DL560/ML350 Gen9): `.signed.flash` = raw UEFI with HPE signed wrapper → `InvalidVolume`; date-version extensions → `ImageSize`.
+- **Lenovo System x** (M5): UXZ/exe packages → `PackageUnreadable`; 3 `.uxz` sniff as zip but are not in the supported extension list.
+- **Supermicro X10**: mostly opened (69/70) but 40 blocked at `TurboCheckIncomplete` — server DXE layout.
+- **Intel S2600**: `PackageNoBiosImage` — server firmware format.
+- **Inspur / Dell**: opened but not all prepared.
+
+The report's "Non-X99 / server boards" section lists per-vendor counts and top failure classes. The harness does not apply X99-specific fixes without structural confirmation; the failure reason is the structural evidence.
+
+### Format classification (in-process)
+
+| Extension | Count | In-process |
+| --- | --- | --- |
+| `.zip` | 600 | yes |
+| `.exe` | 76 | yes |
+| `.rar` | 12 | yes |
+| `.rom` | 7 | yes |
+| `.bin` | 3 | yes |
+| `.flash` | 56 | no (raw-uefi inside, extension not accepted) |
+| `.uxz` | 3 | no (sniff as zip) |
+| `.efi` | 1 | no (pe-exe, AFU tool) |
+| date-version (`.02_07_18_2022` etc.) | 52 | no (HPE, unknown) |
+
+Supported input extensions (`FirmwarePackageLoader.SupportedInputExtensions`): images `.bin .rom .fd .cap .bio .bios .img .dump`; packages `.zip .7z .rar .tar .tgz .tbz .tbz2 .txz .gz .bz2 .xz .zst .lzip .exe`. All are parsed in-process by managed code; no external unpacker is executed.
