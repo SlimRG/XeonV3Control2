@@ -129,10 +129,11 @@
 
 ### 8. Документация
 
-- [ ] Синхронизировать список страниц в `README.md:16,90` (нет ReBAR, S3, SmartFan).
-- [ ] Устранить противоречие `docs/VALIDATION.md:18,78` (запись flash «отсутствует») с `README.md:80` и `X99SpiFlasher.cs`.
-- [ ] Свести SA-undervolt в `docs/UNDERVOLT.md` и `UnlockHistory.md:173` с `TODO.md:6`.
-- [ ] Починить ссылку на отсутствующий `docs/pin-probes/P04_P07_PLAN.md` (`OpenCode.md:78-79`).
+- [x] **Синхронизировать список страниц в `README.md:16,90`** (нет ReBAR, S3, SmartFan). Закрыто переработкой: README стал кратким английским обзором со ссылкой на Wiki; полный список 12 страниц (`WorkspacePage`: Source, Analysis, Secure Boot, Drivers, ReBAR, TurboBoost Unlock, RAM, Personalization, Intel ME, TPM, Save, Settings) описан в Wiki-странице Application Guide.
+- [x] **Устранить противоречие `docs/VALIDATION.md:18,78`** (запись flash «отсутствует») с `README.md:80` и `X99SpiFlasher.cs`. Строка 18 уже описывала запись; переписан пункт **Effortless** (строка 78): запись flash существует, ограничена BIOS-region либо точным descriptor-defined Engine-регином, контракт — в Release gate.
+- [x] **Свести SA-undervolt в `docs/UNDERVOLT.md` и `UnlockHistory.md:173` с `TODO.md:6`.** В UnlockHistory v.11 добавлено примечание: v.11 — историческое двухдоменное состояние, System Agent возвращён третьим доменом OC Mailbox 3 (−60…0 мВ) в более поздней версии, железо 16.12.2026; в UNDERVOLT.md добавлена заметка о трёх доменах и возврате SA после v.11.
+- [x] **Починить ссылку на отсутствующий `docs/pin-probes/P04_P07_PLAN.md`** (`OpenCode.md:78-79`). Каталог `docs/pin-probes/` не был восстановлен и отсутствует на диске (проверено поиском); OpenCode.md помечает артефакт как утерянный, порядок проб P07 → P04 сохранён в разделе «Корректировки».
+- [x] **Переезд на Wiki (25.12.2026).** README — краткий EN с видной ссылкой на Wiki. Wiki (`SlimRG/XeonV3Control2.wiki`): титульная страница — выбор языка (EN/RU/UA/ZH) → навигация языка → контент. Вся информация о приложении без ретроспективы перенесена в Wiki (guide, sources, Secure Boot, drivers, TurboBoost Unlock, undervolt, flashing, validation, driver research, power setup, personalization, performance). Ретроспектива (UnlockHistory, PROJECT-REVIEW, PLAN, TODO, OpenCode) и developer-доки остаются в репозитории — на них ссылается `AGENTS.md`.
 
 ### 9. Коллекция образов
 

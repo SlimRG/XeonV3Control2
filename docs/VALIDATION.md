@@ -75,7 +75,7 @@ Pinned DER/SHA-256 identities хранятся в certificate resources, а iden
 
 Используются принципы Microsoft Windows 11 Design principles:
 
-- **Effortless** — безопасный основной сценарий без лишних подтверждений; запись flash не входит в текущий продукт и потребует отдельного контракта подтверждения и восстановления, если когда-либо будет добавлена.
+- **Effortless** — безопасный основной сценарий без лишних подтверждений; прямая запись flash существует и ограничена BIOS-region либо точным descriptor-defined Intel Engine region, с собственным контрактом подтверждения, повторных проверок перед каждым erase и финальной верификацией (подробности — в разделе Release gate выше и в `X99SpiFlasher.cs`).
 - **Calm** — цвет только как семантика состояния/риска; обычный контент нейтральный.
 - **Personal** — System/Light/Dark и язык меняются во время работы и сохраняются без расхождения persisted/UI state.
 - **Familiar** — стандартные WinUI controls, `NavigationView`, `InfoBar`, системные glyphs и стандартный settings item вместо самодельных аналогов.

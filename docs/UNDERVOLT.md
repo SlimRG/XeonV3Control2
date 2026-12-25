@@ -10,6 +10,8 @@ Runtime voltage access needs MSR 0x150 to be un-intercepted. With the Hyper-V/VB
 | CLR Cache/Ring | 2 | 0 through −150 |
 | System Agent | 3 | 0 through −60 |
 
+System Agent is the third domain, restored after TurboBoost Unlock v.11 (v.11 searched only IA Core and CLR Cache and stripped any System Agent offset from the profile; see the v.11 notes in `UnlockHistory.md`). The three-domain state was verified on hardware on 16 December 2026: domain 3 keeps `0xFCC00000` across an S3 cycle on both sockets.
+
 Ranges are conservative software limits, not safe-voltage guarantees. No positive voltage, protection disabling or automatic voltage application at Windows startup. Zero in a firmware profile leaves that domain unchanged. The unconfigured FFS performs no voltage transactions. Runtime search requires zero existing offsets in all selected domains and closes on unsupported commands/readback, lock, telemetry errors, or topology mismatch. A read-only preflight polls every package's mailbox twice per domain, re-checks adaptive mode and OC Lock, and fails closed before the first voltage write; the reason is shown inline next to Start as well as in the page notice. The platform gate checks vendor, CPUID 306F2 and MSR capability only: CPUID hypervisor presence is not used as evidence, because the mailbox protocol itself proves MSR 0x150 with idle and completion-code checks, write readback, and OC Lock detection before the first voltage write.
 
 ## Workflow
