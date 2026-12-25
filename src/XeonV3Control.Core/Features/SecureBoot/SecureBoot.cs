@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Formats.Asn1;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -1158,24 +1159,47 @@ public static class SecureBootInspector
         string normalized = mapped.ToString().Normalize(NormalizationForm.FormKC);
         string lower = UnicodeCaseFolding.Fold(normalized)
             .Normalize(NormalizationForm.FormKC).Normalize(NormalizationForm.FormC);
-        var result = new StringBuilder(lower.Length);
-        bool pendingSpace = false;
-        foreach (char character in lower)
+        return PrepareForComparison(lower);
+    }
+
+    private static string PrepareForComparison(string value)
+    {
+        // RFC 4518 §2.6.1: a space is U+0020 followed by no combining mark.
+        var runes = new List<Rune>();
+        foreach (Rune rune in value.EnumerateRunes()) runes.Add(rune);
+        if (runes.Count == 0) return "  ";
+        var isSpace = new bool[runes.Count];
+        bool hasContent = false;
+        for (int i = 0; i < runes.Count; ++i)
         {
-            if (char.IsWhiteSpace(character))
+            isSpace[i] = runes[i].Value == 0x20 &&
+                (i + 1 >= runes.Count || !IsCombiningMark(runes[i + 1]));
+            if (!isSpace[i]) hasContent = true;
+        }
+        if (!hasContent) return "  ";
+        int first = 0;
+        while (first < runes.Count && isSpace[first]) ++first;
+        int last = runes.Count - 1;
+        while (last > first && isSpace[last]) --last;
+        var result = new StringBuilder(value.Length + 2);
+        result.Append(' ');
+        for (int i = first; i <= last; ++i)
+        {
+            if (!isSpace[i])
             {
-                pendingSpace = result.Length > 0;
+                result.Append(runes[i].ToString());
                 continue;
             }
-            if (pendingSpace)
-            {
-                result.Append(' ');
-                pendingSpace = false;
-            }
-            result.Append(character);
+            while (i + 1 <= last && isSpace[i + 1]) ++i;
+            result.Append("  ");
         }
+        result.Append(' ');
         return result.ToString();
     }
+
+    private static bool IsCombiningMark(Rune rune) =>
+        Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
 
     // RFC 4518 §2.2: characters mapped to nothing (including U+00AD, U+1806,
     // U+034F, variation selectors, U+200B and U+FFFC, and control characters).

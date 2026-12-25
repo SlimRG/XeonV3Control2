@@ -49,11 +49,11 @@ internal static class S3DiagReader
     {
         (ulong address, ulong token) = ReadVariablePointer();
         int pageBytes = PageWordCount * 4;
-        if (!IsReadableRam(address, pageBytes))
+        if (!IsReadableRam(address, pageBytes) || !IsLoaderReserved(address, pageBytes))
         {
             throw new InvalidDataException(
                 string.Create(CultureInfo.InvariantCulture,
-                    $"XV3S3Diag address 0x{address:X} is not inside an installed RAM range."));
+                    $"XV3S3Diag address 0x{address:X} is not inside firmware-reserved installed RAM."));
         }
         byte[] page = new byte[pageBytes];
         for (int word = 0; word < PageWordCount; ++word)
@@ -151,6 +151,7 @@ internal static class S3DiagReader
         if (table is null || length <= 0) return false;
         // Validate the complete SMBIOS table and collect Type 16/19 records
         // before trusting any range.
+        var handles = new HashSet<ushort>();
         var memoryArrays = new Dictionary<ushort, byte>();
         var ranges = new List<(ushort ArrayHandle, ulong Start, ulong EndExclusive)>();
         int offset = 0;
@@ -161,6 +162,7 @@ internal static class S3DiagReader
             int structureLength = table[offset + 1];
             if (structureLength < 4 || offset + structureLength > table.Length) return false;
             ushort handle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 2));
+            if (!handles.Add(handle)) return false;
             if (type == 16)
             {
                 if (structureLength < 0x0F || !memoryArrays.TryAdd(handle, table[offset + 5]))
@@ -213,6 +215,62 @@ internal static class S3DiagReader
             }
         }
         return false;
+    }
+
+    private static bool IsLoaderReserved(ulong address, int length)
+    {
+        IntPtr key = IntPtr.Zero;
+        if (RegOpenKeyEx(unchecked((IntPtr)0x80000002), // HKEY_LOCAL_MACHINE
+                @"HARDWARE\RESOURCEMAP\System Resources\Loader Reserved",
+                0, 0x20019 /* KEY_READ */, out key) != 0)
+        {
+            return false;
+        }
+        byte[]? data = null;
+        try
+        {
+            uint size = 0;
+            int status = RegQueryValueEx(key, ".Raw", IntPtr.Zero, out uint type, null, ref size);
+            if (status != 234 /* ERROR_MORE_DATA */ || type != 8 /* REG_RESOURCE_LIST */ || size < 20)
+                return false;
+            data = new byte[size];
+            if (RegQueryValueEx(key, ".Raw", IntPtr.Zero, out type, data, ref size) != 0 ||
+                type != 8 || size != data.Length)
+                return false;
+        }
+        finally
+        {
+            RegCloseKey(key);
+        }
+        if (read32(0) == 0 || read32(0) > 64) return false;
+        int offset = 4;
+        for (uint segment = 0; segment < read32(0); ++segment)
+        {
+            if (offset < 0 || offset > data.Length - 16) return false;
+            uint count = read32(offset + 12);
+            offset += 16;
+            if (count > (uint)((data.Length - offset) / 20)) return false;
+            for (uint index = 0; index < count; ++index)
+            {
+                int descriptor = offset + (int)index * 20;
+                if (data[descriptor] == 3 /* CmResourceTypeMemory */)
+                {
+                    ulong start = read64(descriptor + 4);
+                    uint rangeLength = read32(descriptor + 12);
+                    if (rangeLength != 0 && address >= start &&
+                        address - start <= rangeLength &&
+                        (ulong)length <= rangeLength - (address - start))
+                    {
+                        return true;
+                    }
+                }
+            }
+            offset += (int)count * 20;
+        }
+        return false;
+
+        uint read32(int at) => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(at));
+        ulong read64(int at) => BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(at));
     }
 
     private static byte[]? ReadSmbiosTable()
@@ -343,6 +401,16 @@ internal static class S3DiagReader
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint GetSystemFirmwareTable(uint provider, uint table, byte[]? buffer, uint size);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int RegOpenKeyEx(IntPtr key, string subKey, uint options, int samDesired, out IntPtr result);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int RegQueryValueEx(IntPtr key, string valueName, IntPtr reserved, out uint type,
+        byte[]? data, ref uint dataSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern int RegCloseKey(IntPtr key);
 }
 
 internal sealed record FanSensorsReading(
