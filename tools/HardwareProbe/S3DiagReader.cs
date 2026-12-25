@@ -45,16 +45,29 @@ internal static class S3DiagReader
         [0xB6] = "apply",
     };
 
-    internal static S3DiagReading Read(ThrottleStopDriver driver)
+    internal readonly record struct S3DiagTarget(ulong Address, ulong Token);
+
+    internal static S3DiagTarget Prepare()
     {
         (ulong address, ulong token) = ReadVariablePointer();
         int pageBytes = PageWordCount * 4;
-        if (!IsReadableRam(address, pageBytes) || !IsLoaderReserved(address, pageBytes))
+        if (!IsReadableRam(address, pageBytes) || !IsLoaderReserved(address, pageBytes) ||
+            !IsSratMemory(address, pageBytes))
         {
             throw new InvalidDataException(
                 string.Create(CultureInfo.InvariantCulture,
-                    $"XV3S3Diag address 0x{address:X} is not inside firmware-reserved installed RAM."));
+                    $"XV3S3Diag address 0x{address:X} is not inside firmware-reserved DRAM."));
         }
+        return new S3DiagTarget(address, token);
+    }
+
+    internal static S3DiagReading Read(ThrottleStopDriver driver) => Read(driver, Prepare());
+
+    internal static S3DiagReading Read(ThrottleStopDriver driver, S3DiagTarget target)
+    {
+        ulong address = target.Address;
+        ulong token = target.Token;
+        int pageBytes = PageWordCount * 4;
         byte[] page = new byte[pageBytes];
         for (int word = 0; word < PageWordCount; ++word)
         {
@@ -153,8 +166,9 @@ internal static class S3DiagReader
         // before trusting any physical range as system DRAM.
         var handles = new HashSet<ushort>();
         var memoryArrays = new Dictionary<ushort, byte>();
+        var memoryDevices = new HashSet<ushort>();
         var mappedArrays = new Dictionary<ushort, (ushort ArrayHandle, ulong Start, ulong EndExclusive)>();
-        var deviceRanges = new List<(ushort MappedArrayHandle, ulong Start, ulong EndExclusive)>();
+        var deviceRanges = new List<(ushort MappedArrayHandle, ushort DeviceHandle, ulong Start, ulong EndExclusive)>();
         int offset = 0;
         bool terminated = false;
         while (offset + 4 <= table.Length)
@@ -172,18 +186,24 @@ internal static class S3DiagReader
             else if (type == 19)
             {
                 if (structureLength < 0x0F || !TryParseMappedRange(table, offset, structureLength,
-                        0x0F, 0x17, 0x1F, out ulong start, out ulong endExclusive))
+                        0x0F, 0x17, 0x1F, 0x0F, out ulong start, out ulong endExclusive))
                     return false;
                 ushort arrayHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0C));
                 mappedArrays.Add(handle, (arrayHandle, start, endExclusive));
             }
+            else if (type == 17)
+            {
+                if (structureLength < 0x1B) return false;
+                memoryDevices.Add(handle);
+            }
             else if (type == 20)
             {
-                if (structureLength < 0x0F || !TryParseMappedRange(table, offset, structureLength,
-                        0x13, 0x1B, 0x23, out ulong start, out ulong endExclusive))
+                if (structureLength < 0x13 || !TryParseMappedRange(table, offset, structureLength,
+                        0x13, 0x1B, 0x23, 0x13, out ulong start, out ulong endExclusive))
                     return false;
+                ushort deviceHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0C));
                 ushort mappedHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0E));
-                deviceRanges.Add((mappedHandle, start, endExclusive));
+                deviceRanges.Add((mappedHandle, deviceHandle, start, endExclusive));
             }
 
             int next = offset + structureLength;
@@ -196,12 +216,19 @@ internal static class S3DiagReader
                 break;
             }
         }
-        if (!terminated || memoryArrays.Count == 0 || mappedArrays.Count == 0 || deviceRanges.Count == 0)
+        if (!terminated || memoryArrays.Count == 0 || memoryDevices.Count == 0 ||
+            mappedArrays.Count == 0 || deviceRanges.Count == 0)
             return false;
-        bool matched = false;
-        foreach ((ushort mappedHandle, ulong start, ulong endExclusive) in deviceRanges)
+        foreach ((ushort arrayHandle, ulong start, ulong endExclusive) in mappedArrays.Values)
         {
-            if (!mappedArrays.TryGetValue(mappedHandle, out var mapped) ||
+            if (!memoryArrays.ContainsKey(arrayHandle) || start >= endExclusive) return false;
+        }
+        bool matched = false;
+        foreach ((ushort mappedHandle, ushort deviceHandle, ulong start, ulong endExclusive) in deviceRanges)
+        {
+            if (!memoryDevices.Contains(deviceHandle) ||
+                !mappedArrays.TryGetValue(mappedHandle, out var mapped) ||
+                start < mapped.Start || endExclusive > mapped.EndExclusive ||
                 !memoryArrays.TryGetValue(mapped.ArrayHandle, out byte use))
                 return false;
             if (use != 0x03) continue;
@@ -215,11 +242,12 @@ internal static class S3DiagReader
     }
 
     private static bool TryParseMappedRange(byte[] table, int offset, int structureLength,
-        int extendedStartOffset, int extendedEndOffset, int extendedLength,
+        int extendedStartOffset, int extendedEndOffset, int extendedLength, int minimumLength,
         out ulong start, out ulong endExclusive)
     {
         start = 0;
         endExclusive = 0;
+        if (structureLength < minimumLength) return false;
         uint start32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 4));
         uint end32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 8));
         if (start32 == 0xFFFFFFFFU || end32 == 0xFFFFFFFFU)
@@ -272,10 +300,17 @@ internal static class S3DiagReader
             uint count = read32(offset + 12);
             offset += 16;
             if (count > (uint)((data.Length - offset) / 20)) return false;
+            int deviceSpecificBytes = 0;
             for (uint index = 0; index < count; ++index)
             {
                 int descriptor = offset + (int)index * 20;
-                if (data[descriptor] == 3 /* CmResourceTypeMemory */)
+                if (data[descriptor] == 5 /* CmResourceTypeDeviceSpecific */)
+                {
+                    uint extra = read32(descriptor + 4);
+                    if (extra > int.MaxValue - deviceSpecificBytes) return false;
+                    deviceSpecificBytes += (int)extra;
+                }
+                else if (data[descriptor] == 3 /* CmResourceTypeMemory */)
                 {
                     ulong start = read64(descriptor + 4);
                     uint rangeLength = read32(descriptor + 12);
@@ -288,11 +323,66 @@ internal static class S3DiagReader
                 }
             }
             offset += (int)count * 20;
+            if (deviceSpecificBytes > data.Length - offset) return false;
+            offset += deviceSpecificBytes;
         }
         return offset == data.Length && matched;
 
         uint read32(int at) => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(at));
         ulong read64(int at) => BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(at));
+    }
+
+    private static bool IsSratMemory(ulong address, int length)
+    {
+        byte[]? srat = ReadAcpiTable("SRAT");
+        if (srat is null || srat.Length < 36) return false;
+        int tableLength = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(4)), (uint)srat.Length);
+        if (tableLength < 36) return false;
+        int offset = 36;
+        bool sawMemory = false;
+        bool matched = false;
+        while (offset < tableLength)
+        {
+            if (offset + 2 > tableLength) return false;
+            byte type = srat[offset];
+            int entryLength = srat[offset + 1];
+            if (entryLength < 2 || offset + entryLength > tableLength) return false;
+            if (type == 1)
+            {
+                if (entryLength < 40) return false;
+                ulong start = BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(offset + 8)) |
+                    ((ulong)BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(offset + 12)) << 32);
+                ulong rangeLength = BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(offset + 16)) |
+                    ((ulong)BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(offset + 20)) << 32);
+                uint flags = BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(offset + 28));
+                if ((flags & 1U) != 0 && rangeLength != 0)
+                {
+                    sawMemory = true;
+                    if (address >= start && address - start < rangeLength &&
+                        (ulong)length <= rangeLength - (address - start))
+                    {
+                        matched = true;
+                    }
+                }
+            }
+            offset += entryLength;
+        }
+        return offset == tableLength && sawMemory && matched;
+    }
+
+    private static byte[]? ReadAcpiTable(string signature)
+    {
+        const uint providerAcpi = 0x41435049; // "ACPI"
+        uint tableId = (uint)signature[0] | ((uint)signature[1] << 8) |
+            ((uint)signature[2] << 16) | ((uint)signature[3] << 24);
+        uint size = GetSystemFirmwareTable(providerAcpi, tableId, null, 0);
+        if (size < 36 || size > 16 * 1024 * 1024) return null;
+        byte[] buffer = new byte[size];
+        uint written = GetSystemFirmwareTable(providerAcpi, tableId, buffer, size);
+        if (written < 36 || written > size) return null;
+        for (int i = 0; i < 4; ++i)
+            if (buffer[i] != (byte)signature[i]) return null;
+        return buffer.AsSpan(0, (int)written).ToArray();
     }
 
     private static byte[]? ReadSmbiosTable()
