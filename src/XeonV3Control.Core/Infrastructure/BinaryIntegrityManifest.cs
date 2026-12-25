@@ -53,7 +53,9 @@ public sealed record BinaryIntegrityManifest(string FileName, string Sha256, str
         if (stem.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
             stem.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
             stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("NUL", StringComparison.OrdinalIgnoreCase))
+            stem.Equals("NUL", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("CONIN$", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("CONOUT$", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
