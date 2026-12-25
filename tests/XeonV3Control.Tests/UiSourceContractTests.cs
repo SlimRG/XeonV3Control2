@@ -914,4 +914,40 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(save, "BitLockerStatusText");
         StringAssert.Contains(save, "BitLockerProtectionStatus");
     }
+
+    [TestMethod]
+    public void AllWorkspacePagesAndNavigationItemsAreDeclared()
+    {
+        string xamlPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
+        string xaml = File.ReadAllText(xamlPath);
+
+        string[] navigationItems =
+        [
+            "SourceNavigationItem", "AnalysisNavigationItem", "SecureBootNavigationItem", "DriversNavigationItem",
+            "ReBarNavigationItem", "TurboBoostNavigationItem", "RamNavigationItem", "PersonalizationNavigationItem",
+            "IntelMeNavigationItem", "TpmNavigationItem", "SaveNavigationItem"
+        ];
+        string[] pages =
+        [
+            "SourcePage", "AnalysisPage", "SecureBootPage", "DriversPage", "ReBarPage", "TurboBoostPage",
+            "RamPage", "PersonalizationPage", "IntelMePage", "TpmPage", "SavePage"
+        ];
+
+        foreach (string name in navigationItems.Concat(pages))
+        {
+            StringAssert.Contains(xaml, $"x:Name=\"{name}\"");
+        }
+    }
+
+    [TestMethod]
+    public void FirmwareSetupFormIsEnglishOnlyByDesign()
+    {
+        string path = RepositoryTestFiles.Find("firmware", "TurboUnlockDxe", "SetupMenu.h");
+        string source = File.ReadAllText(path);
+
+        StringAssert.Contains(source, "\"en-US\"");
+        Assert.IsFalse(source.Contains("\"ru-RU\"", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("\"uk-UA\"", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("\"zh-CN\"", StringComparison.Ordinal));
+    }
 }

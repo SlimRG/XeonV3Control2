@@ -57,6 +57,9 @@ static uint32_t mSetupIds[MAX_SOCKETS];
 static size_t mSetupCount;
 static int mReportedSource = -1;
 
+// The embedded firmware Setup page is intentionally English-only. The application
+// does not advertise or switch languages for this page; any localized display
+// would require rebuilding the firmware resource and re-auditing the form.
 static int SetupSetText(uint16_t id, const CHAR16 *text)
 {
     return mSetupForm != NULL && mHiiString != NULL && mHiiString->SetString != NULL &&

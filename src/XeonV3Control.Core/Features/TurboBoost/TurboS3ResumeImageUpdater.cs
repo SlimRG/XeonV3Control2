@@ -403,6 +403,7 @@ public static class TurboS3ResumeImageUpdater
     private static Layout? InstalledLayout(ReadOnlySpan<byte> volume, UndervoltProfile profile, int volumeStart,
         bool preferRelocated = false)
     {
+        if (volume.Length < PadEnd - FileOffset + (FileOffset - volumeStart)) return null;
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
         if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         // A smaller historical PEIM can be upgraded within its pad or removed even

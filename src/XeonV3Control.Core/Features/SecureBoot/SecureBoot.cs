@@ -916,9 +916,7 @@ public static class SecureBootInspector
             CertificateSignatureStatus Resolve(string targetHash)
             {
                 bool chainInvalid = false;
-                bool sawMismatch = false;
                 bool sawUnsupported = false;
-                bool sawVerifiedCandidate = false;
                 bool limitHit = false;
                 var visited = new HashSet<string>(StringComparer.Ordinal) { targetHash };
 
@@ -1005,17 +1003,15 @@ public static class SecureBootInspector
                         }
                         if (check == SignatureVerification.Mismatch)
                         {
-                            if (trustedPath)
+                            if (trustedPath ||
+                                (initialStatuses.TryGetValue(candidateHash, out CertificateSignatureStatus candidateStatus) &&
+                                 candidateStatus == CertificateSignatureStatus.Verified &&
+                                 SelfIssued(issuerCertificate)))
                             {
                                 chainInvalid = true;
                             }
-                            else
-                            {
-                                sawMismatch = true;
-                            }
                             continue;
                         }
-                        sawVerifiedCandidate = true;
                         if (constraints.TryGetValue(candidateHash, out (bool IsCa, int? PathLength) issuerInfo) &&
                             issuerInfo.PathLength is int pathLength && belowIssuer > pathLength)
                         {
