@@ -61,7 +61,7 @@ python scripts/Run-Validation.py --native-only        # static + native C regres
 .\scripts\Test-UI.ps1 -Image tests\8DPV11.bin         # UI smoke, elevated
 ```
 
-See the [Validation page](https://github.com/SlimRG/XeonV3Control2/wiki/Validation)
+See the [Validation page](https://github.com/SlimRG/XeonV3Control2/wiki/Validation-en)
 for the full release gate and the hard contracts (microcode preservation, SPI write
 surface, Stage-60 ABI).
 
@@ -69,4 +69,4 @@ surface, Stage-60 ABI).
 
 Personal project by SlimRG. The embedded `ThrottleStop_x64.sys` is pinned by SHA-256
 and Authenticode (`third_party/ThrottleStop/integrity.json`); see
-[Driver research](https://github.com/SlimRG/XeonV3Control2/wiki/Driver-Research).
+[Driver research](https://github.com/SlimRG/XeonV3Control2/wiki/Driver-Research-en).
