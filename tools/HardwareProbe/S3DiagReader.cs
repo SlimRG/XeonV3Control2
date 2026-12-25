@@ -149,11 +149,12 @@ internal static class S3DiagReader
     {
         byte[]? table = ReadSmbiosTable();
         if (table is null || length <= 0) return false;
-        // Validate the complete SMBIOS table and collect Type 16/19 records
-        // before trusting any range.
+        // Validate the complete SMBIOS table and resolve Type 20 -> Type 19 -> Type 16
+        // before trusting any physical range as system DRAM.
         var handles = new HashSet<ushort>();
         var memoryArrays = new Dictionary<ushort, byte>();
-        var ranges = new List<(ushort ArrayHandle, ulong Start, ulong EndExclusive)>();
+        var mappedArrays = new Dictionary<ushort, (ushort ArrayHandle, ulong Start, ulong EndExclusive)>();
+        var deviceRanges = new List<(ushort MappedArrayHandle, ulong Start, ulong EndExclusive)>();
         int offset = 0;
         bool terminated = false;
         while (offset + 4 <= table.Length)
@@ -170,28 +171,19 @@ internal static class S3DiagReader
             }
             else if (type == 19)
             {
-                if (structureLength < 0x0F) return false;
-                uint start32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 4));
-                uint end32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 8));
+                if (structureLength < 0x0F || !TryParseMappedRange(table, offset, structureLength,
+                        0x0F, 0x17, 0x1F, out ulong start, out ulong endExclusive))
+                    return false;
                 ushort arrayHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0C));
-                ulong start;
-                ulong endExclusive;
-                if (start32 == 0xFFFFFFFFU || end32 == 0xFFFFFFFFU)
-                {
-                    if (start32 != 0xFFFFFFFFU || end32 != 0xFFFFFFFFU || structureLength < 0x1F)
-                        return false;
-                    start = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + 0x0F));
-                    ulong inclusiveEnd = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + 0x17));
-                    if (inclusiveEnd < start) return false;
-                    endExclusive = inclusiveEnd == ulong.MaxValue ? ulong.MaxValue : inclusiveEnd + 1;
-                }
-                else
-                {
-                    if (end32 < start32) return false;
-                    start = (ulong)start32 << 10;
-                    endExclusive = ((ulong)end32 + 1) << 10;
-                }
-                ranges.Add((arrayHandle, start, endExclusive));
+                mappedArrays.Add(handle, (arrayHandle, start, endExclusive));
+            }
+            else if (type == 20)
+            {
+                if (structureLength < 0x0F || !TryParseMappedRange(table, offset, structureLength,
+                        0x13, 0x1B, 0x23, out ulong start, out ulong endExclusive))
+                    return false;
+                ushort mappedHandle = BinaryPrimitives.ReadUInt16LittleEndian(table.AsSpan(offset + 0x0E));
+                deviceRanges.Add((mappedHandle, start, endExclusive));
             }
 
             int next = offset + structureLength;
@@ -204,23 +196,52 @@ internal static class S3DiagReader
                 break;
             }
         }
-        if (!terminated || memoryArrays.Count == 0 || ranges.Count == 0) return false;
-        foreach ((ushort arrayHandle, ulong start, ulong endExclusive) in ranges)
+        if (!terminated || memoryArrays.Count == 0 || mappedArrays.Count == 0 || deviceRanges.Count == 0)
+            return false;
+        bool matched = false;
+        foreach ((ushort mappedHandle, ulong start, ulong endExclusive) in deviceRanges)
         {
-            if (!memoryArrays.TryGetValue(arrayHandle, out byte use) || use != 0x03) continue;
+            if (!mappedArrays.TryGetValue(mappedHandle, out var mapped) ||
+                !memoryArrays.TryGetValue(mapped.ArrayHandle, out byte use))
+                return false;
+            if (use != 0x03) continue;
             if (address >= start && address < endExclusive &&
                 (ulong)length <= endExclusive - address)
             {
-                return true;
+                matched = true;
             }
         }
-        return false;
+        return matched;
+    }
+
+    private static bool TryParseMappedRange(byte[] table, int offset, int structureLength,
+        int extendedStartOffset, int extendedEndOffset, int extendedLength,
+        out ulong start, out ulong endExclusive)
+    {
+        start = 0;
+        endExclusive = 0;
+        uint start32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 4));
+        uint end32 = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(offset + 8));
+        if (start32 == 0xFFFFFFFFU || end32 == 0xFFFFFFFFU)
+        {
+            if (start32 != 0xFFFFFFFFU || end32 != 0xFFFFFFFFU || structureLength < extendedLength)
+                return false;
+            start = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + extendedStartOffset));
+            ulong inclusiveEnd = BinaryPrimitives.ReadUInt64LittleEndian(table.AsSpan(offset + extendedEndOffset));
+            if (inclusiveEnd < start) return false;
+            endExclusive = inclusiveEnd == ulong.MaxValue ? ulong.MaxValue : inclusiveEnd + 1;
+            return true;
+        }
+        if (end32 < start32) return false;
+        start = (ulong)start32 << 10;
+        endExclusive = ((ulong)end32 + 1) << 10;
+        return true;
     }
 
     private static bool IsLoaderReserved(ulong address, int length)
     {
         IntPtr key = IntPtr.Zero;
-        if (RegOpenKeyEx(unchecked((IntPtr)0x80000002), // HKEY_LOCAL_MACHINE
+        if (RegOpenKeyExW(unchecked((IntPtr)0x80000002), // HKEY_LOCAL_MACHINE
                 @"HARDWARE\RESOURCEMAP\System Resources\Loader Reserved",
                 0, 0x20019 /* KEY_READ */, out key) != 0)
         {
@@ -230,11 +251,11 @@ internal static class S3DiagReader
         try
         {
             uint size = 0;
-            int status = RegQueryValueEx(key, ".Raw", IntPtr.Zero, out uint type, null, ref size);
-            if (status != 234 /* ERROR_MORE_DATA */ || type != 8 /* REG_RESOURCE_LIST */ || size < 20)
+            int status = RegQueryValueExW(key, ".Raw", IntPtr.Zero, out uint type, null, ref size);
+            if (status is not (0 or 234) || type != 8 /* REG_RESOURCE_LIST */ || size < 20)
                 return false;
             data = new byte[size];
-            if (RegQueryValueEx(key, ".Raw", IntPtr.Zero, out type, data, ref size) != 0 ||
+            if (RegQueryValueExW(key, ".Raw", IntPtr.Zero, out type, data, ref size) != 0 ||
                 type != 8 || size != data.Length)
                 return false;
         }
@@ -244,6 +265,7 @@ internal static class S3DiagReader
         }
         if (read32(0) == 0 || read32(0) > 64) return false;
         int offset = 4;
+        bool matched = false;
         for (uint segment = 0; segment < read32(0); ++segment)
         {
             if (offset < 0 || offset > data.Length - 16) return false;
@@ -258,16 +280,16 @@ internal static class S3DiagReader
                     ulong start = read64(descriptor + 4);
                     uint rangeLength = read32(descriptor + 12);
                     if (rangeLength != 0 && address >= start &&
-                        address - start <= rangeLength &&
+                        address - start < rangeLength &&
                         (ulong)length <= rangeLength - (address - start))
                     {
-                        return true;
+                        matched = true;
                     }
                 }
             }
             offset += (int)count * 20;
         }
-        return false;
+        return offset == data.Length && matched;
 
         uint read32(int at) => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(at));
         ulong read64(int at) => BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(at));
@@ -403,10 +425,10 @@ internal static class S3DiagReader
     private static extern uint GetSystemFirmwareTable(uint provider, uint table, byte[]? buffer, uint size);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern int RegOpenKeyEx(IntPtr key, string subKey, uint options, int samDesired, out IntPtr result);
+    private static extern int RegOpenKeyExW(IntPtr key, string subKey, uint options, int samDesired, out IntPtr result);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern int RegQueryValueEx(IntPtr key, string valueName, IntPtr reserved, out uint type,
+    private static extern int RegQueryValueExW(IntPtr key, string valueName, IntPtr reserved, out uint type,
         byte[]? data, ref uint dataSize);
 
     [DllImport("advapi32.dll", SetLastError = true)]
