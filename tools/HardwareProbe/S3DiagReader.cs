@@ -19,6 +19,7 @@ internal static class S3DiagReader
     private const int DetailOffset = 10;
     private const int TokenOffset = 128;
     private const int PageSize = 4096;
+    private const ulong DiagnosticAddress = 0x7AA66000UL;
     private const int ErrorEnvironmentVariableNotFound = 203;
     private const int ErrorPrivilegeNotHeld = 1314;
     private const int ErrorNotAllAssigned = 1300;
@@ -51,12 +52,12 @@ internal static class S3DiagReader
     {
         (ulong address, ulong token) = ReadVariablePointer();
         int pageBytes = PageWordCount * 4;
-        if (!IsReadableRam(address, pageBytes) || !IsLoaderReserved(address, pageBytes) ||
-            !IsSratMemory(address, pageBytes))
+        if (address != DiagnosticAddress || !IsReadableRam(address, pageBytes) ||
+            !IsLoaderReserved(address, pageBytes) || !IsSratMemory(address, pageBytes))
         {
             throw new InvalidDataException(
                 string.Create(CultureInfo.InvariantCulture,
-                    $"XV3S3Diag address 0x{address:X} is not inside firmware-reserved DRAM."));
+                    $"XV3S3Diag address 0x{address:X} is not the reserved diagnostic buffer in firmware-reserved DRAM."));
         }
         return new S3DiagTarget(address, token);
     }
@@ -216,8 +217,8 @@ internal static class S3DiagReader
                 break;
             }
         }
-        if (!terminated || memoryArrays.Count == 0 || memoryDevices.Count == 0 ||
-            mappedArrays.Count == 0 || deviceRanges.Count == 0)
+        if (!terminated || offset != table.Length || memoryArrays.Count == 0 ||
+            memoryDevices.Count == 0 || mappedArrays.Count == 0 || deviceRanges.Count == 0)
             return false;
         foreach ((ushort arrayHandle, ulong start, ulong endExclusive) in mappedArrays.Values)
         {
@@ -269,7 +270,7 @@ internal static class S3DiagReader
     private static bool IsLoaderReserved(ulong address, int length)
     {
         IntPtr key = IntPtr.Zero;
-        if (RegOpenKeyExW(unchecked((IntPtr)0x80000002), // HKEY_LOCAL_MACHINE
+        if (RegOpenKeyExW(new IntPtr(unchecked((int)0x80000002)), // HKEY_LOCAL_MACHINE
                 @"HARDWARE\RESOURCEMAP\System Resources\Loader Reserved",
                 0, 0x20019 /* KEY_READ */, out key) != 0)
         {
@@ -335,10 +336,12 @@ internal static class S3DiagReader
     private static bool IsSratMemory(ulong address, int length)
     {
         byte[]? srat = ReadAcpiTable("SRAT");
-        if (srat is null || srat.Length < 36) return false;
-        int tableLength = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(4)), (uint)srat.Length);
-        if (tableLength < 36) return false;
-        int offset = 36;
+        // ACPI SRAT header: standard 36-byte header + 4-byte Reserved1 + 8-byte Reserved2.
+        if (srat is null || srat.Length < 48 ||
+            BinaryPrimitives.ReadUInt32LittleEndian(srat.AsSpan(4)) != (uint)srat.Length)
+            return false;
+        int tableLength = srat.Length;
+        int offset = 48;
         bool sawMemory = false;
         bool matched = false;
         while (offset < tableLength)
@@ -379,10 +382,13 @@ internal static class S3DiagReader
         if (size < 36 || size > 16 * 1024 * 1024) return null;
         byte[] buffer = new byte[size];
         uint written = GetSystemFirmwareTable(providerAcpi, tableId, buffer, size);
-        if (written < 36 || written > size) return null;
+        if (written < 36 || written != size) return null;
+        uint checksum = 0;
+        for (int i = 0; i < (int)written; ++i) checksum += buffer[i];
+        if ((checksum & 0xFF) != 0) return null;
         for (int i = 0; i < 4; ++i)
             if (buffer[i] != (byte)signature[i]) return null;
-        return buffer.AsSpan(0, (int)written).ToArray();
+        return buffer;
     }
 
     private static byte[]? ReadSmbiosTable()
@@ -394,8 +400,7 @@ internal static class S3DiagReader
         uint written = GetSystemFirmwareTable(providerRsmb, 0, buffer, size);
         if (written <= 8) return null;
         int declared = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(4));
-        int available = (int)Math.Min(written, size) - 8;
-        if (declared <= 0 || declared > available) return null;
+        if (written != size || declared <= 0 || declared != (int)size - 8) return null;
         return buffer.AsSpan(8, declared).ToArray();
     }
 

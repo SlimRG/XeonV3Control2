@@ -1156,10 +1156,11 @@ public static class SecureBootInspector
                     ? " " : rune.ToString();
             mapped.Append(target);
         }
-        string normalized = mapped.ToString().Normalize(NormalizationForm.FormKC);
-        string lower = UnicodeCaseFolding.Fold(normalized)
-            .Normalize(NormalizationForm.FormKC).Normalize(NormalizationForm.FormC);
-        return PrepareForComparison(lower);
+        // RFC 4518 §2.2 Map step (including case folding) runs before Normalize KC.
+        string folded = UnicodeCaseFolding.Fold(mapped.ToString());
+        string normalized = UnicodeCaseFolding.Fold(folded.Normalize(NormalizationForm.FormKC))
+            .Normalize(NormalizationForm.FormC);
+        return PrepareForComparison(normalized);
     }
 
     private static string PrepareForComparison(string value)

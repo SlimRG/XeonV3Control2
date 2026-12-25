@@ -659,11 +659,8 @@ static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
 #else
     if (boot == NULL || boot->AllocatePages == NULL) return 0;
     address = S3_DIAG_FIXED_ADDRESS;
-    if (boot->AllocatePages(AllocateAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS) {
-        address = UINT32_MAX;
-        if (boot->AllocatePages(AllocateMaxAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS ||
-            address > UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)) return 0;
-    }
+    if (boot->AllocatePages(AllocateAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS)
+        return 0;
 #endif
     uint8_t *page = (void *)(uintptr_t)address;
     for (size_t i = 0; i < S3_DIAG_PAGE_SIZE; ++i) page[i] = 0;

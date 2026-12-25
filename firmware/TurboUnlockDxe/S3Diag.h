@@ -33,9 +33,9 @@ typedef struct {
    platform or the OS rewrote the ratio table. */
 #define S3_DIAG_RATIO_BEFORE_OFFSET 64U
 #define S3_DIAG_PAGE_SIZE 4096U
-// Explicitly reserved page address. The DXE tries AllocateAddress here first so
-// the PEIM can find the page without any variable or memory scan. It is kept as
-// runtime data, which the OS never reclaims (ACPI NVS is reused after resume).
+// Fixed address the DXE tries to allocate as RuntimeServicesData. The PEIM
+// verifies the published page against an explicit allocation HOB, and
+// HardwareProbe only reads this address after memory-map validation.
 #define S3_DIAG_FIXED_ADDRESS 0x7AA66000U
 // The DXE driver allocates the page from RuntimeServicesData below 4 GB and
 // publishes its address plus a per-arm token in XV3S3Diag. The PEIM accepts

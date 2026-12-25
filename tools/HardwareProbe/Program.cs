@@ -1045,9 +1045,9 @@ static int ReadS3Diag()
 {
     try
     {
+        S3DiagReader.S3DiagTarget target = S3DiagReader.Prepare();
         using var gate = AcquireSpiGate();
         using var timeout = new CancellationTokenSource(ProbePolicy.OperationTimeout);
-        S3DiagReader.S3DiagTarget target = S3DiagReader.Prepare();
         using var driver = ThrottleStopDriver.Open(cancellationToken: timeout.Token);
         S3DiagReading reading = S3DiagReader.Read(driver, target);
         Console.WriteLine(JsonSerializer.Serialize(reading, ProbePolicy.JsonOptions));
