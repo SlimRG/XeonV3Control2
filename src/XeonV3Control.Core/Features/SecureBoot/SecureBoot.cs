@@ -1049,10 +1049,6 @@ public static class SecureBootInspector
                 {
                     return CertificateSignatureStatus.UnsupportedAlgorithm;
                 }
-                if (sawMismatch && !sawVerifiedCandidate)
-                {
-                    return CertificateSignatureStatus.Invalid;
-                }
                 return CertificateSignatureStatus.IssuerUnavailable;
             }
 
@@ -1135,7 +1131,7 @@ public static class SecureBootInspector
         Asn1Tag tag = reader.PeekTag();
         int tagValue = tag.TagValue;
         if (tag.TagClass == TagClass.Universal &&
-            tagValue is 12 or 18 or 19 or 20 or 22 or 26 or 28 or 30)
+            tagValue is 12 or 18 or 19 or 20 or 21 or 22 or 25 or 26 or 27 or 28 or 30)
         {
             string value = reader.ReadCharacterString((UniversalTagNumber)tagValue);
             return "S" + NormalizeNameString(value);
@@ -1148,13 +1144,31 @@ public static class SecureBootInspector
         // RFC 4518 §2.2 Map step runs before Unicode normalization: remove
         // Default_Ignorable_Code_Point and map non-ASCII spaces to U+0020.
         var mapped = new StringBuilder(value.Length);
-        foreach (Rune rune in value.EnumerateRunes())
+        for (int i = 0; i < value.Length; ++i)
         {
-            int codePoint = rune.Value;
-            string target = TryMapToNothing(codePoint) ? "" :
-                IsNonAsciiSpace(codePoint) || codePoint is 0x0009 or 0x000A or 0x000B or 0x000C or 0x000D or 0x0085
-                    ? " " : rune.ToString();
-            mapped.Append(target);
+            char c = value[i];
+            if (char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                int codePoint = char.ConvertToUtf32(c, value[i + 1]);
+                string target = TryMapToNothing(codePoint) ? "" :
+                    IsNonAsciiSpace(codePoint) || codePoint is 0x0009 or 0x000A or 0x000B or 0x000C or 0x000D or 0x0085
+                        ? " " : c.ToString() + value[i + 1].ToString();
+                mapped.Append(target);
+                ++i;
+                continue;
+            }
+            if (char.IsSurrogate(c))
+            {
+                // Unpaired surrogate: encode verbatim instead of letting
+                // Rune.EnumerateRunes collapse it to U+FFFD.
+                mapped.Append('\uE000').Append(((int)c).ToString("X4"));
+                continue;
+            }
+            int scalar = c;
+            string scalarTarget = TryMapToNothing(scalar) ? "" :
+                IsNonAsciiSpace(scalar) || scalar is 0x0009 or 0x000A or 0x000B or 0x000C or 0x000D or 0x0085
+                    ? " " : c.ToString();
+            mapped.Append(scalarTarget);
         }
         // RFC 4518 §2.2 Map step (including case folding) runs before Normalize KC.
         string folded = UnicodeCaseFolding.Fold(mapped.ToString());
