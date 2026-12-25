@@ -42,4 +42,51 @@ public sealed class LocalizationCatalogTests
             }
         }
     }
+
+    [TestMethod]
+    public void CatalogTerminologyIsConsistentAcrossLanguages()
+    {
+        // Terminology policy (confirmed by a full scan of every catalog key):
+        // general terms are translated (region -> регион/регіон/区域, socket -> сокет/插槽,
+        // package -> пакет/包), while technical compound nouns keep the English head noun
+        // ("BIOS region", "SPI region", "Engine region", "FREG2 region"). This spot-check
+        // pins the policy so the UI and the future offline reports (§9) cannot drift apart.
+        Dictionary<string, LocalizationCatalog> catalogs = new(StringComparer.Ordinal)
+        {
+            ["ru-RU"] = new LocalizationCatalog("ru-RU"),
+            ["uk-UA"] = new LocalizationCatalog("uk-UA"),
+            ["zh-CN"] = new LocalizationCatalog("zh-CN"),
+        };
+
+        (string Key, string Lang, string[] Terms)[] expectations =
+        [
+            // region (general) is translated
+            ("Regions", "ru-RU", ["регион"]),
+            ("Regions", "uk-UA", ["регіон"]),
+            ("Regions", "zh-CN", ["区域"]),
+            ("IntelMeRegion", "ru-RU", ["регион"]),
+            ("IntelMeRegion", "uk-UA", ["регіон"]),
+            ("IntelMeRegion", "zh-CN", ["区域"]),
+            // region (technical compound) keeps the English head noun
+            ("FlashImage", "ru-RU", ["BIOS region"]),
+            ("FlashImage", "uk-UA", ["BIOS region"]),
+            ("FlashImage", "zh-CN", ["区域"]),
+            // socket
+            ("RamChannelGroupFormat", "ru-RU", ["сокет"]),
+            ("RamChannelGroupFormat", "uk-UA", ["сокет"]),
+            ("RamChannelGroupFormat", "zh-CN", ["插槽"]),
+            // package
+            ("PackageEntry", "ru-RU", ["пакет"]),
+            ("PackageEntry", "uk-UA", ["пакет"]),
+            ("PackageEntry", "zh-CN", ["包"]),
+        ];
+
+        foreach ((string key, string lang, string[] terms) in expectations)
+        {
+            string value = catalogs[lang][key];
+            Assert.IsTrue(
+                terms.Any(term => value.Contains(term, StringComparison.OrdinalIgnoreCase)),
+                $"Terminology drift for {lang}:{key} = \"{value}\".");
+        }
+    }
 }
