@@ -644,9 +644,10 @@ public sealed class UiSourceContractTests
         string xaml = File.ReadAllText(xamlPath);
         int label = xaml.IndexOf("x:Name=\"CurrentFileLabel\"", StringComparison.Ordinal);
         Assert.IsTrue(label >= 0);
-        string labelMarkup = xaml[label..Math.Min(xaml.Length, label + 700)];
-        StringAssert.Contains(labelMarkup, "HorizontalAlignment=\"Stretch\"");
-        StringAssert.Contains(labelMarkup, "TextAlignment=\"Center\"");
+        int dot = xaml.IndexOf("x:Name=\"CurrentFileDot\"", StringComparison.Ordinal);
+        Assert.IsTrue(dot >= 0, "The current-image status chip needs its accent dot.");
+        string footer = xaml[..xaml.IndexOf("</NavigationView.PaneFooter>", StringComparison.Ordinal)];
+        StringAssert.Contains(footer, "HorizontalAlignment=\"Center\"");
     }
 
     [TestMethod]

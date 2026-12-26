@@ -929,9 +929,11 @@ public sealed partial class MainWindow : Window
     {
         bool hasImage = activeImage is not null;
         bool expanded = ShellNavigation.DisplayMode == NavigationViewDisplayMode.Expanded;
-        CurrentFileLabel.Visibility = hasImage && expanded
+        Visibility fileStatusVisibility = hasImage && expanded
             ? Visibility.Visible
             : Visibility.Collapsed;
+        CurrentFileLabel.Visibility = fileStatusVisibility;
+        CurrentFileDot.Visibility = fileStatusVisibility;
         CurrentImageContextLabel.Visibility = hasImage && !expanded &&
             currentPage is not WorkspacePage.Source and not WorkspacePage.Settings
             ? Visibility.Visible
@@ -979,6 +981,7 @@ public sealed partial class MainWindow : Window
             CurrentFileLabel.Text = string.Empty;
             CurrentImageContextLabel.Text = string.Empty;
             CurrentFileLabel.Visibility = Visibility.Collapsed;
+            CurrentFileDot.Visibility = Visibility.Collapsed;
             CurrentImageContextLabel.Visibility = Visibility.Collapsed;
             ToolTipService.SetToolTip(CurrentFileLabel, null);
             ToolTipService.SetToolTip(CurrentImageContextLabel, null);
@@ -1282,6 +1285,8 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private Microsoft.UI.Xaml.Media.Brush? dragDropHighlight;
+
     private void SourceDragOver(object sender, DragEventArgs e)
     {
         if (currentPage != WorkspacePage.Source || operation is not null || !e.DataView.Contains(StandardDataFormats.StorageItems))
@@ -1293,7 +1298,16 @@ public sealed partial class MainWindow : Window
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = text["DropBiosHere"];
         e.DragUIOverride.IsCaptionVisible = true;
+        // Transient drag feedback: a subtle accent wash over the drop area. The drag is
+        // momentary, so a resolved theme brush is fine here.
+        dragDropHighlight ??= (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        SourcePage.Background = dragDropHighlight;
         e.Handled = true;
+    }
+
+    private void SourceDragLeave(object sender, DragEventArgs e)
+    {
+        SourcePage.Background = null;
     }
 
     private async void SourceDrop(object sender, DragEventArgs e)

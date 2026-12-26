@@ -9,7 +9,7 @@
   "File": "BIOS file / package",
   "FileHint": "Choose a BIOS image, archive, or manufacturer package.",
   "System": "System BIOS",
-  "SystemHint": "Read the complete SPI flash when the chipset permits it; unavailable regions are reported explicitly, with a safe BIOS-region fallback.",
+  "SystemHint": "Read this board's firmware directly through the SPI controller.",
   "Open": "Choose file",
   "Read": "Create SPI dump",
   "Empty": "No image loaded",

@@ -9,7 +9,7 @@
   "File": "BIOS 文件 / 固件包",
   "FileHint": "选择 BIOS 映像、压缩包或厂商固件包。",
   "System": "系统 BIOS",
-  "SystemHint": "在芯片组允许时读取完整 SPI Flash；无法读取的区域会明确标出，并安全回退到 BIOS 区域。",
+  "SystemHint": "通过 SPI 控制器直接读取这块主板的固件。",
   "Open": "选择文件",
   "Read": "创建 SPI 转储",
   "Empty": "尚未加载映像",

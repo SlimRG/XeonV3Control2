@@ -83,6 +83,7 @@ internal static class UiResourceKeys
     internal const string LayoutStackedActionSpacing = "LayoutStackedActionSpacing";
     internal const string CardBorderStyle = "CardBorderStyle";
     internal const string PrimaryActionButtonStyle = "PrimaryActionButtonStyle";
+    internal const string SecondaryActionButtonStyle = "SecondaryActionButtonStyle";
     internal const string SectionTitleTextStyle = "SectionTitleTextStyle";
     internal const string UefiDriverBorderStyle = "UefiDriverBorderStyle";
     internal const string UefiDriverWarningBorderStyle = "UefiDriverWarningBorderStyle";

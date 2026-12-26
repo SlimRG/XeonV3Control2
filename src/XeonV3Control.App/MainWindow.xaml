@@ -40,20 +40,36 @@
             ItemInvoked="ShellNavigationItemInvoked"
             DisplayModeChanged="ShellNavigationDisplayModeChanged">
 
+            <!-- Current-image status chip: an accent dot plus the file name, so a loaded
+                 image is unmistakable at a glance. The dot and the label are shown/hidden
+                 together; the label stays the element the layout logic keys on. -->
             <NavigationView.PaneFooter>
-                <TextBlock
-                    x:Name="CurrentFileLabel"
-                    Visibility="Collapsed"
-                    TextWrapping="NoWrap"
-                    TextTrimming="CharacterEllipsis"
-                    HorizontalAlignment="Stretch"
-                    TextAlignment="Center"
-                    FontSize="{StaticResource LayoutPaneCaptionFontSize}"
-                    Opacity="{StaticResource LayoutFileLabelOpacity}"
-                    Margin="{StaticResource LayoutCurrentFileMargin}"
-                    IsTextSelectionEnabled="True" />
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    HorizontalAlignment="Center"
+                    Margin="{StaticResource LayoutCurrentFileMargin}">
+                    <Ellipse
+                        x:Name="CurrentFileDot"
+                        Width="8"
+                        Height="8"
+                        Fill="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed" />
+                    <TextBlock
+                        x:Name="CurrentFileLabel"
+                        Visibility="Collapsed"
+                        TextWrapping="NoWrap"
+                        TextTrimming="CharacterEllipsis"
+                        FontSize="{StaticResource LayoutPaneCaptionFontSize}"
+                        FontWeight="SemiBold"
+                        VerticalAlignment="Center"
+                        IsTextSelectionEnabled="True" />
+                </StackPanel>
             </NavigationView.PaneFooter>
 
+            <!-- Grouped navigation: BIOS work / security / modifications. Each item carries a
+                 unique semantic glyph; separators mark the groups. -->
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="SourceNavigationItem">
                     <NavigationViewItem.Icon>
@@ -65,23 +81,37 @@
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D2;" />
+                        <FontIcon Glyph="&#xE946;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemSeparator />
+
                 <NavigationViewItem
                     x:Name="SecureBootNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE72E;" />
+                        <FontIcon Glyph="&#xEA18;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="TpmNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8D7;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <NavigationViewItemSeparator />
+
                 <NavigationViewItem
                     x:Name="DriversNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE950;" />
+                        <FontIcon Glyph="&#xE9D2;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -97,7 +127,7 @@
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D2;" />
+                        <FontIcon Glyph="&#xE945;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -105,7 +135,15 @@
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE950;" />
+                        <FontIcon Glyph="&#xE962;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="IntelMeNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xECCE;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -114,22 +152,6 @@
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE91B;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem
-                    x:Name="IntelMeNavigationItem"
-                    IsEnabled="False"
-                    Visibility="Collapsed">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE950;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem
-                    x:Name="TpmNavigationItem"
-                    IsEnabled="False"
-                    Visibility="Collapsed">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE72E;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -178,6 +200,7 @@
                                 Spacing="{StaticResource LayoutPageSpacing}"
                                 Background="Transparent"
                                 DragOver="SourceDragOver"
+                                DragLeave="SourceDragLeave"
                                 Drop="SourceDrop">
                                 <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
                                     <TextBlock x:Name="Heading" Style="{StaticResource PageHeadingTextStyle}" />
@@ -246,7 +269,10 @@
                                                 MinHeight="{StaticResource LayoutHintMinimumHeight}"
                                                 Opacity="{StaticResource LayoutHintTextOpacity}"
                                                 IsTextSelectionEnabled="True" />
-                                            <Button x:Name="ReadButton" Click="ReadSystem" />
+                                            <Button
+                                                x:Name="ReadButton"
+                                                Click="ReadSystem"
+                                                Style="{StaticResource SecondaryActionButtonStyle}" />
                                         </StackPanel>
                                     </Border>
                                 </Grid>

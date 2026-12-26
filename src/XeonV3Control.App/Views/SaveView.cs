@@ -30,7 +30,8 @@ public sealed partial class MainWindow
         var saveButton = new Button
         {
             Content = text["SaveImageButton"],
-            HorizontalAlignment = HorizontalAlignment.Left
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Style = UiResources.Get<Style>(UiResourceKeys.SecondaryActionButtonStyle)
         };
         saveButton.Click += SaveActiveImage;
         save.Children.Add(saveButton);
@@ -41,7 +42,8 @@ public sealed partial class MainWindow
         var flashButton = new Button
         {
             Content = text["FlashImageButton"],
-            HorizontalAlignment = HorizontalAlignment.Left
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle)
         };
         flashButton.Click += FlashActiveImage;
         flash.Children.Add(flashButton);
