@@ -269,7 +269,10 @@ public sealed partial class MainWindow : Window
                 PersonalizationNavigationItem.Visibility != Visibility.Collapsed ||
                 IntelMeNavigationItem.Visibility != Visibility.Collapsed ||
                 TpmNavigationItem.Visibility != Visibility.Collapsed ||
-                SaveNavigationItem.Visibility != Visibility.Collapsed || !SourcePage.AllowDrop)
+                SaveNavigationItem.Visibility != Visibility.Collapsed ||
+                SecurityGroupSeparator.Visibility != Visibility.Collapsed ||
+                ModificationGroupSeparator.Visibility != Visibility.Collapsed ||
+                DropHint.Visibility != Visibility.Collapsed || !SourcePage.AllowDrop)
             {
                 throw new IOException("Initial source state is invalid.");
             }
@@ -369,6 +372,8 @@ public sealed partial class MainWindow : Window
                 ReBarNavigationItem.Visibility != Visibility.Visible ||
                 PersonalizationNavigationItem.Visibility != Visibility.Visible ||
                 TpmNavigationItem.Visibility != Visibility.Visible || SaveNavigationItem.Visibility != Visibility.Visible ||
+                SecurityGroupSeparator.Visibility != Visibility.Visible ||
+                ModificationGroupSeparator.Visibility != Visibility.Visible ||
                 !AnalysisNavigationItem.IsEnabled || !SecureBootNavigationItem.IsEnabled || !DriversNavigationItem.IsEnabled ||
                 !TurboBoostNavigationItem.IsEnabled || !PersonalizationNavigationItem.IsEnabled ||
                 !RamNavigationItem.IsEnabled ||
@@ -963,7 +968,12 @@ public sealed partial class MainWindow : Window
         IntelMeNavigationItem.Visibility = imageNavigationVisibility;
         TpmNavigationItem.Visibility = TpmUiEnabled ? imageNavigationVisibility : Visibility.Collapsed;
         SaveNavigationItem.Visibility = imageNavigationVisibility;
+        SecurityGroupSeparator.Visibility = imageNavigationVisibility;
+        ModificationGroupSeparator.Visibility = imageNavigationVisibility;
         EmptyPanel.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        // The empty state carries the drag-and-drop instruction itself; the standalone
+        // hint is only useful once an image is loaded and can be replaced by dropping.
+        DropHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         UpdateInteractionState();
 
         if (activeImage is BiosImage image && activeSource is ImageSourceKind source)

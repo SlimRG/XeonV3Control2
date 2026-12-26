@@ -999,8 +999,10 @@ public sealed class UiSourceContractTests
     {
         string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
 
-        // Three groups (BIOS work / security / modifications) marked by two separators.
-        Assert.AreEqual(2, xaml.Split("<NavigationViewItemSeparator />").Length - 1);
+        // Three groups (BIOS work / security / modifications) marked by two named separators.
+        Assert.AreEqual(2, xaml.Split("<NavigationViewItemSeparator ").Length - 1);
+        StringAssert.Contains(xaml, "x:Name=\"SecurityGroupSeparator\"");
+        StringAssert.Contains(xaml, "x:Name=\"ModificationGroupSeparator\"");
 
         var glyphs = new List<string>();
         foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
@@ -1044,5 +1046,24 @@ public sealed class UiSourceContractTests
         string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SaveView.cs"));
         StringAssert.Contains(save, "UiResourceKeys.SecondaryActionButtonStyle");
         StringAssert.Contains(save, "UiResourceKeys.PrimaryActionButtonStyle");
+    }
+
+    [TestMethod]
+    public void SourcePageEmptyStateIsMergedAndVisuallyDistinct()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"EmptyPanel\"");
+        StringAssert.Contains(xaml, "Glyph=\"&#xE7C3;\"");
+        StringAssert.Contains(xaml, "Glyph=\"&#xE710;\"");
+        StringAssert.Contains(xaml, "LayoutEmptyBadgeGlyphFontSize");
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "DropHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;");
+        StringAssert.Contains(code, "SecurityGroupSeparator.Visibility = imageNavigationVisibility;");
+        StringAssert.Contains(code, "ModificationGroupSeparator.Visibility = imageNavigationVisibility;");
+
+        string app = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml"));
+        StringAssert.Contains(app, "SolidBackgroundFillColorSecondaryBrush");
+        StringAssert.Contains(app, "ControlStrokeColorDefaultBrush");
     }
 }

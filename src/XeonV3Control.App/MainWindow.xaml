@@ -85,7 +85,7 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
-                <NavigationViewItemSeparator />
+                <NavigationViewItemSeparator x:Name="SecurityGroupSeparator" />
 
                 <NavigationViewItem
                     x:Name="SecureBootNavigationItem"
@@ -104,7 +104,7 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
 
-                <NavigationViewItemSeparator />
+                <NavigationViewItemSeparator x:Name="ModificationGroupSeparator" />
 
                 <NavigationViewItem
                     x:Name="DriversNavigationItem"
@@ -290,10 +290,31 @@
                                     Spacing="{StaticResource LayoutCardContentSpacing}"
                                     Padding="{StaticResource LayoutEmptyPadding}"
                                     HorizontalAlignment="Center">
-                                    <FontIcon
-                                        Glyph="&#xE7C3;"
-                                        FontSize="{StaticResource LayoutEmptyIconFontSize}"
-                                        Opacity="{StaticResource LayoutEmptyIconOpacity}" />
+                                    <Grid
+                                        HorizontalAlignment="Center"
+                                        Width="56"
+                                        Height="48">
+                                        <FontIcon
+                                            Glyph="&#xE7C3;"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="{StaticResource LayoutEmptyIconFontSize}"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Border
+                                            Width="20"
+                                            Height="20"
+                                            CornerRadius="10"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Bottom"
+                                            Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                            <FontIcon
+                                                Glyph="&#xE710;"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="{StaticResource LayoutEmptyBadgeGlyphFontSize}"
+                                                Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                        </Border>
+                                    </Grid>
                                     <TextBlock
                                         x:Name="EmptyTitle"
                                         Style="{StaticResource SectionTitleTextStyle}"
