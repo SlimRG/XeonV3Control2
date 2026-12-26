@@ -3,7 +3,7 @@ namespace XeonV3Control.App;
 internal static class ApplicationIdentity
 {
     internal const string ProductId = "XeonV3Control2";
-    internal const string DisplayName = "Xeon V3 Control 2";
+    internal const string DisplayName = "XeonV3Control2";
     internal const string MainInstanceKey = ProductId + ".MainInstance";
     internal const string SettingsRegistryPath = @"Software\" + ProductId;
     internal const string CrashReportFileName = "error.txt";

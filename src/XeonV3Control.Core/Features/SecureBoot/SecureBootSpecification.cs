@@ -206,7 +206,7 @@ internal static class SecureBootRepairPolicy
     internal const int CertificateGrowthCapacityHintBytes = 8 * 1024;
     internal const int MaximumEditableRawSectionBytes = 4 * 1024 * 1024;
     internal const int PlatformKeyRsaBits = 2048;
-    internal const string PlatformKeySubject = "CN=Xeon V3 Control 2 Platform Key";
+    internal const string PlatformKeySubject = "CN=XeonV3Control2 Platform Key";
     internal static DateTimeOffset PlatformKeyNotBeforeUtc { get; } = new(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
     internal static DateTimeOffset PlatformKeyNotAfterUtc { get; } = new(2099, 12, 31, 23, 59, 59, TimeSpan.Zero);
 

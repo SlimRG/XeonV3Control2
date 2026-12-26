@@ -1,4 +1,4 @@
-# Xeon V3 Control 2
+# XeonV3Control2
 
 Windows x64 tool for analyzing and mutating **LGA2011-3 / X99** BIOS images, plus the
 embedded UEFI DXE/PEIM modules for Xeon E5 v3. One self-contained EXE: .NET 10,

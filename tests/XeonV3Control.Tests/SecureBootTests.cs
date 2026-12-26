@@ -297,7 +297,7 @@ public sealed class SecureBootTests
         CollectionAssert.AreEqual(expectedMicrosoft, actualMicrosoft);
 
         FirmwareCertificate platformKey = after.Certificates.Single(certificate => !certificate.OfficialMicrosoft);
-        StringAssert.Contains(platformKey.Name, "Xeon V3 Control 2 Platform Key");
+        StringAssert.Contains(platformKey.Name, "XeonV3Control2 Platform Key");
         Assert.IsFalse(platformKey.TestKey);
         Assert.IsTrue(platformKey.StrongPublicKey);
         Assert.AreEqual(CertificateSignatureAlgorithmStatus.Strong, platformKey.SignatureAlgorithmStatus);
