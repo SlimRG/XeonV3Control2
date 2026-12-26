@@ -492,7 +492,7 @@ public sealed class UiSourceContractTests
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Localization", "ru-RU.json");
         string source = File.ReadAllText(path);
 
-        StringAssert.Contains(source, "\"SecureBootSummary\": \"SecureBoot\"");
+        StringAssert.Contains(source, "\"SecureBootSummary\": \"Secure Boot\"");
     }
 
     [TestMethod]
@@ -591,15 +591,22 @@ public sealed class UiSourceContractTests
         string main = File.ReadAllText(mainPath);
         StringAssert.Contains(main, "ShowFirmwareImageIdentity();");
         StringAssert.Contains(main, "FirmwareImageIdentity identity = activeImage?.FirmwareIdentity ?? FirmwareImageIdentity.Empty;");
-        StringAssert.Contains(main, "Card(Results, text[\"BiosInformation\"])");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosManufacturer)");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosVersion)");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosReleaseDate)");
-        StringAssert.Contains(main, "Card(Results, text[\"SystemBoard\"])");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardManufacturer)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardName)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardVersion)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardSerialNumber)");
+        StringAssert.Contains(main, "CreateCard(text[\"BiosInformation\"], out StackPanel bios)");
+        StringAssert.Contains(main, "IdentityValue(identity.BiosManufacturer, false, false)");
+        StringAssert.Contains(main, "IdentityValue(identity.BiosVersion, identity.BiosMessageUnreadable, false)");
+        StringAssert.Contains(main, "IdentityReleaseDate(identity)");
+        StringAssert.Contains(main, "CreateCard(text[\"SystemBoard\"], out StackPanel board)");
+        StringAssert.Contains(main, "identity.BoardManufacturer,");
+        StringAssert.Contains(main, "identity.BoardName,");
+        StringAssert.Contains(main, "identity.BoardVersion,");
+        StringAssert.Contains(main, "IdentityValue(identity.BoardSerialNumber, false, true)");
+        StringAssert.Contains(main, "IdentityImageScope");
+        StringAssert.Contains(main, "ApplyIdentityCardsLayout();");
+        StringAssert.Contains(main, "useTwoColumnIdentityCards");
+        StringAssert.Contains(main, "LayoutIdentityCardsTwoColumnMinWidth");
+        StringAssert.Contains(main, "FirmwareImageIdentity.TryParseBiosReleaseDate(identity.BiosReleaseDate, out DateOnly date)");
+        StringAssert.Contains(main, "date.ToString(\"D\", text.Culture)");
+        Assert.IsFalse(main.Contains("IdentityValue(identity.BiosReleaseDate)", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("SystemFirmwareIdentity", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("SystemFirmwareIdentityReader", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("PreferSystemIdentity", StringComparison.Ordinal));
@@ -612,6 +619,66 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(imageReader, "$FID");
         StringAssert.Contains(imageReader, "firmware-board-identities.json");
         Assert.IsFalse(imageReader.Contains("DllImport", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void AnalysisPageSurfacesCompactStatusWarningsAndReadableIdentityDetails()
+    {
+        string main = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        string app = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "App.xaml"));
+
+        int statusSummary = main.IndexOf(
+            "Results.Children.Add(BuildAnalysisStatusSummary(secureBootReport, image.UefiDrivers));",
+            StringComparison.Ordinal);
+        int summaryCard = main.IndexOf(
+            "var summary = Card(Results, text[\"Summary\"]);",
+            StringComparison.Ordinal);
+        Assert.IsTrue(statusSummary >= 0 && summaryCard > statusSummary,
+            "The compact warning summary must precede the image information card.");
+        StringAssert.Contains(main,
+            "BuildSecureBootNotices(secureBootReport, includeMissingCertificates: false, includeUpdateBlocked: false)");
+        StringAssert.Contains(main, "AnalysisSecureBootWarningsFormat");
+        StringAssert.Contains(main, "AnalysisSecureBootErrorsFormat");
+        StringAssert.Contains(main, "AnalysisSecureBootErrorsAndWarningsFormat");
+        StringAssert.Contains(main, "AnalysisUefiNoKnownIssues");
+        StringAssert.Contains(main, "AnalysisUefiAttentionFormat");
+        StringAssert.Contains(main, "AnalysisUefiIncomplete");
+        StringAssert.Contains(main, "AnalysisUefiNoDrivers");
+        StringAssert.Contains(main, "UiGlyphs.StatusWarning");
+        StringAssert.Contains(main, "UiGlyphs.StatusError");
+        StringAssert.Contains(main, "UiGlyphs.StatusSuccess");
+        StringAssert.Contains(main, "UiGlyphs.StatusInfo");
+
+        StringAssert.Contains(main, "AddSha256Row(summary, image.Sha256);");
+        StringAssert.Contains(main, "UiResourceKeys.MonospaceTextBlockStyle");
+        StringAssert.Contains(main, "if (!Clipboard.SetContentWithOptions(package, null))");
+        StringAssert.Contains(main, "ShowStatus(text[\"Error\"], text[\"Sha256CopyFailed\"], InfoBarSeverity.Error);");
+        StringAssert.Contains(main, "if (StatusBar.IsOpen && NoticeMessage(StatusBar) == text[\"Sha256CopyFailed\"])");
+        StringAssert.Contains(main, "text[\"Sha256Copy\"]");
+        StringAssert.Contains(main, "text[\"Sha256Copied\"]");
+        StringAssert.Contains(main,
+            "Width = new GridLength(UiResources.Get<double>(UiResourceKeys.LayoutRowLabelWidth))");
+        Assert.IsFalse(main.Contains("LayoutRowLabelMaxWidth", StringComparison.Ordinal));
+
+        StringAssert.Contains(app, "x:Key=\"LayoutRowLabelWidth\">160</x:Double>");
+        StringAssert.Contains(app, "x:Key=\"LayoutIdentityCardsTwoColumnMinWidth\">900</x:Double>");
+        StringAssert.Contains(app, "x:Key=\"StatusSummarySuccessBorderStyle\"");
+        StringAssert.Contains(app, "x:Key=\"StatusSummaryWarningBorderStyle\"");
+        StringAssert.Contains(app, "x:Key=\"StatusSummaryErrorBorderStyle\"");
+        StringAssert.Contains(app,
+            "Value=\"{ThemeResource SystemFillColorSuccessBrush}\"");
+        StringAssert.Contains(app, "x:Key=\"InfoBarSuccessSeverityBackgroundBrush\"");
+        StringAssert.Contains(app, "Color=\"{ThemeResource CardBackgroundFillColorDefault}\"");
+        StringAssert.Contains(main,
+            "Grid.SetRow(boardIdentityCard, useTwoColumnIdentityCards ? 0 : 1);");
+        StringAssert.Contains(main,
+            "Grid.SetColumn(boardIdentityCard, useTwoColumnIdentityCards ? 1 : 0);");
+        StringAssert.Contains(main, "text[\"IdentityNotPresent\"]");
+        StringAssert.Contains(main, "text[\"IdentityNotSpecified\"]");
+        StringAssert.Contains(main, "text[\"IdentityReadError\"]");
+        StringAssert.Contains(main, "text[\"IdentityUnrecognizedValueFormat\"]");
     }
 
     [TestMethod]
@@ -1008,10 +1075,20 @@ public sealed class UiSourceContractTests
         foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
                      xaml, @"<NavigationViewItem\.Icon>\s*<FontIcon Glyph=""([^""]+)"""))
         {
-            glyphs.Add(match.Groups[1].Value);
+            glyphs.Add("font:" + match.Groups[1].Value);
+        }
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                     xaml,
+                     @"<NavigationViewItem\.Icon>\s*<PathIcon\b[^>]*\bData=""([^""]+)""",
+                     System.Text.RegularExpressions.RegexOptions.Singleline))
+        {
+            glyphs.Add("path:" + match.Groups[1].Value);
         }
 
         Assert.AreEqual(11, glyphs.Count);
+        Assert.AreEqual(8, glyphs.Count(item => item.StartsWith("font:", StringComparison.Ordinal)));
+        Assert.AreEqual(3, glyphs.Count(item => item.StartsWith("path:", StringComparison.Ordinal)),
+            "Drivers, RAM and Intel ME use recognizable vector icons.");
         Assert.AreEqual(glyphs.Count, glyphs.Distinct(StringComparer.Ordinal).Count(),
             "Every navigation item needs a unique semantic glyph.");
     }

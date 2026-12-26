@@ -73,6 +73,7 @@ internal static class UiResourceKeys
     internal const string LayoutContentMaxWidth = "LayoutContentMaxWidth";
     internal const string LayoutMediumBreakpoint = "LayoutMediumBreakpoint";
     internal const string LayoutActionCardsTwoColumnMinWidth = "LayoutActionCardsTwoColumnMinWidth";
+    internal const string LayoutIdentityCardsTwoColumnMinWidth = "LayoutIdentityCardsTwoColumnMinWidth";
     internal const string LayoutContentPaddingNarrow = "LayoutContentPaddingNarrow";
     internal const string LayoutContentPaddingMedium = "LayoutContentPaddingMedium";
     internal const string LayoutContentPaddingWide = "LayoutContentPaddingWide";
@@ -99,7 +100,19 @@ internal static class UiResourceKeys
     internal const string LayoutNoticeSpacing = "LayoutNoticeSpacing";
     internal const string LayoutNoticeStackSpacing = "LayoutNoticeStackSpacing";
     internal const string LayoutRowColumnSpacing = "LayoutRowColumnSpacing";
-    internal const string LayoutRowLabelMaxWidth = "LayoutRowLabelMaxWidth";
+    internal const string LayoutRowLabelWidth = "LayoutRowLabelWidth";
+    internal const string LayoutSummaryColumnSpacing = "LayoutSummaryColumnSpacing";
+    internal const string LayoutSummaryPadding = "LayoutSummaryPadding";
+    internal const string LayoutMonospaceFontFamily = "LayoutMonospaceFontFamily";
+    internal const string MonospaceTextBlockStyle = "MonospaceTextBlockStyle";
+    internal const string StatusSummarySuccessBorderStyle = "StatusSummarySuccessBorderStyle";
+    internal const string StatusSummaryWarningBorderStyle = "StatusSummaryWarningBorderStyle";
+    internal const string StatusSummaryErrorBorderStyle = "StatusSummaryErrorBorderStyle";
+    internal const string StatusSummaryInformationalBorderStyle = "StatusSummaryInformationalBorderStyle";
+    internal const string StatusSummarySuccessGlyphStyle = "StatusSummarySuccessGlyphStyle";
+    internal const string StatusSummaryWarningGlyphStyle = "StatusSummaryWarningGlyphStyle";
+    internal const string StatusSummaryErrorGlyphStyle = "StatusSummaryErrorGlyphStyle";
+    internal const string StatusSummaryInformationalGlyphStyle = "StatusSummaryInformationalGlyphStyle";
     internal const string LayoutSecondaryTextOpacity = "LayoutSecondaryTextOpacity";
     internal const string LayoutCardCornerRadius = "LayoutCardCornerRadius";
     internal const string LayoutInlineIconSpacing = "LayoutInlineIconSpacing";
@@ -109,6 +122,8 @@ internal static class UiResourceKeys
     internal const string LayoutMetricValueFontSize = "LayoutMetricValueFontSize";
     internal const string LayoutMetricCaptionOpacity = "LayoutMetricCaptionOpacity";
     internal const string LayoutCertificateListSpacing = "LayoutCertificateListSpacing";
+    internal const string LayoutCardContentSpacing = "LayoutCardContentSpacing";
+    internal const string LayoutHintTextOpacity = "LayoutHintTextOpacity";
     internal const string LayoutCertificateItemSpacing = "LayoutCertificateItemSpacing";
     internal const string LayoutCertificateItemPadding = "LayoutCertificateItemPadding";
     internal const string LayoutCertificateItemBorderThickness = "LayoutCertificateItemBorderThickness";
@@ -147,6 +162,12 @@ internal static class UiGlyphs
     internal const string Search = "\uE721";
     internal const string Audio = "\uE767";
     internal const string SaveKey = "\uE74E";
+    internal const string CheckMark = "\uE73E";
+    internal const string Copy = "\uE8C8";
+    internal const string StatusSuccess = "\uF13E";
+    internal const string StatusWarning = "\uF13C";
+    internal const string StatusError = "\uF13D";
+    internal const string StatusInfo = "\uF13F";
 }
 
 

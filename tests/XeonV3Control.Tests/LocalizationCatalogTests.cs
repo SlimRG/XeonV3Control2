@@ -17,6 +17,19 @@ public sealed class LocalizationCatalogTests
     }
 
     [TestMethod]
+    [DataRow("en-US", "System BIOS")]
+    [DataRow("ru-RU", "Системный BIOS")]
+    [DataRow("uk-UA", "Системний BIOS")]
+    [DataRow("zh-CN", "系统 BIOS")]
+    public void AnalysisAndIdentityTerminologyUsesAgreedUserFacingCopy(string culture, string sourceSystemName)
+    {
+        var catalog = new LocalizationCatalog(culture);
+        Assert.AreEqual("Secure Boot", catalog["SecureBootSummary"], culture);
+        Assert.AreEqual(sourceSystemName, catalog["SourceSystemName"], culture);
+        StringAssert.Contains(catalog["IdentityImageScope"], "BIOS", culture);
+    }
+
+    [TestMethod]
     public void LocalizationCatalogResolvesEveryNetCultureWithoutMissingKeys()
     {
         var baseline = new LocalizationCatalog(LocalizationCatalog.DefaultCulture);

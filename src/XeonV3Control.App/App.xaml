@@ -9,6 +9,11 @@
                 <controls:XamlControlsResources />
             </ResourceDictionary.MergedDictionaries>
 
+            <!-- WinUI's success InfoBar uses an olive success-background token in the dark theme.
+                 Keep the neutral card surface and let the semantic success colour live on the
+                 severity icon (and on the compact status panels below). -->
+            <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="{ThemeResource CardBackgroundFillColorDefault}" />
+
             <!-- Layout tokens. Measurements follow the Windows 4-epx grid unless they are type-ramp values. -->
             <x:Double x:Key="LayoutContentMaxWidth">1280</x:Double>
             <x:Double x:Key="LayoutNavigationOpenPaneLength">240</x:Double>
@@ -17,6 +22,7 @@
             <x:Double x:Key="LayoutWideBreakpoint">1008</x:Double>
             <!-- Internal content breakpoints are based on the NavigationView viewport, not the outer window. -->
             <x:Double x:Key="LayoutActionCardsTwoColumnMinWidth">1120</x:Double>
+            <x:Double x:Key="LayoutIdentityCardsTwoColumnMinWidth">900</x:Double>
             <x:Double x:Key="LayoutPaneCaptionFontSize">12</x:Double>
             <x:Double x:Key="LayoutCardIconFontSize">28</x:Double>
             <x:Double x:Key="LayoutEmptyIconFontSize">40</x:Double>
@@ -33,7 +39,10 @@
             <x:Double x:Key="LayoutNoticeSpacing">4</x:Double>
             <x:Double x:Key="LayoutNoticeStackSpacing">8</x:Double>
             <x:Double x:Key="LayoutRowColumnSpacing">16</x:Double>
-            <x:Double x:Key="LayoutRowLabelMaxWidth">160</x:Double>
+            <x:Double x:Key="LayoutRowLabelWidth">160</x:Double>
+            <x:Double x:Key="LayoutSummaryColumnSpacing">12</x:Double>
+            <Thickness x:Key="LayoutSummaryPadding">16,12</Thickness>
+            <FontFamily x:Key="LayoutMonospaceFontFamily">Cascadia Mono, Consolas</FontFamily>
             <x:Double x:Key="LayoutInlineIconSpacing">8</x:Double>
             <x:Double x:Key="LayoutInlineIconFontSize">16</x:Double>
             <x:Double x:Key="LayoutSecureBootMetricsColumnSpacing">28</x:Double>
@@ -88,6 +97,47 @@
                 <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorTertiaryBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="{StaticResource LayoutCardBorderThickness}" />
+            </Style>
+            <Style x:Key="MonospaceTextBlockStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource LayoutMonospaceFontFamily}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="IsTextSelectionEnabled" Value="True" />
+            </Style>
+            <!-- Compact status panels keep the theme surface neutral and use the system semantic
+                 colour on the border and icon instead of WinUI's olive success fill. -->
+            <Style x:Key="StatusSummaryBorderStyle" TargetType="Border">
+                <Setter Property="Padding" Value="{StaticResource LayoutSummaryPadding}" />
+                <Setter Property="CornerRadius" Value="{StaticResource LayoutCardCornerRadius}" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="{StaticResource LayoutCardBorderThickness}" />
+            </Style>
+            <Style x:Key="StatusSummarySuccessBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+            </Style>
+            <Style x:Key="StatusSummaryWarningBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="StatusSummaryErrorBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="StatusSummaryInformationalBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="StatusSummarySuccessGlyphStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{ThemeResource SymbolThemeFontFamily}" />
+                <Setter Property="FontSize" Value="{StaticResource LayoutInlineIconFontSize}" />
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+                <Setter Property="VerticalAlignment" Value="Top" />
+                <Setter Property="Margin" Value="0,1,0,0" />
+            </Style>
+            <Style x:Key="StatusSummaryWarningGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="StatusSummaryErrorGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="StatusSummaryInformationalGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
             </Style>
             <!-- Driver cards keep ThemeResource references in XAML. Do not resolve these brushes in code:
                  a resolved Brush is a theme snapshot and does not follow RequestedTheme changes. -->

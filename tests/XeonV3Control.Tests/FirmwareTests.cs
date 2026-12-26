@@ -83,6 +83,13 @@ public sealed class FirmwareTests
         Assert.AreEqual("American Megatrends, Inc.", image.FirmwareIdentity.BiosManufacturer);
         Assert.AreEqual("X9F8P Ver:003", image.FirmwareIdentity.BiosVersion);
         Assert.AreEqual("09/06/2022", image.FirmwareIdentity.BiosReleaseDate);
+        Assert.IsTrue(image.FirmwareIdentity.BiosMessagePresent);
+        Assert.IsFalse(image.FirmwareIdentity.BiosMessageUnreadable);
+        Assert.IsFalse(image.FirmwareIdentity.BiosReleaseDateUnreadable);
+        Assert.IsTrue(image.FirmwareIdentity.BoardMatched);
+        Assert.IsFalse(image.FirmwareIdentity.BoardCatalogUnavailable);
+        Assert.IsTrue(FirmwareImageIdentity.TryParseBiosReleaseDate("09/06/2022", out DateOnly releaseDate));
+        Assert.AreEqual(new DateOnly(2022, 9, 6), releaseDate);
         Assert.AreEqual("Huananzhi", image.FirmwareIdentity.BoardManufacturer);
         Assert.AreEqual("X99-F8D Plus", image.FirmwareIdentity.BoardName);
         Assert.IsNull(image.FirmwareIdentity.BoardVersion);
@@ -96,6 +103,31 @@ public sealed class FirmwareTests
         Assert.AreEqual(new IntelEnginePartition("FTPR", null, 0x21000, 0x20000),
             image.IntelEngineFirmware.Partitions.Single(partition => partition.Name == "FTPR"));
         AssertSps3ModuleInventory(image.IntelEngineFirmware);
+    }
+
+    [TestMethod]
+    public void FirmwareIdentityDistinguishesUnreadableAndUnrecognizedBiosFields()
+    {
+        byte[] invalidDate = Encoding.ASCII.GetBytes("BIOS Message: X9F8P 13/45/2022\0");
+        FirmwareImageIdentity invalid = FirmwareImageIdentityInspector.Inspect(invalidDate);
+        Assert.IsTrue(invalid.BiosMessagePresent);
+        Assert.IsFalse(invalid.BiosMessageUnreadable);
+        Assert.IsTrue(invalid.BiosReleaseDateUnreadable);
+        Assert.AreEqual("X9F8P", invalid.BiosVersion);
+        Assert.AreEqual("13/45/2022", invalid.BiosReleaseDate);
+
+        byte[] unreadable = [.. Encoding.ASCII.GetBytes("BIOS Message: "), 0xFF, 0x00];
+        FirmwareImageIdentity unreadableIdentity = FirmwareImageIdentityInspector.Inspect(unreadable);
+        Assert.IsTrue(unreadableIdentity.BiosMessagePresent);
+        Assert.IsTrue(unreadableIdentity.BiosMessageUnreadable);
+        Assert.IsNull(unreadableIdentity.BiosVersion);
+        Assert.IsNull(unreadableIdentity.BiosReleaseDate);
+
+        FirmwareImageIdentity missing = FirmwareImageIdentityInspector.Inspect(
+            Encoding.ASCII.GetBytes("no identity markers here"));
+        Assert.IsFalse(missing.BiosMessagePresent);
+        Assert.IsFalse(missing.BiosMessageUnreadable);
+        Assert.IsFalse(missing.BiosReleaseDateUnreadable);
     }
 
     [TestMethod]

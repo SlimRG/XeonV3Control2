@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -17,6 +18,29 @@ public sealed record FirmwareImageIdentity(
     string? BoardSerialNumber)
 {
     public static FirmwareImageIdentity Empty { get; } = new(null, null, null, null, null, null, null);
+
+    /// <summary>True when a BIOS Message marker was found in the image.</summary>
+    public bool BiosMessagePresent { get; init; }
+
+    /// <summary>True when a BIOS Message marker exists but its payload could not be decoded as ASCII.</summary>
+    public bool BiosMessageUnreadable { get; init; }
+
+    /// <summary>True when a date-shaped token was found in the BIOS Message but is not a valid calendar date.</summary>
+    public bool BiosReleaseDateUnreadable { get; init; }
+
+    /// <summary>True when the embedded board identity catalog could not be loaded.</summary>
+    public bool BoardCatalogUnavailable { get; init; }
+
+    /// <summary>True when the image BIOS identifier matched a known board identity entry.</summary>
+    public bool BoardMatched { get; init; }
+
+    public static bool TryParseBiosReleaseDate(string? value, out DateOnly date) =>
+        DateOnly.TryParseExact(
+            value,
+            "MM/dd/yyyy",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out date);
 }
 
 internal static class FirmwareImageIdentityInspector
@@ -41,13 +65,15 @@ internal static class FirmwareImageIdentityInspector
             return FirmwareImageIdentity.Empty;
         }
 
-        string? biosMessage = TryReadAsciiValue(source, BiosMessageMarker, MaximumAsciiFieldBytes);
+        string? biosMessage = TryReadAsciiValue(source, BiosMessageMarker, MaximumAsciiFieldBytes, out bool biosMessageMarkerFound);
+        bool biosMessageUnreadable = biosMessageMarkerFound && string.IsNullOrWhiteSpace(biosMessage);
         string? biosVersion = null;
         string? biosReleaseDate = null;
         string? biosId = null;
+        bool biosReleaseDateUnreadable = false;
         if (!string.IsNullOrWhiteSpace(biosMessage))
         {
-            ParseBiosMessage(biosMessage, out biosVersion, out biosReleaseDate);
+            ParseBiosMessage(biosMessage, out biosVersion, out biosReleaseDate, out biosReleaseDateUnreadable);
             biosId = FirstToken(biosVersion);
         }
         biosId ??= TryReadFidBiosId(source);
@@ -60,7 +86,14 @@ internal static class FirmwareImageIdentityInspector
             board?.Manufacturer,
             board?.Name,
             board?.Version,
-            null);
+            null)
+        {
+            BiosMessagePresent = biosMessageMarkerFound,
+            BiosMessageUnreadable = biosMessageUnreadable,
+            BiosReleaseDateUnreadable = biosReleaseDateUnreadable,
+            BoardCatalogUnavailable = BoardCatalog.IsUnavailable,
+            BoardMatched = board is not null
+        };
     }
 
     private static string? DetectVendor(ReadOnlySpan<byte> source)
@@ -75,13 +108,19 @@ internal static class FirmwareImageIdentityInspector
         return null;
     }
 
-    private static string? TryReadAsciiValue(ReadOnlySpan<byte> source, ReadOnlySpan<byte> marker, int maximumBytes)
+    private static string? TryReadAsciiValue(
+        ReadOnlySpan<byte> source,
+        ReadOnlySpan<byte> marker,
+        int maximumBytes,
+        out bool markerFound)
     {
+        markerFound = false;
         int markerOffset = source.IndexOf(marker);
         if (markerOffset < 0)
         {
             return null;
         }
+        markerFound = true;
 
         int start = checked(markerOffset + marker.Length);
         while (start < source.Length && source[start] == (byte)' ')
@@ -103,10 +142,15 @@ internal static class FirmwareImageIdentityInspector
         return end == start ? null : Encoding.ASCII.GetString(source[start..end]).Trim();
     }
 
-    private static void ParseBiosMessage(string message, out string? version, out string? date)
+    private static void ParseBiosMessage(
+        string message,
+        out string? version,
+        out string? date,
+        out bool dateUnreadable)
     {
         version = null;
         date = null;
+        dateUnreadable = false;
         for (int index = 0; index <= message.Length - 10; index++)
         {
             if (!LooksLikeDate(message, index))
@@ -115,6 +159,7 @@ internal static class FirmwareImageIdentityInspector
             }
 
             date = message.Substring(index, 10);
+            dateUnreadable = !FirmwareImageIdentity.TryParseBiosReleaseDate(date, out _);
             string prefix = message[..index].Trim();
             version = string.IsNullOrWhiteSpace(prefix) ? null : prefix;
             return;
@@ -193,7 +238,13 @@ internal sealed class FirmwareBoardIdentityCatalog
 {
     private readonly IReadOnlyList<FirmwareBoardIdentityEntry> boards;
 
-    private FirmwareBoardIdentityCatalog(IReadOnlyList<FirmwareBoardIdentityEntry> boards) => this.boards = boards;
+    private FirmwareBoardIdentityCatalog(IReadOnlyList<FirmwareBoardIdentityEntry> boards, bool isUnavailable = false)
+    {
+        this.boards = boards;
+        IsUnavailable = isUnavailable;
+    }
+
+    internal bool IsUnavailable { get; }
 
     internal static FirmwareBoardIdentityCatalog LoadOrEmpty()
     {
@@ -203,11 +254,11 @@ internal sealed class FirmwareBoardIdentityCatalog
         }
         catch (InvalidDataException)
         {
-            return new([]);
+            return new([], isUnavailable: true);
         }
         catch (JsonException)
         {
-            return new([]);
+            return new([], isUnavailable: true);
         }
     }
 

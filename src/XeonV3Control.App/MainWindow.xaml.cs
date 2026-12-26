@@ -44,6 +44,10 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<WorkspacePage, double> pageScrollOffsets = [];
     private WorkspacePage currentPage = WorkspacePage.Source;
     private WorkspacePage pageBeforeSettings = WorkspacePage.Source;
+    private Grid? identityCardsGrid;
+    private Border? biosIdentityCard;
+    private Border? boardIdentityCard;
+    private bool useTwoColumnIdentityCards;
 
     private enum WorkspacePage
     {
@@ -663,6 +667,17 @@ public sealed partial class MainWindow : Window
                 throw new IOException("Responsive analysis navigation failed.");
             }
 
+            await Task.Delay(UiDesign.AdaptiveLayoutSettleMilliseconds);
+            Root.UpdateLayout();
+            Grid narrowIdentityCards = VerifyAnalysisIdentityCards(wide: false);
+            // Align the top card with the viewport so both stacked cards fit if there is room.
+            double identityTop = narrowIdentityCards.TransformToVisual(ContentPanel)
+                .TransformPoint(new Windows.Foundation.Point()).Y;
+            ContentScroller.ChangeView(null, Math.Clamp(identityTop, 0d, ContentScroller.ScrollableHeight), null, true);
+            string analysisNarrow = Path.Combine(smokeDirectory, "analysis-narrow.png");
+            File.WriteAllBytes(analysisNarrow, []);
+            await UiSmoke.CaptureAsync(Root, analysisNarrow);
+
             ResizeWindow(UiDesign.DefaultWindowSize);
             await Task.Delay(UiDesign.AdaptiveLayoutSettleMilliseconds);
             Root.UpdateLayout();
@@ -671,6 +686,12 @@ public sealed partial class MainWindow : Window
             {
                 throw new IOException("Expanded navigation did not restore the current file label.");
             }
+            VerifyAnalysisIdentityCards(wide: true);
+            ContentScroller.ChangeView(null, 0d, null, true);
+            string analysisTop = Path.Combine(smokeDirectory, "analysis-top.png");
+            File.WriteAllBytes(analysisTop, []);
+            await UiSmoke.CaptureAsync(Root, analysisTop);
+
             ContentScroller.ChangeView(null, UiDesign.SmokeScrollOffset, null, true);
             string loaded = Path.Combine(smokeDirectory, "loaded.png");
             File.WriteAllBytes(loaded, []);
@@ -687,6 +708,18 @@ public sealed partial class MainWindow : Window
         {
             Close();
         }
+    }
+
+    private Grid VerifyAnalysisIdentityCards(bool wide)
+    {
+        if (identityCardsGrid is not Grid grid || biosIdentityCard is not Border bios || boardIdentityCard is not Border board ||
+            Grid.GetRow(bios) != 0 || Grid.GetColumn(bios) != 0 ||
+            Grid.GetRow(board) != (wide ? 0 : 1) || Grid.GetColumn(board) != (wide ? 1 : 0))
+        {
+            throw new IOException($"Analysis identity card grid positions are invalid (wide={wide}).");
+        }
+
+        return grid;
     }
 
     private void AppTitleBarPaneToggleRequested(TitleBar sender, object args)
@@ -837,6 +870,32 @@ public sealed partial class MainWindow : Window
             : new GridLength(0);
         Grid.SetRow(SystemCard, layout.UseTwoColumnActions ? 0 : 1);
         Grid.SetColumn(SystemCard, layout.UseTwoColumnActions ? 1 : 0);
+        useTwoColumnIdentityCards = layout.ContentWidth >=
+            UiResources.Get<double>(UiResourceKeys.LayoutIdentityCardsTwoColumnMinWidth);
+        ApplyIdentityCardsLayout();
+    }
+
+    private void ApplyIdentityCardsLayout()
+    {
+        if (identityCardsGrid is null || biosIdentityCard is null || boardIdentityCard is null)
+        {
+            return;
+        }
+
+        identityCardsGrid.ColumnSpacing = useTwoColumnIdentityCards
+            ? UiResources.Get<double>(UiResourceKeys.LayoutRowColumnSpacing)
+            : 0;
+        identityCardsGrid.RowSpacing = useTwoColumnIdentityCards
+            ? 0
+            : UiResources.Get<double>(UiResourceKeys.LayoutStackedActionSpacing);
+        identityCardsGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+        identityCardsGrid.ColumnDefinitions[1].Width = useTwoColumnIdentityCards
+            ? new GridLength(1, GridUnitType.Star)
+            : new GridLength(0);
+        Grid.SetRow(biosIdentityCard, 0);
+        Grid.SetColumn(biosIdentityCard, 0);
+        Grid.SetRow(boardIdentityCard, useTwoColumnIdentityCards ? 0 : 1);
+        Grid.SetColumn(boardIdentityCard, useTwoColumnIdentityCards ? 1 : 0);
     }
 
     private void ShowSecureBootPage(object sender, RoutedEventArgs e) => NavigateTo(WorkspacePage.SecureBoot);
@@ -1042,6 +1101,9 @@ public sealed partial class MainWindow : Window
         activePackageEntry = null;
         pageScrollOffsets.Clear();
         Results.Children.Clear();
+        identityCardsGrid = null;
+        biosIdentityCard = null;
+        boardIdentityCard = null;
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
         ReBarResults.Children.Clear();
@@ -1971,6 +2033,9 @@ public sealed partial class MainWindow : Window
 
         BiosImage image = activeImage;
         Results.Children.Clear();
+        identityCardsGrid = null;
+        biosIdentityCard = null;
+        boardIdentityCard = null;
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
         ReBarResults.Children.Clear();
@@ -1989,6 +2054,9 @@ public sealed partial class MainWindow : Window
         SaveNoticeBar.IsOpen = false;
         RamNoticeBar.IsOpen = false;
 
+        SecureBootReport secureBootReport = image.ManagedSecureBoot ?? image.SecureBoot;
+        Results.Children.Add(BuildAnalysisStatusSummary(secureBootReport, image.UefiDrivers));
+
         var summary = Card(Results, text["Summary"]);
         AddRow(summary, text["Source"], ImageSourceDisplayName(activeSource.Value));
         if (activeSource == ImageSourceKind.File ||
@@ -2003,7 +2071,7 @@ public sealed partial class MainWindow : Window
         AddRow(summary, text["Size"], string.Format(text.Culture, text["ByteSizeFormat"],
             image.Size, image.Size / (double)UiDesign.BytesPerMebibyte));
         AddRow(summary, text["Format"], text[image.Kind.ToString()]);
-        AddRow(summary, text["Sha256"], image.Sha256);
+        AddSha256Row(summary, image.Sha256);
 
         ShowFirmwareImageIdentity();
 
@@ -2032,7 +2100,6 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        SecureBootReport secureBootReport = image.ManagedSecureBoot ?? image.SecureBoot;
         ShowSecureBootOverview(secureBootReport);
         ShowDriverOverview(image.UefiDrivers);
         ShowTurboBoostOverview(image);
@@ -2091,28 +2158,312 @@ public sealed partial class MainWindow : Window
         ShowTurboBoostDetails(image);
     }
 
+    private Border BuildAnalysisStatusSummary(SecureBootReport secureBootReport, UefiDriverReport driverReport)
+    {
+        IReadOnlyList<SecureBootNoticeItem> secureBootNotices =
+            BuildSecureBootNotices(secureBootReport, includeMissingCertificates: false, includeUpdateBlocked: false);
+        int secureBootErrors = secureBootNotices.Count(notice => notice.Severity == InfoBarSeverity.Error);
+        int secureBootWarnings = secureBootNotices.Count(notice => notice.Severity == InfoBarSeverity.Warning);
+        bool secureBootUnknown = secureBootReport.Certificates.Count == 0;
+
+        int vulnerable = driverReport.Drivers.Count(driver =>
+            driver.SecurityStatus == UefiDriverSecurityStatus.KnownVulnerable);
+        int review = driverReport.Drivers.Count(driver =>
+            driver.SecurityStatus == UefiDriverSecurityStatus.ReviewRecommended);
+        int unknown = driverReport.Drivers.Count(driver =>
+            driver.SecurityStatus == UefiDriverSecurityStatus.Unknown);
+        int driverAttention = vulnerable + review + unknown;
+
+        InfoBarSeverity severity;
+        string title;
+        if (secureBootErrors > 0 || vulnerable > 0)
+        {
+            severity = InfoBarSeverity.Error;
+            title = text["AnalysisIssuesFoundTitle"];
+        }
+        else if (secureBootWarnings > 0 || driverAttention > 0 || driverReport.Incomplete)
+        {
+            severity = InfoBarSeverity.Warning;
+            title = text["AnalysisWarningsFoundTitle"];
+        }
+        else if (secureBootUnknown || driverReport.Drivers.Count == 0)
+        {
+            severity = InfoBarSeverity.Informational;
+            title = text["AnalysisIncompleteTitle"];
+        }
+        else
+        {
+            severity = InfoBarSeverity.Success;
+            title = text["AnalysisNoWarningsTitle"];
+        }
+
+        string secureBootSummary;
+        if (secureBootErrors > 0 && secureBootWarnings > 0)
+        {
+            secureBootSummary = string.Format(
+                text.Culture,
+                text["AnalysisSecureBootErrorsAndWarningsFormat"],
+                secureBootErrors,
+                secureBootWarnings);
+        }
+        else if (secureBootErrors > 0)
+        {
+            secureBootSummary = string.Format(
+                text.Culture,
+                text["AnalysisSecureBootErrorsFormat"],
+                secureBootErrors);
+        }
+        else if (secureBootWarnings > 0)
+        {
+            secureBootSummary = string.Format(
+                text.Culture,
+                text["AnalysisSecureBootWarningsFormat"],
+                secureBootWarnings);
+        }
+        else
+        {
+            secureBootSummary = secureBootUnknown
+                ? text["AnalysisSecureBootUnknown"]
+                : text["AnalysisSecureBootNoWarnings"];
+        }
+
+        var summaries = new List<string> { secureBootSummary };
+        if (driverAttention > 0)
+        {
+            summaries.Add(string.Format(
+                text.Culture,
+                text["AnalysisUefiAttentionFormat"],
+                driverAttention));
+        }
+        else if (!driverReport.Incomplete)
+        {
+            summaries.Add(driverReport.Drivers.Count == 0
+                ? text["AnalysisUefiNoDrivers"]
+                : text["AnalysisUefiNoKnownIssues"]);
+        }
+        if (driverReport.Incomplete)
+        {
+            summaries.Add(text["AnalysisUefiIncomplete"]);
+        }
+
+        (string borderStyleKey, string glyphStyleKey, string glyph) = severity switch
+        {
+            InfoBarSeverity.Error => (
+                UiResourceKeys.StatusSummaryErrorBorderStyle,
+                UiResourceKeys.StatusSummaryErrorGlyphStyle,
+                UiGlyphs.StatusError),
+            InfoBarSeverity.Warning => (
+                UiResourceKeys.StatusSummaryWarningBorderStyle,
+                UiResourceKeys.StatusSummaryWarningGlyphStyle,
+                UiGlyphs.StatusWarning),
+            InfoBarSeverity.Success => (
+                UiResourceKeys.StatusSummarySuccessBorderStyle,
+                UiResourceKeys.StatusSummarySuccessGlyphStyle,
+                UiGlyphs.StatusSuccess),
+            _ => (
+                UiResourceKeys.StatusSummaryInformationalBorderStyle,
+                UiResourceKeys.StatusSummaryInformationalGlyphStyle,
+                UiGlyphs.StatusInfo)
+        };
+
+        var lines = new StackPanel
+        {
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutNoticeSpacing)
+        };
+        lines.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true
+        });
+        foreach (string summary in summaries)
+        {
+            lines.Children.Add(Label(summary));
+        }
+
+        var layout = new Grid
+        {
+            ColumnSpacing = UiResources.Get<double>(UiResourceKeys.LayoutSummaryColumnSpacing)
+        };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            Style = UiResources.Get<Style>(glyphStyleKey)
+        });
+        Grid.SetColumn(lines, 1);
+        layout.Children.Add(lines);
+
+        var panel = new Border
+        {
+            Style = UiResources.Get<Style>(borderStyleKey),
+            Child = layout
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+            panel,
+            string.Join(Environment.NewLine, summaries.Prepend(title)));
+        return panel;
+    }
+
     private void ShowFirmwareImageIdentity()
     {
         FirmwareImageIdentity identity = activeImage?.FirmwareIdentity ?? FirmwareImageIdentity.Empty;
 
-        var bios = Card(Results, text["BiosInformation"]);
-        AddRow(bios, text["Manufacturer"], IdentityValue(identity.BiosManufacturer));
-        AddRow(bios, text["Version"], IdentityValue(identity.BiosVersion));
-        AddRow(bios, text["ReleaseDate"], IdentityValue(identity.BiosReleaseDate));
+        var section = new StackPanel
+        {
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCardContentSpacing)
+        };
+        section.Children.Add(IdentityScopeNote());
 
-        var board = Card(Results, text["SystemBoard"]);
-        AddRow(board, text["Manufacturer"], IdentityValue(identity.BoardManufacturer));
-        AddRow(board, text["Name"], IdentityValue(identity.BoardName));
-        AddRow(board, text["Version"], IdentityValue(identity.BoardVersion));
-        AddRow(board, text["SerialNumber"], IdentityValue(identity.BoardSerialNumber));
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        Border biosCard = CreateCard(text["BiosInformation"], out StackPanel bios);
+        AddRow(bios, text["Manufacturer"], IdentityValue(identity.BiosManufacturer, false, false));
+        AddRow(bios, text["Version"], IdentityValue(identity.BiosVersion, identity.BiosMessageUnreadable, false));
+        AddRow(bios, text["ReleaseDate"], IdentityReleaseDate(identity));
+
+        Border boardCard = CreateCard(text["SystemBoard"], out StackPanel board);
+        AddRow(board, text["Manufacturer"], IdentityValue(
+            identity.BoardManufacturer,
+            identity.BoardCatalogUnavailable,
+            identity.BoardMatched));
+        AddRow(board, text["Name"], IdentityValue(
+            identity.BoardName,
+            identity.BoardCatalogUnavailable,
+            identity.BoardMatched));
+        AddRow(board, text["Version"], IdentityValue(
+            identity.BoardVersion,
+            identity.BoardCatalogUnavailable,
+            identity.BoardMatched));
+        AddRow(board, text["SerialNumber"], IdentityValue(identity.BoardSerialNumber, false, true));
+
+        grid.Children.Add(biosCard);
+        grid.Children.Add(boardCard);
+        section.Children.Add(grid);
+        Results.Children.Add(section);
+
+        identityCardsGrid = grid;
+        biosIdentityCard = biosCard;
+        boardIdentityCard = boardCard;
+        ApplyIdentityCardsLayout();
     }
 
-    private string IdentityValue(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? text["NotAvailable"] : value;
-
-    private static StackPanel Card(StackPanel host, string title)
+    private FrameworkElement IdentityScopeNote()
     {
-        var panel = new StackPanel { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutDynamicCardSpacing) };
+        var note = new Grid
+        {
+            ColumnSpacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
+        };
+        note.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        note.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        note.Children.Add(new FontIcon
+        {
+            Glyph = UiGlyphs.StatusInfo,
+            FontSize = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconFontSize),
+            Margin = new Thickness(0, 2, 0, 0),
+            Opacity = UiResources.Get<double>(UiResourceKeys.LayoutHintTextOpacity),
+            VerticalAlignment = VerticalAlignment.Top
+        });
+        var body = Label(text["IdentityImageScope"]);
+        body.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
+        Grid.SetColumn(body, 1);
+        note.Children.Add(body);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(note, text["IdentityImageScope"]);
+        return note;
+    }
+
+    private void AddSha256Row(StackPanel panel, string sha256)
+    {
+        var value = new StackPanel
+        {
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
+        };
+        value.Children.Add(new TextBlock
+        {
+            Text = sha256,
+            Style = UiResources.Get<Style>(UiResourceKeys.MonospaceTextBlockStyle)
+        });
+
+        var copyButton = new Button
+        {
+            Content = IconText(UiGlyphs.Copy, text["Sha256Copy"]),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Tag = sha256
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyButton, text["Sha256Copy"]);
+        ToolTipService.SetToolTip(copyButton, text["Sha256Copy"]);
+        copyButton.Click += CopySha256;
+        value.Children.Add(copyButton);
+        panel.Children.Add(CreateRow(text["Sha256"], value));
+    }
+
+    private void CopySha256(object sender, RoutedEventArgs args)
+    {
+        _ = args;
+        if (sender is not Button { Tag: string sha256 } button)
+        {
+            return;
+        }
+
+        var package = new DataPackage();
+        package.SetText(sha256);
+        if (!Clipboard.SetContentWithOptions(package, null))
+        {
+            button.Content = IconText(UiGlyphs.Copy, text["Sha256Copy"]);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, text["Sha256Copy"]);
+            ShowStatus(text["Error"], text["Sha256CopyFailed"], InfoBarSeverity.Error);
+            return;
+        }
+
+        if (StatusBar.IsOpen && NoticeMessage(StatusBar) == text["Sha256CopyFailed"])
+        {
+            StatusBar.IsOpen = false;
+        }
+
+        button.Content = IconText(UiGlyphs.CheckMark, text["Sha256Copied"]);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, text["Sha256Copied"]);
+    }
+
+    private string IdentityValue(string? value, bool readError, bool notSpecified)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            return value;
+        }
+        if (readError)
+        {
+            return text["IdentityReadError"];
+        }
+        return notSpecified ? text["IdentityNotSpecified"] : text["IdentityNotPresent"];
+    }
+
+    private string IdentityReleaseDate(FirmwareImageIdentity identity)
+    {
+        if (!string.IsNullOrWhiteSpace(identity.BiosReleaseDate))
+        {
+            return FirmwareImageIdentity.TryParseBiosReleaseDate(identity.BiosReleaseDate, out DateOnly date)
+                ? date.ToString("D", text.Culture)
+                : string.Format(
+                    text.Culture,
+                    text["IdentityUnrecognizedValueFormat"],
+                    identity.BiosReleaseDate);
+        }
+        if (identity.BiosMessageUnreadable)
+        {
+            return text["IdentityReadError"];
+        }
+        return identity.BiosMessagePresent ? text["IdentityNotSpecified"] : text["IdentityNotPresent"];
+    }
+
+    private static Border CreateCard(string title, out StackPanel panel)
+    {
+        panel = new StackPanel { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutDynamicCardSpacing) };
         panel.Children.Add(new TextBlock
         {
             Text = title,
@@ -2120,12 +2471,16 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap
         });
 
-        var border = new Border
+        return new Border
         {
             Style = UiResources.Get<Style>(UiResourceKeys.CardBorderStyle),
             Child = panel
         };
-        host.Children.Add(border);
+    }
+
+    private static StackPanel Card(StackPanel host, string title)
+    {
+        host.Children.Add(CreateCard(title, out StackPanel panel));
         return panel;
     }
 
@@ -2189,21 +2544,21 @@ public sealed partial class MainWindow : Window
     private static void AddRow(StackPanel panel, string name, string value) =>
         panel.Children.Add(CreateRow(name, value));
 
-    private static Grid CreateRow(string name, string value)
+    private static Grid CreateRow(string name, string value) => CreateRow(name, Label(value));
+
+    private static Grid CreateRow(string name, FrameworkElement value)
     {
         var row = new Grid { ColumnSpacing = UiResources.Get<double>(UiResourceKeys.LayoutRowColumnSpacing) };
         row.ColumnDefinitions.Add(new ColumnDefinition
         {
-            Width = GridLength.Auto,
-            MaxWidth = UiResources.Get<double>(UiResourceKeys.LayoutRowLabelMaxWidth)
+            Width = new GridLength(UiResources.Get<double>(UiResourceKeys.LayoutRowLabelWidth))
         });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var title = Label(name);
         title.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
-        var body = Label(value);
-        Grid.SetColumn(body, 1);
+        Grid.SetColumn(value, 1);
         row.Children.Add(title);
-        row.Children.Add(body);
+        row.Children.Add(value);
         return row;
     }
 
