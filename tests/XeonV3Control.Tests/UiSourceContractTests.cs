@@ -1056,6 +1056,8 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(xaml, "Glyph=\"&#xE7C3;\"");
         StringAssert.Contains(xaml, "Glyph=\"&#xE710;\"");
         StringAssert.Contains(xaml, "LayoutEmptyBadgeGlyphFontSize");
+        StringAssert.Contains(xaml, "ControlFillColorDefaultBrush");
+        Assert.IsFalse(xaml.Contains("TextOnAccentFillColorPrimaryBrush", StringComparison.Ordinal));
 
         string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
         StringAssert.Contains(code, "DropHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;");
@@ -1063,7 +1065,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(code, "ModificationGroupSeparator.Visibility = imageNavigationVisibility;");
 
         string app = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml"));
-        StringAssert.Contains(app, "SolidBackgroundFillColorSecondaryBrush");
+        StringAssert.Contains(app, "SolidBackgroundFillColorTertiaryBrush");
         StringAssert.Contains(app, "ControlStrokeColorDefaultBrush");
     }
 }

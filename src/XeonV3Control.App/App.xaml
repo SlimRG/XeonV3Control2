@@ -83,9 +83,9 @@
             <Style x:Key="CardBorderStyle" TargetType="Border">
                 <Setter Property="Padding" Value="{StaticResource LayoutCardPadding}" />
                 <Setter Property="CornerRadius" Value="{StaticResource LayoutCardCornerRadius}" />
-                <!-- Secondary solid surface sits one step darker than Mica in both themes,
-                     and the standard control stroke defines the card edge on dark surfaces. -->
-                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorSecondaryBrush}" />
+                <!-- Tertiary solid surface is an intermediate step between the Mica workspace and
+                     the darker base, and the standard control stroke defines the card edge. -->
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorTertiaryBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="{StaticResource LayoutCardBorderThickness}" />
             </Style>

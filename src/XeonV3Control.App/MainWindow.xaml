@@ -306,13 +306,15 @@
                                             CornerRadius="10"
                                             HorizontalAlignment="Right"
                                             VerticalAlignment="Bottom"
-                                            Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
                                             <FontIcon
                                                 Glyph="&#xE710;"
                                                 HorizontalAlignment="Center"
                                                 VerticalAlignment="Center"
                                                 FontSize="{StaticResource LayoutEmptyBadgeGlyphFontSize}"
-                                                Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Border>
                                     </Grid>
                                     <TextBlock
