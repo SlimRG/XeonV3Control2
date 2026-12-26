@@ -9,7 +9,9 @@ public sealed record FirmwareRegionFlashResult(
     FlashRegionKind Region,
     int ChangedSectors,
     int WrittenBytes,
-    string RegionSha256);
+    string RegionSha256,
+    IntelEngineIdentity? CapturedIdentity = null,
+    string? LiveEngineSha256 = null);
 
 public sealed record LiveIntelEngineFirmwareReport(
     uint RegionStart,
@@ -373,6 +375,17 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             throw new InvalidDataException(TpmBiosRepairReason.EngineVersionUnsupported);
         }
 
+        // Capture the board identities from the live region before the donor replaces it and
+        // patch them back into the donor, so the MAC address, serial number and ME/SPS
+        // identity survive the Engine write. Best-effort and fail-closed: a donor without a
+        // recognizable identity is written unchanged.
+        IntelEngineIdentity? capturedIdentity = IntelEngineIdentityInspector.Capture(currentEngine);
+        string liveEngineSha256 = Convert.ToHexString(SHA256.HashData(currentEngine));
+        if (capturedIdentity is not null)
+        {
+            IntelEngineIdentityInspector.Restore(targetEngine, capturedIdentity);
+        }
+
         var changed = new List<int>();
         for (int offset = 0; offset < engineLength; offset += SectorBytes)
         {
@@ -389,7 +402,9 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 FlashRegionKind.ME,
                 0,
                 0,
-                Convert.ToHexString(SHA256.HashData(targetEngine)));
+                Convert.ToHexString(SHA256.HashData(targetEngine)),
+                capturedIdentity,
+                liveEngineSha256);
         }
 
         EnsureChangedSectorsWritable(engineStart, changed, protectionSnapshot.ProtectedRanges);
@@ -455,7 +470,9 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             FlashRegionKind.ME,
             changed.Count,
             changed.Count * SectorBytes,
-            Convert.ToHexString(SHA256.HashData(final)));
+            Convert.ToHexString(SHA256.HashData(final)),
+            capturedIdentity,
+            liveEngineSha256);
     }
 
     private void EnableBiosWriteAccess(byte initial, out bool biosWeModified)

@@ -950,4 +950,46 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(source.Contains("\"uk-UA\"", StringComparison.Ordinal));
         Assert.IsFalse(source.Contains("\"zh-CN\"", StringComparison.Ordinal));
     }
+
+    [TestMethod]
+    public void ShellMirrorsTheContentTreeForRightToLeftLanguages()
+    {
+        string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
+        string main = File.ReadAllText(mainPath);
+
+        // The whole content tree hangs under Root, so mirroring Root.FlowDirection
+        // mirrors NavigationView, tables and directional glyphs with it.
+        StringAssert.Contains(main, "Root.FlowDirection = text.IsRightToLeft");
+        StringAssert.Contains(main, "Microsoft.UI.Xaml.FlowDirection.RightToLeft");
+        StringAssert.Contains(main, "Microsoft.UI.Xaml.FlowDirection.LeftToRight");
+    }
+
+    [TestMethod]
+    public void SecureBootRepairOffersThePlatformKeyPrivateKeyForSaving()
+    {
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SecureBootView.cs");
+        string view = File.ReadAllText(viewPath);
+        StringAssert.Contains(view, "platformKeyPrivateKey = await SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)");
+        StringAssert.Contains(view, "SavePlatformKeyPrivateKey");
+        StringAssert.Contains(view, "SystemFileSaveDialog.PickFile");
+        StringAssert.Contains(view, "PemEncoding.Write(\"PRIVATE KEY\", platformKeyPrivateKey)");
+
+        string updaterPath = RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "SecureBoot", "SecureBootImageUpdater.cs");
+        string updater = File.ReadAllText(updaterPath);
+        StringAssert.Contains(updater, "key.ExportPkcs8PrivateKey()");
+        StringAssert.Contains(updater, "out byte[]? platformKeyPrivateKey");
+    }
+
+    [TestMethod]
+    public void EngineFlashCapturesAndRestoresBoardIdentity()
+    {
+        string path = RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Platform", "Spi", "X99SpiFlasher.cs");
+        string source = File.ReadAllText(path);
+        StringAssert.Contains(source, "IntelEngineIdentityInspector.Capture(currentEngine)");
+        StringAssert.Contains(source, "IntelEngineIdentityInspector.Restore(targetEngine, capturedIdentity)");
+        StringAssert.Contains(source, "LiveEngineSha256");
+        StringAssert.Contains(source, "IntelEngineIdentity? CapturedIdentity = null");
+    }
 }

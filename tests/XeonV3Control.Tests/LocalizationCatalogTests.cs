@@ -89,4 +89,21 @@ public sealed class LocalizationCatalogTests
                 $"Terminology drift for {lang}:{key} = \"{value}\".");
         }
     }
+
+    [TestMethod]
+    public void ShippedCatalogsAreLeftToRightAndRtlMechanismFollowsCulture()
+    {
+        foreach (string culture in LocalizationCatalog.SupportedCultures)
+        {
+            var catalog = new LocalizationCatalog(culture);
+            Assert.IsFalse(catalog.IsRightToLeft, $"{culture} should be left-to-right.");
+        }
+
+        // The property mirrors CultureInfo.TextInfo.IsRightToLeft, so the "all Windows
+        // languages" migration gets mirroring for free once an RTL catalog is added.
+        Assert.IsTrue(new CultureInfo("ar-SA", false).TextInfo.IsRightToLeft);
+        Assert.IsTrue(new CultureInfo("he-IL", false).TextInfo.IsRightToLeft);
+        Assert.IsTrue(new CultureInfo("fa-IR", false).TextInfo.IsRightToLeft);
+        Assert.IsTrue(new CultureInfo("ur-PK", false).TextInfo.IsRightToLeft);
+    }
 }

@@ -13,16 +13,20 @@ public static class SecureBootImageUpdater
     private static readonly byte[] MicrosoftOwner = EfiSignatureDatabaseSpecification.MicrosoftCertificateOwner.ToByteArray();
     private static readonly byte[] s_applicationOwner = EfiSignatureDatabaseSpecification.XeonV3ControlCertificateOwner.ToByteArray();
 
-    public static async Task UpdateFileAsync(string source, string destination, CancellationToken token = default)
+    public static async Task<byte[]?> UpdateFileAsync(string source, string destination, CancellationToken token = default)
     {
         byte[] original = await FirmwareMutationFileIo.ReadImageAsync(source, token);
-        await WriteNewImageAsync(destination, Update(original, token), token);
+        byte[] updated = Update(original, token, out byte[]? privateKey);
+        await WriteNewImageAsync(destination, updated, token);
+        return privateKey;
     }
 
-    public static async Task UpdateFileAsync(BiosImage source, string destination, CancellationToken token = default)
+    public static async Task<byte[]?> UpdateFileAsync(BiosImage source, string destination, CancellationToken token = default)
     {
         byte[] original = await BiosImageLoader.ReadVerifiedBytesAsync(source, token);
-        await WriteNewImageAsync(destination, Update(original, token), token);
+        byte[] updated = Update(original, token, out byte[]? privateKey);
+        await WriteNewImageAsync(destination, updated, token);
+        return privateKey;
     }
 
     /// <summary>
@@ -87,7 +91,15 @@ public static class SecureBootImageUpdater
         }
     }
 
-    public static byte[] Update(ReadOnlySpan<byte> source, CancellationToken token = default)
+    public static byte[] Update(ReadOnlySpan<byte> source, CancellationToken token = default) =>
+        Update(source, token, out _);
+
+    /// <summary>
+    /// Repairs the managed PK/KEK/db stores. When an empty Platform Key store is filled
+    /// with a new self-signed key, <paramref name="platformKeyPrivateKey"/> receives the
+    /// unencrypted PKCS#8 private key so the caller can offer it for persistence.
+    /// </summary>
+    internal static byte[] Update(ReadOnlySpan<byte> source, CancellationToken token, out byte[]? platformKeyPrivateKey)
     {
         byte[] working = source.ToArray();
         BiosImage initial = ValidateSourceImage(working, token);
@@ -99,7 +111,8 @@ public static class SecureBootImageUpdater
             changed = true;
         }
 
-        working = EnsureUsablePlatformKey(working, token, out bool platformKeyChanged);
+        working = EnsureUsablePlatformKey(working, token, out bool platformKeyChanged, out byte[]? privateKey);
+        platformKeyPrivateKey = privateKey;
         changed |= platformKeyChanged;
 
         BiosImage afterPlatformKeyRepair = ValidateSourceImage(working, token);
@@ -657,8 +670,10 @@ public static class SecureBootImageUpdater
     private static byte[] EnsureUsablePlatformKey(
         ReadOnlySpan<byte> source,
         CancellationToken token,
-        out bool changed)
+        out bool changed,
+        out byte[]? privateKey)
     {
+        privateKey = null;
         BiosImage image = ValidateSourceImage(source, token);
         FfsFileLocation[] platformKeys = FindFiles(
             source,
@@ -700,7 +715,8 @@ public static class SecureBootImageUpdater
             return source.ToArray();
         }
 
-        byte[] ownerCertificate = CreatePlatformKeyCertificate();
+        (byte[] ownerCertificate, byte[] generatedPrivateKey) = CreatePlatformKeyCertificate();
+        privateKey = generatedPrivateKey;
         byte[] working = source.ToArray();
         foreach (int volumeStart in emptyVolumes)
         {
@@ -800,7 +816,7 @@ public static class SecureBootImageUpdater
         return result;
     }
 
-    private static byte[] CreatePlatformKeyCertificate()
+    private static (byte[] Certificate, byte[] PrivateKey) CreatePlatformKeyCertificate()
     {
         using RSA key = RSA.Create(SecureBootRepairPolicy.PlatformKeyRsaBits);
         var request = new CertificateRequest(
@@ -815,8 +831,10 @@ public static class SecureBootImageUpdater
         using X509Certificate2 certificate = request.CreateSelfSigned(
             SecureBootRepairPolicy.PlatformKeyNotBeforeUtc,
             SecureBootRepairPolicy.PlatformKeyNotAfterUtc);
-        // Only the public DER certificate is embedded in firmware. The ephemeral private key is disposed here and is never persisted.
-        return certificate.Export(X509ContentType.Cert);
+        // Only the public DER certificate is embedded in firmware. The private key is
+        // exported as unencrypted PKCS#8 so the user can persist it and sign future
+        // KEK/db updates with this Platform Key; without it the scheme is one-way.
+        return (certificate.Export(X509ContentType.Cert), key.ExportPkcs8PrivateKey());
     }
 
     internal static bool IsUsablePlatformKey(FirmwareCertificate certificate) =>

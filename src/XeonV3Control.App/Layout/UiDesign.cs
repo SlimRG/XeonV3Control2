@@ -145,6 +145,7 @@ internal static class UiGlyphs
     internal const string Navigate = "\uE72E";
     internal const string Search = "\uE721";
     internal const string Audio = "\uE767";
+    internal const string SaveKey = "\uE74E";
 }
 
 

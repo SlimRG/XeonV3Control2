@@ -14,6 +14,16 @@ public sealed class LocalizationCatalog
     public static IReadOnlyList<string> SupportedCultures => Cultures;
     public string Language { get; }
     public CultureInfo Culture { get; }
+
+    /// <summary>
+    /// True when the resolved language uses a right-to-left script (Arabic, Hebrew,
+    /// Persian, Urdu, …). The shell mirrors the whole content tree through
+    /// <c>Root.FlowDirection</c>; NavigationView, tables and directional glyphs mirror
+    /// with it and WinUI resolves the font fallback. The four shipped catalogs are LTR,
+    /// so this is forward-looking for the "all Windows languages" migration.
+    /// </summary>
+    public bool IsRightToLeft => Culture.TextInfo.IsRightToLeft;
+
     private readonly Dictionary<string, string> strings;
 
     public LocalizationCatalog(string? culture = null)

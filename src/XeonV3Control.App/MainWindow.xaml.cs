@@ -143,6 +143,9 @@ public sealed partial class MainWindow : Window
 
     private void ApplyLocalization()
     {
+        Root.FlowDirection = text.IsRightToLeft
+            ? Microsoft.UI.Xaml.FlowDirection.RightToLeft
+            : Microsoft.UI.Xaml.FlowDirection.LeftToRight;
         SetNavigationItemText(SourceNavigationItem, text["NavSource"]);
         SetNavigationItemText(AnalysisNavigationItem, text["NavAnalysis"]);
         SetNavigationItemText(SecureBootNavigationItem, text["NavSecureBoot"]);

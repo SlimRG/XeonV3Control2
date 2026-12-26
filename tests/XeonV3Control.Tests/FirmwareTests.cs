@@ -1968,4 +1968,48 @@ public sealed class FirmwareTests
         // An unknown module must be kept.
         Assert.AreEqual(SpsModuleClass.Essential, SpsModuleClassifier.Classify("SOMETHING_NEW"));
     }
+
+    [TestMethod]
+    public void EngineIdentityCaptureRestoreRoundTrip()
+    {
+        // A synthetic live Engine region: erased (FF) filler, a board MAC in the FLR "Gbe"
+        // area (0x30) and an ASCII serial in the PSV area (0x1000).
+        byte[] live = new byte[0x2000];
+        for (int i = 0; i < live.Length; i++) live[i] = 0xFF;
+        byte[] mac = [0xB0, 0x00, 0x11, 0x22, 0x33, 0x44];
+        mac.CopyTo(live, 0x30);
+        byte[] serial = Encoding.ASCII.GetBytes("F8D2696V3");
+        serial.CopyTo(live, 0x1000);
+        live[0x1000 + serial.Length] = 0;
+
+        IntelEngineIdentity? identity = IntelEngineIdentityInspector.Capture(live);
+        Assert.IsNotNull(identity);
+        Assert.AreEqual("B0:00:11:22:33:44", identity!.MacAddress);
+        Assert.AreEqual(0x30, identity.MacOffset);
+        Assert.AreEqual("F8D2696V3", identity.SerialNumber);
+        Assert.AreEqual(0x1000, identity.SerialOffset);
+        Assert.IsTrue(identity.HasIdentity);
+
+        // A donor region with its own (different) identity; Restore patches the board's back.
+        byte[] donor = new byte[0x2000];
+        for (int i = 0; i < donor.Length; i++) donor[i] = 0xFF;
+        byte[] donorMac = [0xB0, 0x00, 0x99, 0x88, 0x77, 0x66];
+        donorMac.CopyTo(donor, 0x30);
+        byte[] donorSerial = Encoding.ASCII.GetBytes("DONOR0001");
+        donorSerial.CopyTo(donor, 0x1000);
+
+        IntelEngineIdentityInspector.Restore(donor, identity);
+
+        CollectionAssert.AreEqual(mac, donor.AsSpan(0x30, 6).ToArray());
+        Assert.AreEqual("F8D2696V3", Encoding.ASCII.GetString(donor.AsSpan(0x1000, serial.Length)));
+    }
+
+    [TestMethod]
+    public void EngineIdentityCaptureFailsClosedOnErasedOrEmptyRegion()
+    {
+        byte[] erased = new byte[0x2000];
+        for (int i = 0; i < erased.Length; i++) erased[i] = 0xFF;
+        Assert.IsNull(IntelEngineIdentityInspector.Capture(erased));
+        Assert.IsNull(IntelEngineIdentityInspector.Capture([]));
+    }
 }

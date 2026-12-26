@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -8,6 +9,13 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    /// <summary>
+    /// PKCS#8 private key of the self-signed Platform Key created by the last Secure Boot
+    /// repair, kept for the session so the user can persist it. Null when the repair did
+    /// not create a new Platform Key.
+    /// </summary>
+    private byte[]? platformKeyPrivateKey;
+
     private static StackPanel IconText(string glyph, string caption)
     {
         var panel = new StackPanel
@@ -281,6 +289,19 @@ public sealed partial class MainWindow
             card.Children.Add(repairButton);
         }
 
+        if (platformKeyPrivateKey is not null)
+        {
+            var saveKeyButton = new Button
+            {
+                Content = IconText(UiGlyphs.SaveKey, text["SecureBootSavePrivateKey"]),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            ToolTipService.SetToolTip(saveKeyButton, text["SecureBootPrivateKeyHint"]);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(saveKeyButton, text["SecureBootSavePrivateKey"]);
+            saveKeyButton.Click += SavePlatformKeyPrivateKey;
+            card.Children.Add(saveKeyButton);
+        }
+
         var list = new StackPanel { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCertificateListSpacing) };
         DateTime now = DateTime.UtcNow;
         foreach (FirmwareCertificate certificate in report.Certificates)
@@ -422,7 +443,7 @@ public sealed partial class MainWindow
             {
                 BiosImage updatedImage = await Task.Run(async () =>
                 {
-                    await SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)
+                    platformKeyPrivateKey = await SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)
                         .ConfigureAwait(false);
                     return await BiosImageLoader.LoadValidatedAsync(target, token)
                         .ConfigureAwait(false);
@@ -438,6 +459,32 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             ShowOperationError(UiOperationKind.UpdatingCertificates, error);
+        }
+    }
+
+
+    private async void SavePlatformKeyPrivateKey(object sender, RoutedEventArgs args)
+    {
+        if (platformKeyPrivateKey is null)
+        {
+            return;
+        }
+        try
+        {
+            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            string? destination = SystemFileSaveDialog.PickFile(
+                hwnd, "platform-key.pem", text["SecureBootPrivateKeyFilter"], ".pem");
+            if (destination is null)
+            {
+                return;
+            }
+            await File.WriteAllTextAsync(destination, PemEncoding.Write("PRIVATE KEY", platformKeyPrivateKey));
+            SetNotice(SecureBootNoticeBar, text["SecureBootPrivateKeySaved"],
+                text["SecureBootPrivateKeySavedMessage"], InfoBarSeverity.Success);
+        }
+        catch (Exception error)
+        {
+            SetNotice(SecureBootNoticeBar, text["Error"], LocalizedErrorMessage(error), InfoBarSeverity.Error);
         }
     }
 

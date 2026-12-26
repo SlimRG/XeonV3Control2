@@ -146,6 +146,14 @@ Harness: `tools/CollectionHarness` (standalone console, not in the solution). Pe
 
 **Consumer X99 (541 unique): 450/531 = 84.7% prepared/opened** — the >80% target is met on the product's target platform. Server/vendor boards (253 unique): 36/78 = 46.2%.
 
+**Denominator for the ">80%" target.** Coverage is counted by **unique SHA-256**: the 992
+files on disk are 794 distinct images, and 930 database records have files. The target is
+measured on the product's target platform — **Consumer X99 = 450/531 = 84.7% of opened images
+prepared**. The whole-collection figures (562/992 files = 56.7%, 486/794 unique = 61.2%) are
+dragged down by the server/vendor class (HPE signed flash, Lenovo UXZ, Intel server firmware),
+which the report classifies as "not applicable" rather than a parse error. The 10/12 S3-PEIM
+point in the old checklist is a 12-image sample, not the collection coverage.
+
 Originals unchanged after the run: **794/794**.
 
 ### Unsupported and partial classes
@@ -191,3 +199,12 @@ The report's "Non-X99 / server boards" section lists per-vendor counts and top f
 | date-version (`.02_07_18_2022` etc.) | 52 | no (HPE, unknown) |
 
 Supported input extensions (`FirmwarePackageLoader.SupportedInputExtensions`): images `.bin .rom .fd .cap .bio .bios .img .dump`; packages `.zip .7z .rar .tar .tgz .tbz .tbz2 .txz .gz .bz2 .xz .zst .lzip .exe`. All are parsed in-process by managed code; no external unpacker is executed.
+
+## Related documentation
+
+- `docs/DRIVER-RESEARCH.md` — ThrottleStop driver, SPI primitives, signed alternatives.
+- `docs/WINDOWS-COMPATIBILITY.md` — the Windows 11 HVCI/VBS/blocklist compatibility matrix.
+- `docs/FLASH-RECOVERY.md` — CH341A / dual-BIOS recovery after a failed flash.
+- `docs/UNDERVOLT.md` — Adaptive Undervolt Tuner (IA Core / CLR Cache / System Agent).
+- `docs/PATCHES.md` — ZIP patch infrastructure and the release transaction.
+- The [Wiki](https://github.com/SlimRG/XeonV3Control2/wiki) — user documentation (EN/RU/UA/ZH).
