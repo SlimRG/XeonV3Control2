@@ -968,12 +968,19 @@ public sealed partial class MainWindow : Window
 
         if (activeImage is BiosImage image && activeSource is ImageSourceKind source)
         {
+            // An UpdatedImage source means the active image was modified in-session and is not
+            // saved/flashed yet: mark it on the status chip and the compact context label, and
+            // turn the dot to the caution colour so unsaved work is unmistakable.
+            bool modified = source is ImageSourceKind.UpdatedImage;
             string displayName = ImageDisplayName(image, source);
+            string suffix = modified ? " · " + text["CurrentImageModified"] : string.Empty;
             string tooltip = source == ImageSourceKind.File ? ActiveFileTooltip(image) : displayName;
-            CurrentFileLabel.Text = displayName;
-            CurrentImageContextLabel.Text = displayName;
+            CurrentFileLabel.Text = displayName + suffix;
+            CurrentImageContextLabel.Text = displayName + suffix;
+            CurrentFileDot.Fill = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
+                modified ? "SystemFillColorCautionBrush" : "AccentTextFillColorPrimaryBrush"];
             UpdateCurrentFileLabelVisibility();
-            ToolTipService.SetToolTip(CurrentFileLabel, tooltip);
+            ToolTipService.SetToolTip(CurrentFileLabel, tooltip + suffix);
             ToolTipService.SetToolTip(CurrentImageContextLabel, tooltip);
         }
         else

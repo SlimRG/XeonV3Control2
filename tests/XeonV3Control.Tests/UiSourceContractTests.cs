@@ -993,4 +993,56 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "LiveEngineSha256");
         StringAssert.Contains(source, "IntelEngineIdentity? CapturedIdentity = null");
     }
+
+    [TestMethod]
+    public void NavigationIsGroupedWithUniqueSemanticGlyphs()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+
+        // Three groups (BIOS work / security / modifications) marked by two separators.
+        Assert.AreEqual(2, xaml.Split("<NavigationViewItemSeparator />").Length - 1);
+
+        var glyphs = new List<string>();
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                     xaml, @"<NavigationViewItem\.Icon>\s*<FontIcon Glyph=""([^""]+)"""))
+        {
+            glyphs.Add(match.Groups[1].Value);
+        }
+
+        Assert.AreEqual(11, glyphs.Count);
+        Assert.AreEqual(glyphs.Count, glyphs.Distinct(StringComparer.Ordinal).Count(),
+            "Every navigation item needs a unique semantic glyph.");
+    }
+
+    [TestMethod]
+    public void CurrentImageStatusChipShowsTheModifiedState()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"CurrentFileDot\"");
+        StringAssert.Contains(xaml, "AccentTextFillColorPrimaryBrush");
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "bool modified = source is ImageSourceKind.UpdatedImage");
+        StringAssert.Contains(code, "CurrentImageModified");
+        StringAssert.Contains(code, "SystemFillColorCautionBrush");
+    }
+
+    [TestMethod]
+    public void DropZoneHighlightsAndSecondaryActionsAreStyled()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "DragLeave=\"SourceDragLeave\"");
+        StringAssert.Contains(xaml, "SecondaryActionButtonStyle");
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "SourcePage.Background = dragDropHighlight");
+        StringAssert.Contains(code, "AccentFillColorDefaultBrush");
+
+        string app = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml"));
+        StringAssert.Contains(app, "SecondaryActionButtonStyle");
+
+        string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SaveView.cs"));
+        StringAssert.Contains(save, "UiResourceKeys.SecondaryActionButtonStyle");
+        StringAssert.Contains(save, "UiResourceKeys.PrimaryActionButtonStyle");
+    }
 }

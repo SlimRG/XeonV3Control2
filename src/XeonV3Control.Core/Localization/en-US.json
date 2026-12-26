@@ -116,6 +116,7 @@
   "SecureBootTitle": "Secure Boot",
   "SecureBootSubtitle": "Detailed Secure Boot certificate information from the selected BIOS image.",
   "DropBiosHere": "Drag a file onto this page.",
+  "CurrentImageModified": "modified",
   "DropReplaceTitle": "Replace the open image?",
   "DropReplaceImage": "A new image was dropped onto the window. Replace the current working copy? Unsaved changes will be lost.",
   "DropSingleFile": "Drop exactly one BIOS image, archive, or EXE package.",

@@ -116,6 +116,7 @@
   "SecureBootTitle": "Secure Boot",
   "SecureBootSubtitle": "Подробная информация о сертификатах Secure Boot внутри выбранного образа BIOS.",
   "DropBiosHere": "Перетащите файл на эту страницу.",
+  "CurrentImageModified": "модифицирован",
   "DropReplaceTitle": "Заменить открытый образ?",
   "DropReplaceImage": "На окно перетащен новый образ. Заменить текущую рабочую копию? Несохранённые изменения будут потеряны.",
   "DropSingleFile": "Перетащите ровно один образ BIOS, архив или EXE-пакет.",

@@ -116,6 +116,7 @@
   "SecureBootTitle": "Secure Boot",
   "SecureBootSubtitle": "所选 BIOS 映像中的 Secure Boot 证书详细信息。",
   "DropBiosHere": "将文件拖到此页面。",
+  "CurrentImageModified": "已修改",
   "DropReplaceTitle": "替换已打开的镜像？",
   "DropReplaceImage": "有新镜像被拖放到窗口。是否替换当前工作副本？未保存的更改将丢失。",
   "DropSingleFile": "请只拖入一个 BIOS 映像、压缩包或 EXE 固件包。",
