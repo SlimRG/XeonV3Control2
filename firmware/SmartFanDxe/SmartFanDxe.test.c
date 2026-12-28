@@ -53,6 +53,22 @@ typedef struct {
 } SCRIPT;
 
 static SCRIPT mScript;
+static int mTplHigh;
+static int mSensorWrites, mSensorWritesWhileHigh;
+static FAN_SENSORS mPublishedSensors;
+
+static EFI_STATUS EFIAPI SetSensorVariable(const CHAR16 *name, const EFI_GUID *guid, uint32_t attributes,
+    size_t size, const void *data)
+{
+    assert(name == mSensorsName && guid == &mSensorsGuid && size == sizeof(FAN_SENSORS));
+    assert(attributes == (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+        EFI_VARIABLE_RUNTIME_ACCESS));
+    if (mTplHigh) ++mSensorWritesWhileHigh;
+    ++mSensorWrites;
+    assert(data != NULL);
+    memcpy(&mPublishedSensors, data, sizeof(mPublishedSensors));
+    return EFI_SUCCESS;
+}
 
 static EFI_STATUS EFIAPI SaveWrite(const S3_SAVE_STATE *self, size_t opcode, ...)
 {
@@ -77,6 +93,7 @@ static EFI_TPL EFIAPI Raise(EFI_TPL tpl)
 {
     assert(tpl == TPL_HIGH_LEVEL);
     ++mScript.TplRaised;
+    mTplHigh = 1;
     return 8; // TPL_CALLBACK
 }
 
@@ -85,6 +102,7 @@ static void EFIAPI Restore(EFI_TPL tpl)
     assert(tpl == 8);
     ++mScript.TplRestored;
     mScript.RestoredBeforeWrite = mScript.Count == 0;
+    mTplHigh = 0;
 }
 
 static void Init(void)
@@ -92,11 +110,14 @@ static void Init(void)
     memset(mSio, 0, sizeof(mSio));
     memset(mRegisters, 0, sizeof(mRegisters));
     memset(&mScript, 0, sizeof(mScript));
+    memset(&mPublishedSensors, 0, sizeof(mPublishedSensors));
     mSioConfig = mMonitorAccess = mSensorReads = 0;
     mIndex = 0x14;
     mBank = 3;
     mHbacs = 1;
     mScript.Fail = SIZE_MAX;
+    mTplHigh = 0;
+    mSensorWrites = mSensorWritesWhileHigh = 0;
     // Logical device B at 0xA20 with the monitor enabled.
     mSio[0x20] = 0xc5; mSio[0x21] = 0x62; mSio[0x07] = 0x04;
     mSio[0x30] = 1; mSio[0x60] = 0x0a; mSio[0x61] = 0x20;
@@ -225,10 +246,23 @@ static void TestRejectedChannels(void)
     assert(Find(0xae, 1) < Find(BankSelect, CpuFan));
 }
 
+static void TestSensorsPublishedOutsideTplHigh(void)
+{
+    Init();
+    EFI_RUNTIME_SERVICES runtime = {.SetVariable = SetSensorVariable};
+    mRuntime = &runtime;
+    Prepare();
+    assert(mSensorWrites == 1 && mSensorWritesWhileHigh == 0 && mTplHigh == 0);
+    assert(mPublishedSensors.Magic == FAN_SENSORS_MAGIC && mPublishedSensors.Version == FanSensorsVersion);
+    assert(mPublishedSensors.Valid == 1);
+    mRuntime = NULL;
+}
+
 int main(void)
 {
     TestBothFans();
     TestRejectedHardware();
     TestRejectedChannels();
+    TestSensorsPublishedOutsideTplHigh();
     return 0;
 }

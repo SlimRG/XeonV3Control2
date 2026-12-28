@@ -164,9 +164,8 @@ static int SaveBank(const S3_SAVE_STATE *script, uint8_t number, const BANK *ban
     return 1;
 }
 
-static void PublishSensors(void)
+static FAN_SENSORS ReadSensors(void)
 {
-    if (mRuntime == NULL || mRuntime->SetVariable == NULL) return;
     FAN_SENSORS sensors = {.Magic = FAN_SENSORS_MAGIC, .Version = FanSensorsVersion};
     SelectBank(0);
     sensors.System = (int8_t)ReadRegister(Monitor, 0x27);
@@ -185,9 +184,15 @@ static void PublishSensors(void)
     sensors.SysTach = (uint16_t)(sysTachHigh << 5 | (sysTachLow & 0x1F));
     sensors.CpuTach = (uint16_t)(cpuTachHigh << 5 | (cpuTachLow & 0x1F));
     sensors.Valid = 1;
+    return sensors;
+}
+
+static void PublishSensors(const FAN_SENSORS *sensors)
+{
+    if (mRuntime == NULL || mRuntime->SetVariable == NULL || sensors == NULL) return;
     mRuntime->SetVariable(mSensorsName, &mSensorsGuid,
         EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
-        sizeof(sensors), &sensors);
+        sizeof(*sensors), sensors);
 }
 
 static void PrepareResume(EFI_BOOT_SERVICES *boot, const S3_SAVE_STATE *script)
@@ -195,8 +200,10 @@ static void PrepareResume(EFI_BOOT_SERVICES *boot, const S3_SAVE_STATE *script)
     // Index and data are separate port accesses, so serialize the whole read
     // phase. Platform SMIs can still interleave; the TPL only stops boot events.
     EFI_TPL tpl = boot->RaiseTPL(TPL_HIGH_LEVEL);
-    int cpuActive = 0, sysActive = 0;
+    int cpuActive = 0, sysActive = 0, haveSensors = 0;
+    int wantSensors = mRuntime != NULL && mRuntime->SetVariable != NULL;
     uint8_t sysMode = 0, reading = 0;
+    FAN_SENSORS sensors;
     BANK peci, cpu, sys;
     if (HasActiveMonitor()) {
         uint8_t index = ReadPort(Monitor);
@@ -211,13 +218,18 @@ static void PrepareResume(EFI_BOOT_SERVICES *boot, const S3_SAVE_STATE *script)
                 cpuActive = !(rpm & 2) && ReadFan(&cpu, CpuFan, agents);
                 sysActive = !(rpm & 1) && sysMode <= 1 && ReadFan(&sys, SysFan, agents);
             }
-            PublishSensors();
+            if (wantSensors) {
+                sensors = ReadSensors();
+                haveSensors = 1;
+            }
         }
         // Restore the live bank/index selection; this is unrelated to the script below.
         SelectBank(bank);
         WritePort(Monitor, index);
     }
     boot->RestoreTPL(tpl);
+    // Runtime variable services must not be called at TPL_HIGH_LEVEL.
+    if (haveSensors) PublishSensors(&sensors);
     if (!cpuActive && !sysActive) return;
 
     // A configured curve replaces the recorded bank values for the S3 restore.

@@ -15,6 +15,8 @@ struct PEI_SERVICES {
     EFI_STATUS (EFIAPI *LocatePpi)(PEI, const EFI_GUID *, size_t, void **, void **);
     void *NotifyPpi;
     EFI_STATUS (EFIAPI *GetBootMode)(PEI, uint32_t *);
+    void *SetBootMode;
+    EFI_STATUS (EFIAPI *GetHobList)(PEI, void **);
 };
 
 struct PEI_MP {
@@ -37,8 +39,8 @@ static const EFI_GUID mMpGuid = {0xEE16160A, 0xE8BE, 0x47A6, {0x82,0x0A,0xC6,0x9
 
 #ifndef TURBO_UNLOCK_TEST
 _Static_assert(sizeof(void *) == 4 && sizeof(EFI_STATUS) == 4, "IA32 only");
-_Static_assert(offsetof(PEI_SERVICES, LocatePpi) == 32 && offsetof(PEI_SERVICES, GetBootMode) == 40,
-               "PI PEI Services ABI");
+_Static_assert(offsetof(PEI_SERVICES, LocatePpi) == 32 && offsetof(PEI_SERVICES, GetBootMode) == 40 &&
+               offsetof(PEI_SERVICES, GetHobList) == 48, "PI PEI Services ABI");
 _Static_assert(offsetof(PEI_MP, StartupThisAP) == 12 && offsetof(PEI_MP, WhoAmI) == 24 &&
                offsetof(EFI_PROCESSOR_INFORMATION, Package) == 12, "PI MP Services PPI ABI");
 #endif

@@ -16,6 +16,7 @@
 
         <TitleBar
             x:Name="AppTitleBar"
+            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
             IsPaneToggleButtonVisible="True"
             PaneToggleRequested="AppTitleBarPaneToggleRequested">
             <TitleBar.IconSource>
@@ -40,20 +41,74 @@
             ItemInvoked="ShellNavigationItemInvoked"
             DisplayModeChanged="ShellNavigationDisplayModeChanged">
 
+            <NavigationView.Resources>
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <!-- Use an opaque system surface so selection remains readable over Mica. -->
+                        <ResourceDictionary x:Key="Default">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SolidBackgroundFillColorQuarternaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="TextFillColorDisabledBrush" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Light">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SolidBackgroundFillColorQuarternaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="TextFillColorDisabledBrush" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="HighContrast">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SystemControlHighlightListLowRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SystemControlHighlightListLowRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SystemControlHighlightListMediumRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SystemControlTransparentRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="SystemControlDisabledBaseMediumLowBrush" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
+            </NavigationView.Resources>
+
+            <!-- Current-image status chip: an accent dot plus the file name, so a loaded
+                 image is unmistakable at a glance. The dot and the label are shown/hidden
+                 together; the label stays the element the layout logic keys on. -->
             <NavigationView.PaneFooter>
-                <TextBlock
-                    x:Name="CurrentFileLabel"
-                    Visibility="Collapsed"
-                    TextWrapping="NoWrap"
-                    TextTrimming="CharacterEllipsis"
-                    HorizontalAlignment="Stretch"
-                    TextAlignment="Center"
-                    FontSize="{StaticResource LayoutPaneCaptionFontSize}"
-                    Opacity="{StaticResource LayoutFileLabelOpacity}"
-                    Margin="{StaticResource LayoutCurrentFileMargin}"
-                    IsTextSelectionEnabled="True" />
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    HorizontalAlignment="Center"
+                    Margin="{StaticResource LayoutCurrentFileMargin}">
+                    <Ellipse
+                        x:Name="CurrentFileDot"
+                        Width="8"
+                        Height="8"
+                        Fill="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed" />
+                    <TextBlock
+                        x:Name="CurrentFileLabel"
+                        Visibility="Collapsed"
+                        TextWrapping="NoWrap"
+                        TextTrimming="CharacterEllipsis"
+                        FontSize="{StaticResource LayoutPaneCaptionFontSize}"
+                        FontWeight="SemiBold"
+                        VerticalAlignment="Center"
+                        IsTextSelectionEnabled="True" />
+                </StackPanel>
             </NavigationView.PaneFooter>
 
+            <!-- Grouped navigation: BIOS work / security / modifications. Each item carries a
+                 unique semantic glyph; separators mark the groups. -->
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="SourceNavigationItem">
                     <NavigationViewItem.Icon>
@@ -65,23 +120,40 @@
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D2;" />
+                        <FontIcon Glyph="&#xE946;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemSeparator x:Name="SecurityGroupSeparator" />
+
                 <NavigationViewItem
                     x:Name="SecureBootNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE72E;" />
+                        <FontIcon Glyph="&#xEA18;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="TpmNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8D7;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <NavigationViewItemSeparator x:Name="ModificationGroupSeparator" />
+
                 <NavigationViewItem
                     x:Name="DriversNavigationItem"
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE950;" />
+                        <PathIcon
+                            Width="16"
+                            Height="16"
+                            Data="F0 M8,1.5 L13.8,4.4 L8,7.3 L2.2,4.4 Z M2.8,5.7 L7.2,7.9 L7.2,13.5 L2.8,11.3 Z M8.8,7.9 L13.2,5.7 L13.2,11.3 L8.8,13.5 Z" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -97,7 +169,29 @@
                     IsEnabled="False"
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9D2;" />
+                        <FontIcon Glyph="&#xE945;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="RamNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <PathIcon
+                            Width="16"
+                            Height="16"
+                            Data="F0 M1.5,4 H14.5 V10.5 H11.5 V12 H10 V10.5 H6 V12 H4.5 V10.5 H1.5 Z M3,5.5 H13 V9 H3 Z M3.75,6.25 H5.5 V8.25 H3.75 Z M7.125,6.25 H8.875 V8.25 H7.125 Z M10.5,6.25 H12.25 V8.25 H10.5 Z" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="IntelMeNavigationItem"
+                    IsEnabled="False"
+                    Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <PathIcon
+                            Width="16"
+                            Height="16"
+                            Data="F0 M4.5,4.5 H11.5 V11.5 H4.5 Z M6,6 H10 V10 H6 Z M7.3,7.3 H8.7 V8.7 H7.3 Z M5.4,1.5 H6.6 V4.2 H5.4 Z M7.4,1.5 H8.6 V4.2 H7.4 Z M9.4,1.5 H10.6 V4.2 H9.4 Z M5.4,11.8 H6.6 V14.5 H5.4 Z M7.4,11.8 H8.6 V14.5 H7.4 Z M9.4,11.8 H10.6 V14.5 H9.4 Z M1.5,5.4 H4.2 V6.6 H1.5 Z M1.5,7.4 H4.2 V8.6 H1.5 Z M1.5,9.4 H4.2 V10.6 H1.5 Z M11.8,5.4 H14.5 V6.6 H11.8 Z M11.8,7.4 H14.5 V8.6 H11.8 Z M11.8,9.4 H14.5 V10.6 H11.8 Z" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -106,22 +200,6 @@
                     Visibility="Collapsed">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE91B;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem
-                    x:Name="IntelMeNavigationItem"
-                    IsEnabled="False"
-                    Visibility="Collapsed">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE950;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem
-                    x:Name="TpmNavigationItem"
-                    IsEnabled="False"
-                    Visibility="Collapsed">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE72E;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem
@@ -170,6 +248,7 @@
                                 Spacing="{StaticResource LayoutPageSpacing}"
                                 Background="Transparent"
                                 DragOver="SourceDragOver"
+                                DragLeave="SourceDragLeave"
                                 Drop="SourceDrop">
                                 <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
                                     <TextBlock x:Name="Heading" Style="{StaticResource PageHeadingTextStyle}" />
@@ -238,7 +317,10 @@
                                                 MinHeight="{StaticResource LayoutHintMinimumHeight}"
                                                 Opacity="{StaticResource LayoutHintTextOpacity}"
                                                 IsTextSelectionEnabled="True" />
-                                            <Button x:Name="ReadButton" Click="ReadSystem" />
+                                            <Button
+                                                x:Name="ReadButton"
+                                                Click="ReadSystem"
+                                                Style="{StaticResource SecondaryActionButtonStyle}" />
                                         </StackPanel>
                                     </Border>
                                 </Grid>
@@ -256,10 +338,33 @@
                                     Spacing="{StaticResource LayoutCardContentSpacing}"
                                     Padding="{StaticResource LayoutEmptyPadding}"
                                     HorizontalAlignment="Center">
-                                    <FontIcon
-                                        Glyph="&#xE7C3;"
-                                        FontSize="{StaticResource LayoutEmptyIconFontSize}"
-                                        Opacity="{StaticResource LayoutEmptyIconOpacity}" />
+                                    <Grid
+                                        HorizontalAlignment="Center"
+                                        Width="56"
+                                        Height="48">
+                                        <FontIcon
+                                            Glyph="&#xE7C3;"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="{StaticResource LayoutEmptyIconFontSize}"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Border
+                                            Width="20"
+                                            Height="20"
+                                            CornerRadius="10"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Bottom"
+                                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <FontIcon
+                                                Glyph="&#xE710;"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="{StaticResource LayoutEmptyBadgeGlyphFontSize}"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </Border>
+                                    </Grid>
                                     <TextBlock
                                         x:Name="EmptyTitle"
                                         Style="{StaticResource SectionTitleTextStyle}"
@@ -376,7 +481,26 @@
                                     <TabViewItem x:Name="TurboPerformanceTab" IsClosable="False">
                                         <StackPanel x:Name="TurboPerformance" Spacing="{StaticResource LayoutResultsSpacing}" />
                                     </TabViewItem>
+                                    <TabViewItem x:Name="TurboDiagnosticsTab" IsClosable="False">
+                                        <StackPanel x:Name="TurboDiagnostics" Spacing="{StaticResource LayoutResultsSpacing}" />
+                                    </TabViewItem>
                                 </TabView>
+                            </StackPanel>
+
+                            <StackPanel
+                                x:Name="RamPage"
+                                Visibility="Collapsed"
+                                Spacing="{StaticResource LayoutPageSpacing}">
+                                <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                    <TextBlock x:Name="RamHeading" Style="{StaticResource PageHeadingTextStyle}" />
+                                    <TextBlock
+                                        x:Name="RamSubtitle"
+                                        TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                                <InfoBar x:Name="RamNoticeBar" IsOpen="False" IsClosable="True" />
+                                <StackPanel x:Name="RamResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
                             <StackPanel
@@ -410,7 +534,7 @@
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         IsTextSelectionEnabled="True" />
                                 </StackPanel>
-                                <InfoBar x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="True" />
+                                <InfoBar x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="False" />
                                 <StackPanel x:Name="IntelMeResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
@@ -480,6 +604,65 @@
                                                 x:Name="ThemeComboBox"
                                                 HorizontalAlignment="Stretch"
                                                 SelectionChanged="ThemeSelectionChanged" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel Spacing="{StaticResource LayoutSectionSpacing}">
+                                        <TextBlock x:Name="UpdatesTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <TextBlock
+                                                x:Name="UpdateCurrentVersionLabel"
+                                                TextWrapping="Wrap"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                IsTextSelectionEnabled="True" />
+                                            <TextBlock
+                                                x:Name="UpdateCurrentVersionValue"
+                                                TextWrapping="Wrap"
+                                                IsTextSelectionEnabled="True" />
+                                        </StackPanel>
+                                        <StackPanel
+                                            Orientation="Horizontal"
+                                            Spacing="{StaticResource LayoutInlineIconSpacing}">
+                                            <Button x:Name="CheckUpdatesButton" Click="CheckUpdatesClicked" />
+                                            <HyperlinkButton
+                                                x:Name="UpdateGitHubLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                        </StackPanel>
+                                        <TextBlock
+                                            x:Name="UpdateStatusText"
+                                            TextWrapping="Wrap"
+                                            IsTextSelectionEnabled="True" />
+                                        <HyperlinkButton
+                                            x:Name="UpdateReleaseLink"
+                                            HorizontalAlignment="Left"
+                                            Visibility="Collapsed" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel Spacing="{StaticResource LayoutSectionSpacing}">
+                                        <TextBlock x:Name="SupportProjectTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <TextBlock
+                                            x:Name="SupportProjectDescription"
+                                            TextWrapping="Wrap"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            IsTextSelectionEnabled="True" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <HyperlinkButton
+                                                x:Name="SupportGitHubLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                            <HyperlinkButton
+                                                x:Name="SupportTelegramContactLink"
+                                                NavigateUri="https://t.me/SlimRG" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="SupportDevelopmentTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <HyperlinkButton
+                                                x:Name="SupportGitHubStarLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                            <HyperlinkButton
+                                                x:Name="SupportTelegramPaidLink"
+                                                NavigateUri="https://t.me/XeonV3Control2" />
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>

@@ -30,7 +30,7 @@ static SETUP_SOURCE SetupRead(EFI_RUNTIME_SERVICES *runtime, SETUP_SETTINGS *set
     *settings = mSetupDefaults;
     SetupImageAppearance(&settings->Values, mImageAppearance.Display, mImageAppearance.Pause);
     if (runtime == NULL || runtime->GetVariable == NULL) return SetupImage;
-    SETUP_SETTINGS current;
+    SETUP_SETTINGS current = {0};
     size_t size = sizeof(current);
     uint32_t attributes = 0;
     EFI_STATUS status = runtime->GetVariable(mSetupName, &mSetupGuid, &attributes, &size, &current);

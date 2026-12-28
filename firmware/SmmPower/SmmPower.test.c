@@ -51,13 +51,17 @@ int main(void)
     smm.NumberOfCpus = 2;
     smm.SmmLocateProtocol = Locate;
     msrStorage[0x606] = 3; // 1/8 W power unit
+    msrStorage[0x610] = ((uint64_t)(300 * 8) << 32) | (250 * 8);
 
     assert(SmmPowerEntry(NULL, &smm) == EFI_SUCCESS);
     assert(registered && registeredInput == TriggerSwSmi);
     assert(OnSoftwareSmi(NULL, NULL, NULL, NULL) == EFI_SUCCESS);
     assert(programmed == 2); // one program per CPU
-    assert((msrStorage[0x610] & 0x7FFF) == 200 * 8);
-    assert(((msrStorage[0x610] >> 32) & 0x7FFF) == 250 * 8);
+    // The configured limits are kept; only the enable bits are forced.
+    assert((msrStorage[0x610] & 0x7FFF) == 250 * 8);
+    assert(((msrStorage[0x610] >> 32) & 0x7FFF) == 300 * 8);
+    assert((msrStorage[0x610] & (UINT64_C(1) << 15)) != 0);
+    assert((msrStorage[0x610] & (UINT64_C(1) << 47)) != 0);
 
     msrStorage[0x610] = UINT64_C(1) << 63; // locked: nothing changes
     assert(OnSoftwareSmi(NULL, NULL, NULL, NULL) == EFI_SUCCESS);

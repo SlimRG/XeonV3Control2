@@ -8,14 +8,15 @@
 
 - `py patches/test_apply_last_zip.py` — тесты инфраструктуры обновлений;
 - `python scripts/Run-Validation.py --native-only` — статическая проверка и все C-регрессии;
+- `python scripts/Run-Validation.py --native-only --verify-resources` или `python scripts/Verify-FirmwareResources.py` — пересборка локальных FFS (`SmartFan`, `TurboCheck`, `TurboUnlock`, `TurboS3Pei`, `TurboS3PeiReloc`) во временном каталоге и побайтовая сверка с встроенными ресурсами; `--rebuild smartfan|check|unlock|s3pei|s3pei-reloc` обновляет встроенные ресурсы;
 - `python scripts/Validate-Static.py` должен завершиться успешно до managed build: он проверяет parity локализаций, XAML, отсутствие boot-logo mutation и операций CMOS, Stage-60 write-surface и ABI PEI/DXE;
 - `dotnet test tests/XeonV3Control.Tests/XeonV3Control.Tests.csproj -c Release` на Windows x64 с SDK из `global.json`;
 - `scripts/Build-Release.ps1` должен собрать ровно один `XeonV3Control2.exe` во временном каталоге и установить его в `publish`. Если Windows блокирует замену, проверенный кандидат сохраняется отдельно с путём в сообщении об ошибке;
 - `scripts/Test-UI.ps1 -Image <known-valid-image>` должен пройти для всех локализаций из embedded resources;
 - страница **Информация о BIOS** должна всегда содержать карточки `BIOS` и `Системная плата`; независимо от источника (файл, полный/частичный SPI dump, BIOS-region dump, модифицированный образ) эти карточки используют только `BiosImage.FirmwareIdentity`, извлечённый из байтов текущего firmware image; Windows SMBIOS/registry не являются fallback или вторым источником истины; board identity допускается только из подтверждённого data-driven BIOS-ID mapping; отсутствующие в образе значения показываются как недоступные;
 - вручную проверить запуск, picker, Drag & Drop, выбор/копирование текста, runtime-переключение темы/языка, повторный запуск экземпляра и создание исправленного Secure Boot-образа;
-- при аппаратном чтении проверить два независимых чтения с одинаковыми scope/region metadata и SHA-256; для `FullSpi` сверить размер с Intel Descriptor component density, для `PartialSpi` проверить явное перечисление недоступных регионов, для `BiosRegion` — явный fallback; после завершения не должно оставаться transient kernel service/driver;
-- запись и стирание flash в текущем продукте отсутствуют; добавлять их можно только отдельным этапом с отдельным security/recovery review.
+- прямая запись SPI существует и ограничена BIOS-region (обычная прошивка) либо точным descriptor-defined Intel Engine region (Engine); Descriptor/GbE/PDR и защиты FRAP/PR0-PR4/BLE/SMM_BWP никогда не изменяются; перед каждым erase повторно проверяются FRAP/PR0-PR4/BLE, FREG-карта, 4 KiB BERASE и актуальность сектора, а отзыв доступа к текущему сектору после erase останавливает следующие FGO с явным статусом частично записанного/стёртого сектора; BIOSWE восстанавливается только если прошивальщик его включал, а сбой восстановления показывается пользователю; live-only vendor boot FV и непрозрачный gap сохраняются и повторно валидируются; raw BIOS-region dump допустим для BIOS-flash, но полный SPI-образ с другим смещением BIOS-region отклоняется; при аппаратном чтении `ReadFirmware` сверяет карту регионов Descriptor с живыми FREG, два независимых чтения должны совпасть по scope/region metadata/SHA-256, `FullSpi` не принимается при `Readable=false` регионе, `PartialSpi` перечисляет недоступные регионы, `BiosRegion` — явный fallback; после завершения не должно оставаться transient kernel service/driver.
+- «Сохранить / прошить» вызывает `FlashBios` только для BIOS region. Отличие SHA-256 регионов Intel ME/SPS между открытым исходником и рабочей копией отображается отдельно; Intel ME/SPS записывается только со страницы Intel ME через `FlashEngineRegion`, после проверки исходника, проверенной полной резервной копии SPI и отдельного подтверждения.
 
 Статический анализ и XML/JSON/XAML parsing не заменяют Windows build/runtime tests.
 
@@ -75,7 +76,7 @@ Pinned DER/SHA-256 identities хранятся в certificate resources, а iden
 
 Используются принципы Microsoft Windows 11 Design principles:
 
-- **Effortless** — безопасный основной сценарий без лишних подтверждений; запись flash не входит в текущий продукт и потребует отдельного контракта подтверждения и восстановления, если когда-либо будет добавлена.
+- **Effortless** — безопасный основной сценарий без лишних подтверждений; прямая запись flash существует и ограничена BIOS-region либо точным descriptor-defined Intel Engine region, с собственным контрактом подтверждения, повторных проверок перед каждым erase и финальной верификацией (подробности — в разделе Release gate выше и в `X99SpiFlasher.cs`).
 - **Calm** — цвет только как семантика состояния/риска; обычный контент нейтральный.
 - **Personal** — System/Light/Dark и язык меняются во время работы и сохраняются без расхождения persisted/UI state.
 - **Familiar** — стандартные WinUI controls, `NavigationView`, `InfoBar`, системные glyphs и стандартный settings item вместо самодельных аналогов.
@@ -128,3 +129,83 @@ Strict PEIM rebasing is intentionally narrower than generic PE rebasing: it is a
 Executor postconditions are fail-closed: re-read/re-analyze exact source SHA before mutation; re-plan the exact transition; verify embedded candidate SHA; reparse the rebuilt FV; require the exact candidate once; preserve unrelated driver semantic identities (offset change allowed only for non-fixed files under `RebuildFirmwareVolume`); preserve TurboBoost modules semantically; preserve all microcodes exactly and preserve `HasXeonE5V3CpuPatch`; preserve image kind/size/regions/FV metadata; write only a new side file and never overwrite an existing destination.
 
 Regression fixtures cover exact RST in-place update, RSTe growth into free FV tail, consumption/regeneration of adjacent PAD, full FV rebuild with a moved ordinary DXE, fail-closed `RequiresRebase` for a PEIM whose relocation cannot be proven, and successful relocation of a synthetic direct IA32 PE32 XIP PEIM with a valid base-relocation block. `tests/8DPV11.bin` already contains exact RST `14.8.0.2377` and must report `UpToDate`.
+
+## Collection coverage (offline harness)
+
+Source: `D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_collection_2026-09-06` — 1373 records in `x99_bios_database.csv`, files present for **930** records, **992 files on disk (7.25 GiB)**: 711 zip, 114 exe, 85 flash, 14 rar, 9 ROM, 3 bin, 3 uxz and others; 22 vendors (ASUS 261, GIGABYTE 173, HPE 137, Lenovo 93, Supermicro 83, MSI 80, MACHINIST 54, Intel 24, HP 22, ASRock 21, HUANANZHI 20, …). Manifests: `bios_manifest.csv`, `bios_paths.json`.
+
+Harness: `tools/CollectionHarness` (standalone console, not in the solution). Per file: open → analyze → S3 detect → TurboBoost prepare → install Unlock DXE (test undervolt profile) → install S3 PEIM → remove S3 PEIM → remove Unlock DXE. Originals are only read; artifacts land in `work/collection-harness/artifacts/<sha>/`; per-file results in `work/collection-harness/results/<sha>.json`; merged report in `work/collection-harness/report.md`. Resumable by content SHA-256; `--workers N` for parallelism; `--report-only` to regenerate the report.
+
+### Run 2026-12-25 (794 unique images, 992 files, 40:35, 12 workers)
+
+| Metric | Unique | % | Files | % |
+| --- | --- | --- | --- | --- |
+| Opened | 609 | 76.7% | 705 | 71.1% |
+| Opened + prepared | 486 | 61.2% | 562 | 56.7% |
+| S3 PEIM installed | 239 | 30.1% | — | — |
+| Full cycle (complete) | 239 | 30.1% | — | — |
+
+**Consumer X99 (541 unique): 450/531 = 84.7% prepared/opened** — the >80% target is met on the product's target platform. Server/vendor boards (253 unique): 36/78 = 46.2%.
+
+**Denominator for the ">80%" target.** Coverage is counted by **unique SHA-256**: the 992
+files on disk are 794 distinct images, and 930 database records have files. The target is
+measured on the product's target platform — **Consumer X99 = 450/531 = 84.7% of opened images
+prepared**. The whole-collection figures (562/992 files = 56.7%, 486/794 unique = 61.2%) are
+dragged down by the server/vendor class (HPE signed flash, Lenovo UXZ, Intel server firmware),
+which the report classifies as "not applicable" rather than a parse error. The 10/12 S3-PEIM
+point in the old checklist is a 12-image sample, not the collection coverage.
+
+Originals unchanged after the run: **794/794**.
+
+### Unsupported and partial classes
+
+| Class | Count | Reason | Decision |
+| --- | --- | --- | --- |
+| HPE `.signed.flash` | 56 | `InvalidVolume` — HPE signed wrapper, raw UEFI inside | HPE format; needs a signed-flash parser or extension acceptance |
+| HPE date-version extensions | 36 | `ImageSize` — outside 1–128 MiB | HPE format; same as above |
+| Lenovo packages | 58 | `PackageUnreadable` — Lenovo UXZ/exe format | Needs investigation; 3 `.uxz` sniff as zip |
+| MACHINIST / HP packages | 17 | `PackageUnreadable` | Needs investigation |
+| Supermicro / ASRock / Dell | 63 | `TurboCheckIncomplete` — analysis incomplete | Product class; TurboCheck driver analysis |
+| GIGABYTE | 56 | `TurboBoostCStateUnsupported` — C-state form not recognized | Product class; AmiCStateDefaultsEditor |
+| Intel server | 5 | `PackageNoBiosImage` | Server format |
+| S3 PEIM module conflict | 183 | `TurboBoostUnlockModuleConflict` at s3-install | Prepared + Unlock installed, but S3 PEIM not installable (no S3 modules or conflict) |
+| Unlock install conflict | 57 | `TurboBoostUnlockModuleConflict` at unlock-install | Prepared, but Unlock DXE install blocked |
+| Unlock no space | 7 | `TurboCheckNoSpace` | Prepared, but no FV space for Unlock |
+| Prepare output invalid | 3 | `TurboBoostCStateOutputInvalid` | Product class |
+
+### Non-X99 / Grantley / Supermax
+
+Server and vendor-board images (HPE 92, Lenovo 70, Supermicro 70, Intel 5, HP 7, Inspur 6, Dell 2, ASRock Rack 1 = 253 unique) are **not** consumer X99. They fail or partially pass for structural reasons, not parse errors:
+
+- **HPE ProLiant** (DL160/DL180/DL360/DL560/ML350 Gen9): `.signed.flash` = raw UEFI with HPE signed wrapper → `InvalidVolume`; date-version extensions → `ImageSize`.
+- **Lenovo System x** (M5): UXZ/exe packages → `PackageUnreadable`; 3 `.uxz` sniff as zip but are not in the supported extension list.
+- **Supermicro X10**: mostly opened (69/70) but 40 blocked at `TurboCheckIncomplete` — server DXE layout.
+- **Intel S2600**: `PackageNoBiosImage` — server firmware format.
+- **Inspur / Dell**: opened but not all prepared.
+
+The report's "Non-X99 / server boards" section lists per-vendor counts and top failure classes. The harness does not apply X99-specific fixes without structural confirmation; the failure reason is the structural evidence.
+
+### Format classification (in-process)
+
+| Extension | Count | In-process |
+| --- | --- | --- |
+| `.zip` | 600 | yes |
+| `.exe` | 76 | yes |
+| `.rar` | 12 | yes |
+| `.rom` | 7 | yes |
+| `.bin` | 3 | yes |
+| `.flash` | 56 | no (raw-uefi inside, extension not accepted) |
+| `.uxz` | 3 | no (sniff as zip) |
+| `.efi` | 1 | no (pe-exe, AFU tool) |
+| date-version (`.02_07_18_2022` etc.) | 52 | no (HPE, unknown) |
+
+Supported input extensions (`FirmwarePackageLoader.SupportedInputExtensions`): images `.bin .rom .fd .cap .bio .bios .img .dump`; packages `.zip .7z .rar .tar .tgz .tbz .tbz2 .txz .gz .bz2 .xz .zst .lzip .exe`. All are parsed in-process by managed code; no external unpacker is executed.
+
+## Related documentation
+
+- `docs/DRIVER-RESEARCH.md` — ThrottleStop driver, SPI primitives, signed alternatives.
+- `docs/WINDOWS-COMPATIBILITY.md` — the Windows 11 HVCI/VBS/blocklist compatibility matrix.
+- `docs/FLASH-RECOVERY.md` — CH341A / dual-BIOS recovery after a failed flash.
+- `docs/UNDERVOLT.md` — Adaptive Undervolt Tuner (IA Core / CLR Cache / System Agent).
+- `docs/PATCHES.md` — ZIP patch infrastructure and the release transaction.
+- The [Wiki](https://github.com/SlimRG/XeonV3Control2/wiki) — user documentation (EN/RU/UA/ZH).

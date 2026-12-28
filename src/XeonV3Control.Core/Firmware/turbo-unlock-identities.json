@@ -670,6 +670,110 @@
     {
       "sha256": "fe17c00938d9ef7bd55c79c604af2ae0a2476eee402a2c9e417bdf01296ba1ec",
       "family": "freecableguy-v3x4"
+    },
+    {
+      "sha256": "0a2fa7b1a0acfc7ab2620804aece6dd0a5465ad9ad073a26b28455660372e5e0",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "14770c6f9aaa0742f49622bfd393b933bc090f7dbd9b286df294340eae81c4fe",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "198e53156169236d12a616af858f44c95fba12da9c066f821779281bccee4493",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "2465d3a53b8db701fe38129ef06853c263b0b3f8ce634a066397fc1e0a25f282",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "31bd1a296e80c62ebc62e04c9a62c36c68487b075b00433b05ce4bee2e1b03da",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "32894891a199efd04ce19be063fd48ecd8088a7610132211af318b1ae94c841c",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "3da05f5dd737878923bbbaad8ec4bde7c80476573cd80c53ba2d34f9bd649f12",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "54f15187e74f3cd10b8aff41369477652f0cec5d7424fbe79d4f0beba1c0a5cc",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "584b34dfc5c6e25ad73bbf3ba350a1b9dcf2c436a362a4b1f5f5b38e8aaee511",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "5f22b5ad8de8e3febb6f45e55a3eb48ff56c99216798bf49bd1c60b94d699cb0",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "5fb8ba327d90f405156f94c7a0efeb5ebcf57a0a39e5359a37e7a25cc29e0f46",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "76948cedbda1e523a8673d8e70158552f989ce329d72c14d706b984ad5066e9a",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "77f8df5f575927e3d0b0fa46a3ba35d17a0dd66f897fd5f6bd3588b656aadf01",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "83d2407d9022985b167f65fcc3acb9caafbe74db3d0699e1b361c955ef6e1f62",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "915150ec5fa4b22855193cbee75229a9425895ed030295182b3ce1d3cb4a2d5b",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "95c5086c2404026e4cb1f3043211296046e857043e3f248220d7492798055a49",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "99672a44f391c4530c2e3e980bb2e36c67d008c6f418905bb9179b8fd03c3e93",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "9bdc2225bfc0ecb49a154a753b17a92c710f486ddb6be23998a84fd04e37c133",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "af365fc2612cdd343885892f6e521ffbd85cbbe047d0bf2414df38344bdc7522",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "b72994b0adbc4c2bf5a82d76381cb885371dfad7f62424b17305db2e6e43a080",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "bf570688886b93e4a62aaa0b3002c0ad67ecb0e27cccb41ecbc68c5d3f54311f",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "c3753dc593a9b7fd039a6d4c69bdc886f8a59d5d0ad387a819aca6a47cfd8aae",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "c6285956b30420178c6be65c1886b46c372621559208b37e61d0aedde59faed6",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "daed73748a3043a56f3aff8a3145cb95dd4ca89dd5b45b72f193e44a43a79deb",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "e0483ec6e7124eead5fed6c3e257d04345a44a6256663a2d26bf19a4ab1d1d31",
+      "family": "ocmr"
+    },
+    {
+      "sha256": "ff1e32355c78eee37d284f6e85a2828db7926c1faa67c3de021e0ba9d285829e",
+      "family": "ocmr"
     }
   ],
   "knownCleanExecutables": [

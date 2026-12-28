@@ -22,7 +22,7 @@ public sealed class StartupContractTests
     [TestMethod]
     public void UiSmokeExercisesStaDataTransferActivation()
     {
-        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "UiSmoke.cs");
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "Smoke", "UiSmoke.cs");
         string source = File.ReadAllText(path);
 
         StringAssert.Contains(source, "new DataPackage()");

@@ -62,9 +62,10 @@ static void EFIAPI ProgramPackage(void *argument)
     uint64_t flex = ReadMsr(0x194);
     if (flex & (UINT64_C(1) << 20)) WriteMsr(0x194, flex & ~(UINT64_C(1) << 20));
     uint32_t scale = 1U << (ReadMsr(0x606) & 0xF);
+    (void)scale;
+    /* Keep the limits configured at boot or replayed by the S3 table; only make
+       sure they are enabled on every CPU. */
     uint64_t target = limit | (UINT64_C(1) << 15) | (UINT64_C(1) << 47);
-    target = (target & ~UINT64_C(0x7FFF)) | ((uint32_t)200 * scale);
-    target = (target & ~(UINT64_C(0x7FFF) << 32)) | ((uint64_t)((uint32_t)250 * scale) << 32);
     WriteMsr(0x610, target);
 }
 

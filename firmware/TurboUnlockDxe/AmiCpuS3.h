@@ -49,6 +49,7 @@ typedef struct {
     size_t Count, Owners[MAX_SOCKETS];
     uint64_t NewPages[MAX_SOCKETS];
     uint8_t NeedsPage[MAX_SOCKETS];
+    uint8_t AppendRapl[MAX_SOCKETS];
     S3_RATIO_RECORDS Records[MaxThreads];
 } S3_RESUME_PLAN;
 
@@ -60,7 +61,7 @@ typedef struct {
 typedef enum {
     S3Waiting, S3Event, S3Topology, S3Pcd, S3Map, S3DataRange, S3CpuCount,
     S3TableRange, S3Apic, S3RowFormat, S3Capacity, S3Allocation, S3SocketSetup,
-    S3Validated, S3Ambiguous, S3Configured
+    S3Validated, S3Ambiguous, S3Configured, S3Variable
 } S3_STATUS;
 
 _Static_assert(offsetof(S3_CPU_DATA, PostSmm) == 0x40, "AMI ACPI CPU data ABI");
@@ -71,6 +72,10 @@ static const EFI_GUID mEndOfDxeGuid = {0x02CE967A, 0xDD7E, 0x4FFC, {0x9E, 0xE7, 
 static const EFI_GUID mPcdGuid = {0x11B34006, 0xD85B, 0x4D0A, {0xA2, 0x90, 0xD5, 0xA5, 0x71, 0x31, 0x0E, 0xF7}};
 static TOPOLOGY mS3Topology;
 static S3_STATUS mS3Status;
+static int mS3DiagArmed;
+typedef struct { uint32_t Count, Reserved; S3_MSR_ENTRY Rows[32];
+    uint32_t SetupMode, SetupSa, ProfileSa[MAX_SOCKETS]; } S3_TABLE_DUMP;
+static S3_TABLE_DUMP mS3TableDump;
 
 static int ReadMemoryMap(EFI_BOOT_SERVICES *boot, S3_MEMORY_MAP *map)
 {
@@ -138,6 +143,26 @@ static int InspectS3Table(const S3_REGISTER_TABLE *table, S3_RATIO_RECORDS *reco
     return 1;
 }
 
+/* Existing package-limit writes may run on any sibling. A later row in the same
+   table wins, so keep our row when the platform row carries a different value;
+   skip it only when the platform already restores the exact value. */
+static int CheckRaplRows(const S3_REGISTER_TABLE *table, uint64_t limit, uint8_t *append)
+{
+    if (limit == 0 || (limit & MSR_LOCK) != 0) {
+        *append = 0;
+        return 1;
+    }
+    for (size_t i = 0; i < table->Length; ++i) {
+        const S3_MSR_ENTRY *row = &table->Entries[i];
+        if (row->Type != 0 || row->Index != MSR_PACKAGE_POWER_LIMIT) continue;
+        /* Pre-SMM rows run on the BSP only; our post-SMM row supplements them. */
+        if (i < table->BeforeReset) continue;
+        if (row->Value == limit) *append = 0;
+        break;
+    }
+    return 1;
+}
+
 static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, const S3_MEMORY_MAP *map,
                                S3_CPU_DATA *data, S3_RESUME_PLAN *plan)
 {
@@ -155,11 +180,16 @@ static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, co
 
     /* Post-SMM length and entry edits must leave the pre-SMM entries intact. */
     for (size_t i = 0; i < total; ++i) {
-        if (Overlap((uintptr_t)tables, tableBytes, (uintptr_t)preTables[i].Entries, preTables[i].AllocatedSize))
-            return S3TableRange;
+        const S3_REGISTER_TABLE *pre = &preTables[i];
+        if (Overlap((uintptr_t)tables, tableBytes, (uintptr_t)pre->Entries, pre->AllocatedSize) ||
+            pre->Length > pre->AllocatedSize / sizeof(*pre->Entries) ||
+            (pre->Length && (pre->AllocatedSize > 64 * 1024 ||
+                !IsNvsRange(map, pre->Entries, pre->AllocatedSize)))) return S3TableRange;
+        /* A pre-SMM 0x610 row is the platform's BSP restore; our post-SMM row
+           is appended on top of it (a lock there would be seen by the readback). */
     }
 
-    uint8_t matched[MaxThreads];
+    uint16_t matched[MaxThreads];
     uint8_t ratioRows[MAX_SOCKETS] = {0};
     uint8_t fallbackNeedsPage[MAX_SOCKETS] = {0};
     size_t fallback[MAX_SOCKETS];
@@ -167,17 +197,19 @@ static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, co
         plan->Owners[slot] = total;
         plan->NewPages[slot] = 0;
         plan->NeedsPage[slot] = 0;
+        uint64_t limit = topology->Sockets[slot].RaplLimit;
+        plan->AppendRapl[slot] = limit != 0 && (limit & MSR_LOCK) == 0;
         fallback[slot] = total;
     }
-    for (size_t i = 0; i < total; ++i) matched[i] = 0;
+    for (size_t i = 0; i < total; ++i) matched[i] = NoRecord;
     for (size_t i = 0; i < total; ++i) {
         EFI_PROCESSOR_INFORMATION info;
         if (mp->GetProcessorInfo(mp, i, &info) != EFI_SUCCESS) return S3Apic;
 
         size_t index = 0;
         while (index < total && tables[index].ApicId != info.ProcessorId) ++index;
-        if (index == total || matched[index]) return S3Apic;
-        matched[index] = 1;
+        if (index == total || matched[index] != NoRecord) return S3Apic;
+        matched[index] = (uint16_t)i;
         size_t slot = 0;
         while (slot < topology->Count && topology->Sockets[slot].Package != info.Package) ++slot;
         if (slot == topology->Count) return S3Apic;
@@ -202,12 +234,27 @@ static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, co
                 (uintptr_t)tables[other].Entries, tables[other].AllocatedSize)) return S3TableRange;
         }
 
-        if (!InspectS3Table(table, records)) return S3RowFormat;
+        if (!InspectS3Table(table, records) ||
+            !CheckRaplRows(table, topology->Sockets[slot].RaplLimit, &plan->AppendRapl[slot])) return S3RowFormat;
+    }
+
+    /* Finish counting native rows on all siblings before selecting an owner.
+       Reserve one ring row even if the apply-time ceiling later reads zero. */
+    for (size_t index = 0; index < total; ++index) {
+        size_t i = matched[index];
+        const S3_RATIO_RECORDS *records = &plan->Records[index];
+        const S3_REGISTER_TABLE *table = &tables[index];
+        const S3_MSR_ENTRY *entry = table->Entries;
+        size_t capacity = table->AllocatedSize / sizeof(*entry);
+        size_t slot = records->Socket;
         const SOCKET *socket = &topology->Sockets[slot];
+        /* Selector, the optional rows, and the final OC Lock row. */
+        size_t powerRows = 2 + plan->AppendRapl[slot] + (socket->UvSaRequested != 0);
+        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) powerRows += socket->UvRequested[d] != 0;
         int hasTriplet = records->Triplet != NoRecord;
         size_t selectors = records->SelectorCount;
         size_t freeRows = capacity - table->Length;
-        size_t sequenceLength = 3 + (size_t)(socket->CoreCount > 8);
+        size_t sequenceLength = powerRows + 3 + (size_t)(hasTriplet || socket->CoreCount > 8);
         if (!hasTriplet && selectors == 0) {
             int needsPage = freeRows < sequenceLength;
             if (needsPage && table->Length + sequenceLength > PageSize / sizeof(*entry)) continue;
@@ -222,7 +269,7 @@ static S3_STATUS FindS3Records(EFI_MP_SERVICES *mp, const TOPOLOGY *topology, co
             continue;
         }
         ratioRows[slot] = 1;
-        size_t finalRows = table->Length - selectors - (hasTriplet ? 3 : 0) + (hasTriplet ? 4 : sequenceLength);
+        size_t finalRows = table->Length - selectors - (hasTriplet ? 3 : 0) + sequenceLength;
         int needsPage = finalRows > capacity;
         if (needsPage && finalRows > PageSize / sizeof(*entry)) continue;
 
@@ -269,10 +316,45 @@ static int ReserveS3Pages(EFI_BOOT_SERVICES *boot, const TOPOLOGY *topology, S3_
 
 static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan)
 {
+    mS3TableDump.Count = 0;
     /* Native tables repeat package-scoped writes on sibling threads. Use one replay sequence per package. */
     for (size_t i = 0; i < plan->Count; ++i) {
         S3_REGISTER_TABLE *table = &plan->Tables[i];
         const S3_RATIO_RECORDS *records = &plan->Records[i];
+        const SOCKET *socket = &topology->Sockets[records->Socket];
+        /* The BSP-only rows replay before the SMM mailbox restore. A lock there
+           would block our own mailbox writes, so OC Lock is restored at the end. */
+        for (size_t early = 0; table->Entries != NULL && early < table->BeforeReset; ++early)
+            if (table->Entries[early].Type == 0 && table->Entries[early].Index == MSR_FLEX_RATIO)
+                table->Entries[early].Value &= ~OC_LOCK;
+        /* Every sibling table is replayed too, and any row left at the platform
+           default would win after ours. Carry the boot limit in all of them. */
+        if (socket->RaplLimit != 0 && (socket->RaplLimit & MSR_LOCK) == 0 && table->Entries != NULL) {
+            for (size_t rapl = 0; rapl < table->Length; ++rapl) {
+                S3_MSR_ENTRY *item = &table->Entries[rapl];
+                if (item->Type != 0 || item->Index != MSR_PACKAGE_POWER_LIMIT || rapl < table->BeforeReset) continue;
+                item->Value = (item->Value & ~(POWER_PL1_MASK | POWER_PL2_MASK | POWER_TAU_MASK)) |
+                    (socket->RaplLimit & (POWER_PL1_MASK | POWER_PL2_MASK | POWER_TAU_MASK));
+            }
+        }
+        /* The platform also owns rows for 0x1FC and 0xA01; carry our changed bits
+           into every one of them, otherwise its default wins after the replay. */
+        if (socket->C1eChanged && table->Entries != NULL) {
+            uint64_t mask = socket->C1ePrevious ^ socket->C1eTarget;
+            for (size_t row = 0; row < table->Length; ++row) {
+                S3_MSR_ENTRY *item = &table->Entries[row];
+                if (item->Type != 0 || item->Index != MSR_POWER_CTL || row < table->BeforeReset) continue;
+                item->Value = (item->Value & ~mask) | (socket->C1eTarget & mask);
+            }
+        }
+        if (socket->PmA01Changed && table->Entries != NULL) {
+            uint64_t mask = socket->PmA01Previous ^ socket->PmA01Target;
+            for (size_t row = 0; row < table->Length; ++row) {
+                S3_MSR_ENTRY *item = &table->Entries[row];
+                if (item->Type != 0 || item->Index != MSR_EPB_CONTROL || row < table->BeforeReset) continue;
+                item->Value = (item->Value & ~mask) | (socket->PmA01Target & mask);
+            }
+        }
         if (plan->Owners[records->Socket] != i) {
             if (records->SelectorCount != 0) DeleteS3Records(table, records->Selector, records->SelectorCount);
             if (records->Triplet != NoRecord) DeleteS3Records(table, records->Triplet, 3);
@@ -290,7 +372,6 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
             table->AllocatedSize = PageSize;
         }
         S3_MSR_ENTRY *entry = table->Entries;
-        const SOCKET *socket = &topology->Sockets[records->Socket];
         int hasTriplet = records->Triplet != NoRecord;
         size_t row = table->Length;
         size_t nativeCount = 0;
@@ -326,26 +407,72 @@ static void UpdateS3Records(const TOPOLOGY *topology, const S3_RESUME_PLAN *plan
         entry[row + selectorOffset].Value = socket->Target[2];
         table->Length += (uint32_t)extra;
 
-        /* Replay the package power limit so PL1/PL2 survive S3. */
-        if (socket->PowerChanged && table->AllocatedSize != 0 &&
-            table->AllocatedSize / sizeof(*entry) - table->Length >= 1) {
-            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PKG_POWER_LIMIT, .Width = 64,
-                .Value = socket->PowerTarget};
+        /* Ring lock: min = max, clamped at boot; the platform resets it on S3. */
+        if (socket->UvUncoreChanged) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_UNCORE_RATIO_LIMIT, .Width = 64,
+                .Value = socket->UvUncoreTarget};
         }
-
-        /* Replay the FIVR offsets through the package mailbox. These rows go
-           last so the mailbox is idle when the first command is issued. */
-        size_t mailbox = 0;
-        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d)
-            if (socket->UvRequested[d] != 0) ++mailbox;
-        if (mailbox != 0 && table->AllocatedSize != 0 &&
-            table->AllocatedSize / sizeof(*entry) - table->Length >= mailbox) {
-            for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
-                if (socket->UvRequested[d] == 0) continue;
-                entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_OC_MAILBOX, .Width = 64,
-                    .Value = MAILBOX_BUSY | ((uint64_t)mUvDomains[d] << 40) | (UINT64_C(0x11) << 32) |
-                             UvEncode(socket->UvRequested[d])};
+        int hasRapl = 0;
+        for (size_t rapl = 0; rapl < table->Length; ++rapl)
+            if (table->Entries[rapl].Type == 0 && table->Entries[rapl].Index == MSR_PACKAGE_POWER_LIMIT) hasRapl = 1;
+        if (plan->AppendRapl[records->Socket] && !hasRapl) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PACKAGE_POWER_LIMIT, .Width = 64,
+                .Value = socket->RaplLimit};
+        }
+        /* IccMax: appended only when the owner table still has room. */
+        if (socket->IccChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_PKG_CURRENT_LIMIT, .Width = 64,
+                .Value = socket->IccTarget};
+        }
+        /* C1E: same capacity rule as IccMax. */
+        if (socket->C1eChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_POWER_CTL, .Width = 64,
+                .Value = socket->C1eTarget};
+        }
+        /* Energy Performance Bias and workload hint: same capacity rule. */
+        if (socket->PmA01Changed && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_EPB_CONTROL, .Width = 64,
+                .Value = socket->PmA01Target};
+        }
+        if (socket->PmEpbChanged && table->Length < table->AllocatedSize / sizeof(S3_MSR_ENTRY)) {
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_EPB, .Width = 64,
+                .Value = (uint64_t)(mSetupBoot.Epb - 1)};
+        }
+        /* SA offset: replay the mailbox write the PCU rejects from a later context. */
+        if (socket->UvSaRequested != 0) {
+            uint32_t target = (socket->UvSaPrevious & ~UV_MASK) | UvEncode(socket->UvSaRequested);
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_OC_MAILBOX, .Width = 64,
+                .Value = MAILBOX_BUSY | (UINT64_C(3) << 40) | (UINT64_C(0x11) << 32) | target};
+        }
+        /* Core/Cache by the same SMM replay, so every CPU gets them, not only the BSP. */
+        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
+            if (!socket->UvRequested[d]) continue;
+            uint32_t target = (socket->UvPrevious[d] & ~UV_MASK) | UvEncode(socket->UvRequested[d]);
+            entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_OC_MAILBOX, .Width = 64,
+                .Value = MAILBOX_BUSY | ((uint64_t)mUvDomains[d] << 40) | (UINT64_C(0x11) << 32) | target};
+        }
+        /* OC Lock last, after every mailbox and ratio row of this package, so it
+           cannot block our own restore. 0x194 is package-scoped and only the
+           owner table carries our rows, so one row per package locks all CPUs of
+           that package on resume (the PEIM itself runs on the BSP only). */
+        uint64_t flex = OC_LOCK;
+        for (size_t scan = 0; scan < table->Length; ++scan) {
+            if (table->Entries[scan].Type == 0 && table->Entries[scan].Index == MSR_FLEX_RATIO) {
+                flex = table->Entries[scan].Value | OC_LOCK;
+                break;
             }
+        }
+        entry[table->Length++] = (S3_MSR_ENTRY){.Index = MSR_FLEX_RATIO, .Width = 64, .Value = flex};
+    }
+
+    /* Record every mailbox row the platform replays, for after-wake analysis. */
+    for (size_t i = 0; i < plan->Count; ++i) {
+        const S3_REGISTER_TABLE *table = &plan->Tables[i];
+        for (size_t row = 0; row < table->Length && mS3TableDump.Count < 32; ++row) {
+            if (table->Entries[row].Index != MSR_OC_MAILBOX &&
+                table->Entries[row].Index != MSR_UNCORE_RATIO_LIMIT &&
+                table->Entries[row].Index != MSR_PACKAGE_POWER_LIMIT) continue;
+            mS3TableDump.Rows[mS3TableDump.Count++] = table->Entries[row];
         }
     }
 }
@@ -356,6 +483,7 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
     EFI_MP_SERVICES *mp;
     void *interface = NULL;
     mS3Status = S3Event;
+    mS3DiagArmed = 0;
     if (boot->CloseEvent(event) != EFI_SUCCESS) return;
     SetupReadBoot(system);
     SetupRegister(system);
@@ -376,6 +504,8 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
         if (pcd->GetNextToken(NULL, &token) != EFI_SUCCESS || token <= previous || token > 0x1C) break;
         available |= (uint32_t)1 << token;
     }
+    mS3Status = S3SocketSetup;
+    if (!ProbeSockets(mp, &mS3Topology)) return;
     S3_MEMORY_MAP map = {0};
     S3_RESUME_PLAN plan;
     S3_CPU_DATA *selected = NULL, *lastProbed = NULL;
@@ -407,11 +537,26 @@ static void PrepareS3(EFI_EVENT event, EFI_SYSTEM_TABLE *system)
                 mS3Status = S3Allocation;
                 if (ReserveS3Pages(boot, &mS3Topology, &plan)) {
                     mS3Status = S3SocketSetup;
-                    int configured = ConfigureSockets(mp, &mS3Topology);
+                    int configured = ApplySockets(mp, &mS3Topology);
                     if (configured) {
+                        /* Diagnostic publication is auxiliary and must not turn a
+                           successful socket configuration into a failure. */
+                        mS3DiagArmed = ArmS3Diag(boot, system->RuntimeServices);
                         UpdateS3Records(&mS3Topology, &plan);
                         mS3Status = S3Configured;
-                        ArmS3Diag(boot, system->RuntimeServices);
+                        /* Variables survive S3; the NVS page region past the
+                           stage bytes is reused by platform code. */
+                        if (system->RuntimeServices != NULL &&
+                            system->RuntimeServices->SetVariable != NULL) {
+                            mS3TableDump.SetupMode = mSetupBoot.Values.Undervolt;
+                            mS3TableDump.SetupSa = mSetupBoot.Values.Reserved;
+                            for (size_t slot = 0; slot < MAX_SOCKETS; ++slot)
+                                mS3TableDump.ProfileSa[slot] = mUvConfig.Entries[slot].Reserved;
+                            system->RuntimeServices->SetVariable(mS3TableName, &mS3TableGuid,
+                                EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                                EFI_VARIABLE_RUNTIME_ACCESS,
+                                sizeof(mS3TableDump), &mS3TableDump);
+                        }
                     }
                 }
                 if (mS3Status != S3Configured) {
@@ -429,6 +574,7 @@ static const char *S3StatusText(void)
 {
     static const char *const labels[] = {
         [S3Waiting] = "EndOfDxe not seen",
+        [S3Variable] = "variable error",
         [S3Event] = "event error",
         [S3Topology] = "CPU topology",
         [S3Pcd] = "CPU data missing",
@@ -437,8 +583,8 @@ static const char *S3StatusText(void)
         [S3CpuCount] = "CPU count",
         [S3TableRange] = "CPU table range",
         [S3Apic] = "APIC mismatch",
-        [S3RowFormat] = "ratio row format",
-        [S3Capacity] = "ratio table full",
+        [S3RowFormat] = "MSR row conflict",
+        [S3Capacity] = "MSR table full",
         [S3Allocation] = "NVS page allocation",
         [S3SocketSetup] = "socket setup",
         [S3Validated] = "incomplete",

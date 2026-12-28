@@ -2,6 +2,7 @@
 #include "SetupSettings.h"
 #include "VoltageMailbox.h"
 #include "BootBadge.h"
+#include "qrcodegen/qrcodegen.h"
 
 #define MSR_UNCORE_RATIO_LIMIT UINT32_C(0x620)
 #define MSR_TURBO_RATIO_LIMIT UINT32_C(0x1AD)
@@ -29,22 +30,43 @@ typedef struct {
     uint8_t Locked;
     uint8_t Changed;
     uint8_t UvChanged;
-    uint8_t UvFailureDomain, UvCompletion, UvFailureCommand;
+    uint8_t UvFailureDomain, UvCompletion, UvFailureCommand, FivrDetail;
     UV_COMMAND_STATUS UvFailure;
-    uint8_t UvBugFivr;
+    uint8_t UvBugFivr, SvidAttempted;
+    STAGE FivrStage;
+    uint8_t SvidResetRequested;
     uint32_t UvVccin;
     uint8_t UvUncoreChanged;
     uint64_t UvUncore;
     uint32_t UvPrevious[UV_DOMAIN_COUNT];
     uint32_t UvPackageId;
-    uint64_t PowerPrevious, PowerTarget;
-    uint8_t PowerChanged;
+    uint64_t UvUncoreTarget;
+    uint32_t UvFivrPrevious[3];
+    uint8_t UvFivrChanged;
+    int32_t UvSaRequested;
+    uint32_t UvSaPrevious;
+    uint8_t UvSaChanged;
     int32_t UvRequested[UV_DOMAIN_COUNT];
     STAGE Stage;
     STAGE Apply;
     STAGE Restore;
     uint64_t Previous[3];
     uint64_t Target[3];
+    uint64_t RaplLimit;
+    uint64_t PowerPrevious;
+    uint64_t PowerTarget;
+    uint8_t PowerChanged;
+    uint64_t IccPrevious;
+    uint64_t IccTarget;
+    uint8_t IccChanged;
+    uint64_t C1ePrevious;
+    uint64_t C1eTarget;
+    uint8_t C1eChanged;
+    uint64_t PmA01Previous;
+    uint64_t PmA01Target;
+    uint64_t PmEpbPrevious;
+    uint8_t PmA01Changed;
+    uint8_t PmEpbChanged;
 } SOCKET;
 
 typedef struct {
@@ -88,6 +110,8 @@ static void EFIAPI ProbeSocket(void *context)
     SOCKET *socket = context;
     ProbeCore(socket);
     if (socket->Stage == UnsupportedCpu) return;
+    /* Boot-time RAPL limit, replayed per package after S3 (see AmiCpuS3.h). */
+    socket->RaplLimit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
     socket->Locked = (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0;
     socket->ChecksRead = 1;
     if (socket->Microcode != 0) { socket->Stage = MicrocodeLoaded; return; }
@@ -133,30 +157,141 @@ static int SetLimits(const uint64_t from[3], const uint64_t to[3], size_t cores)
     return 1;
 }
 
-enum { Pl1Watts = 200, Pl2Watts = 250 };
-#define MSR_RAPL_POWER_UNIT 0x606
-#define MSR_PKG_POWER_LIMIT 0x610
-#define POWER_LIMIT_LOCK (UINT64_C(1) << 63)
-#define POWER_PL1_MASK UINT64_C(0x7FFF)
-#define POWER_PL2_MASK (UINT64_C(0x7FFF) << 32)
-
-/* Raise the RAPL package limits, preserving time window, clamp and enable bits. */
-static int SetPowerLimits(SOCKET *socket)
+/* Raise the RAPL package limits for the overclock, preserving time windows,
+   clamp and enable bits. A firmware-locked MSR is left untouched. */
+static uint64_t EncodePowerLimit(uint64_t limit, uint32_t pl1, uint32_t pl2, uint32_t tau, uint32_t scale,
+    uint8_t mask)
 {
-    uint64_t limit = ReadMsr(MSR_PKG_POWER_LIMIT);
+    uint64_t target = limit;
+    if (mask & 1) target |= POWER_PL1_ENABLE; else target &= ~POWER_PL1_ENABLE;
+    if (mask & 2) target |= POWER_PL2_ENABLE; else target &= ~POWER_PL2_ENABLE;
+    target = (target & ~POWER_PL1_MASK) | ((uint64_t)pl1 * scale & POWER_PL1_MASK);
+    target = (target & ~POWER_PL2_MASK) | (((uint64_t)pl2 * scale) << 32 & POWER_PL2_MASK);
+    if (tau != 0) target = (target & ~POWER_TAU_MASK) | ((uint64_t)tau << POWER_TAU_SHIFT);
+    return target;
+}
+
+static STAGE SetPowerLimits(SOCKET *socket)
+{
+    uint64_t limit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
     socket->PowerPrevious = limit;
     socket->PowerTarget = limit;
     socket->PowerChanged = 0;
-    if (limit & POWER_LIMIT_LOCK) return 1; /* firmware locked RAPL: keep it */
+    socket->RaplLimit = limit;
+    if (limit & MSR_LOCK) return Applied; /* firmware locked RAPL: keep it */
     uint32_t scale = 1U << (ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF); /* 1 W in power units */
-    uint64_t target = limit | (UINT64_C(1) << 15) | (UINT64_C(1) << 47);
-    target = (target & ~POWER_PL1_MASK) | ((uint32_t)Pl1Watts * scale & POWER_PL1_MASK);
-    target = (target & ~POWER_PL2_MASK) | ((uint64_t)((uint32_t)Pl2Watts * scale) << 32);
+    /* Setup values win; zero keeps the built-in defaults. */
+    uint32_t pl1 = SetupWord(mSetupBoot.LongLimit);
+    uint32_t pl2 = SetupWord(mSetupBoot.ShortLimit);
+    uint32_t tau = mSetupBoot.Tau;
+    if (pl1 == 0) pl1 = OVERRIDE_PL1_WATTS;
+    if (pl2 == 0) pl2 = OVERRIDE_PL2_WATTS;
+    uint8_t mask = mSetupBoot.PowerMask;
+    if (mask == 0) mask = 3; /* legacy default: enforce both limits */
+    uint64_t target = EncodePowerLimit(limit, pl1, pl2, tau, scale, mask);
     socket->PowerTarget = target;
-    if (target == limit) return 1;
-    WriteMsr(MSR_PKG_POWER_LIMIT, target);
-    socket->PowerChanged = 1;
-    return ReadMsr(MSR_PKG_POWER_LIMIT) == target;
+    if (target != limit) {
+        WriteMsr(MSR_PACKAGE_POWER_LIMIT, target);
+        socket->PowerChanged = 1;
+    }
+    socket->RaplLimit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
+    return socket->RaplLimit == target ? Applied : ReadbackFailed;
+}
+
+/* Applies the Setup IccMax, preserving the time window and lock state. */
+static STAGE SetIccMax(SOCKET *socket)
+{
+    uint32_t requested = SetupWord(mSetupBoot.IccMax);
+    socket->IccChanged = 0;
+    if (requested == 0) return Applied;
+    socket->IccPrevious = ReadMsr(MSR_PKG_CURRENT_LIMIT);
+    if ((socket->IccPrevious & ICC_LOCK) != 0) return Applied;
+    uint64_t target = (socket->IccPrevious & ~ICC_MAX_MASK) | (requested & ICC_MAX_MASK);
+    if (target == socket->IccPrevious) return Applied;
+    socket->IccTarget = target;
+    WriteMsr(MSR_PKG_CURRENT_LIMIT, target);
+    socket->IccChanged = 1;
+    return ReadMsr(MSR_PKG_CURRENT_LIMIT) == target ? Applied : ReadbackFailed;
+}
+
+/* Applies the Setup C1E choice to MSR_POWER_CTL bit 1. The form has no
+   "unchanged" option: anything except Enable disables C1E. */
+static STAGE SetC1e(SOCKET *socket)
+{
+    uint8_t requested = mSetupBoot.C1e;
+    socket->C1eChanged = 0;
+    socket->C1ePrevious = ReadMsr(MSR_POWER_CTL);
+    uint64_t target = requested == 1
+        ? socket->C1ePrevious | C1E_ENABLE
+        : socket->C1ePrevious & ~C1E_ENABLE;
+    if (target == socket->C1ePrevious) return Applied;
+    WriteMsr(MSR_POWER_CTL, target);
+    socket->C1eTarget = target;
+    socket->C1eChanged = 1;
+    return ReadMsr(MSR_POWER_CTL) == target ? Applied : ReadbackFailed;
+}
+
+/* Clears the performance-limit bits requested by the mod policy and programs
+   Energy Performance Bias and the workload hint. */
+static STAGE SetPmPolicy(SOCKET *socket)
+{
+    uint8_t policy = mSetupBoot.PowerCtlPolicy;
+    uint8_t epb = mSetupBoot.Epb;
+    uint8_t workload = mSetupBoot.Workload;
+    socket->PmA01Changed = 0;
+    socket->PmEpbChanged = 0;
+    if (policy) {
+        // Per-bit writes: a read-only bit must not block the others.
+        // 0x1FC[19] = 1 disables Energy Efficient Turbo; [24] = 0 disables the
+        // dynamic power/performance switch; [30] = 0 keeps latency negotiation
+        // (the platform default). Bit 0 controls Bi-directional PROCHOT# and is
+        // deliberately left alone: the VRM must keep its request path.
+        static const struct { uint64_t Mask; int Set; } bits[] = {
+            {ENERGY_EFFICIENT_TURBO, 1},
+            {POWER_PERFORMANCE_SWITCH, 0},
+            {PKG_CSTATE_LATENCY_NEG, 0},
+        };
+        uint64_t original = ReadMsr(MSR_POWER_CTL);
+        uint64_t current = original;
+        for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i) {
+            uint64_t requested = bits[i].Set ? current | bits[i].Mask : current & ~bits[i].Mask;
+            if (requested == current) continue;
+            WriteMsr(MSR_POWER_CTL, requested);
+            uint64_t readback = ReadMsr(MSR_POWER_CTL);
+            if ((readback & bits[i].Mask) == (requested & bits[i].Mask)) current = readback;
+        }
+        if (current != original) {
+            if (!socket->C1eChanged) {
+                socket->C1ePrevious = original;
+                socket->C1eChanged = 1;
+            }
+            socket->C1eTarget = current;
+        }
+    }
+    if (epb || workload) {
+        uint64_t original = ReadMsr(MSR_EPB_CONTROL);
+        uint64_t target = original;
+        if (epb) target = (target & ~(UINT64_C(0xF) << 3)) | ((uint64_t)(epb - 1) << 3);
+        if (workload) target = (target & ~UINT64_C(7)) | (uint64_t)(workload - 1);
+        if (target != original) {
+            WriteMsr(MSR_EPB_CONTROL, target);
+            uint64_t readback = ReadMsr(MSR_EPB_CONTROL);
+            if (readback != original) {
+                socket->PmA01Previous = original;
+                socket->PmA01Target = readback;
+                socket->PmA01Changed = 1;
+            }
+        }
+        if (epb) {
+            uint64_t previous = ReadMsr(MSR_EPB);
+            WriteMsr(MSR_EPB, (uint64_t)(epb - 1));
+            if (ReadMsr(MSR_EPB) != previous) {
+                socket->PmEpbPrevious = previous;
+                socket->PmEpbChanged = 1;
+            }
+        }
+    }
+    return Applied;
 }
 
 static void EFIAPI ApplySocket(void *context)
@@ -183,31 +318,73 @@ static void EFIAPI ApplySocket(void *context)
     if (socket->UvBugFivr) {
         socket->Stage = UvBugFivr(socket);
         if (socket->Stage == UvWriteFailed) socket->Stage = FivrWriteFailed;
-        if (socket->Stage != Applied) return;
+        socket->FivrStage = socket->Stage;
+        if (socket->Stage != Applied) {
+            // Restore the FIVR domains. A rejected SVID setpoint must not drop the
+            // overclock, but a definite "faults disabled" is a safety stop.
+            int continueAfter = socket->Stage == FivrWriteFailed && socket->UvFailure != UvCommandOk;
+            if (!UvFivrRestore(socket)) {
+                socket->Stage = RestoreFailed;
+                return;
+            }
+            if (!continueAfter) return;
+        }
     }
     socket->Stage = UvApply(socket);
+    if (socket->Stage != Applied) return;
+    /* Ring lock is independent of Bug FIVR being configured. */
+    socket->Stage = UvLockUncore(socket);
+    if (socket->Stage != Applied) return;
+    /* RAPL package limits: applied before the ratio so a rejected write rolls back. */
+    socket->Stage = SetPowerLimits(socket);
+    if (socket->Stage != Applied) return;
+    socket->Stage = SetIccMax(socket);
+    if (socket->Stage != Applied) return;
+    socket->Stage = SetC1e(socket);
+    if (socket->Stage != Applied) return;
+    socket->Stage = SetPmPolicy(socket);
     if (socket->Stage != Applied) return;
     uint64_t current[3];
     ReadLimits(current, socket->CoreCount);
     socket->Changed |= current[0] != target[0] || current[1] != target[1] || current[2] != target[2];
     socket->Stage = SetLimits(current, target, socket->CoreCount) ? Applied : ReadbackFailed;
-    if (socket->Stage == Applied && !SetPowerLimits(socket)) socket->Stage = ReadbackFailed;
 }
 
 static void EFIAPI RestoreSocket(void *context)
 {
     SOCKET *socket = context;
     socket->Stage = RestoreFailed;
-    if (ReadMicrocode() != 0 || (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0) return;
-
-    uint64_t current[3];
-    int uvRestored = UvRestore(socket);
-    ReadLimits(current, socket->CoreCount);
-    if (SetLimits(current, socket->Previous, socket->CoreCount) && uvRestored) socket->Stage = Restored;
+    int blocked = ReadMicrocode() != 0;
+    int locked = (ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) != 0;
+    int uvRestored = 0;
+    if (!blocked && !locked) uvRestored = UvRestore(socket);
+    int powerRestored = 1;
     if (socket->PowerChanged) {
-        WriteMsr(MSR_PKG_POWER_LIMIT, socket->PowerPrevious);
-        if (ReadMsr(MSR_PKG_POWER_LIMIT) != socket->PowerPrevious) socket->Stage = RestoreFailed;
+        WriteMsr(MSR_PACKAGE_POWER_LIMIT, socket->PowerPrevious);
+        powerRestored = ReadMsr(MSR_PACKAGE_POWER_LIMIT) == socket->PowerPrevious;
     }
+    if (socket->IccChanged) {
+        WriteMsr(MSR_PKG_CURRENT_LIMIT, socket->IccPrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_PKG_CURRENT_LIMIT) == socket->IccPrevious;
+    }
+    if (socket->C1eChanged) {
+        WriteMsr(MSR_POWER_CTL, socket->C1ePrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_POWER_CTL) == socket->C1ePrevious;
+    }
+    if (socket->PmA01Changed) {
+        WriteMsr(MSR_EPB_CONTROL, socket->PmA01Previous);
+        powerRestored = powerRestored && ReadMsr(MSR_EPB_CONTROL) == socket->PmA01Previous;
+    }
+    if (socket->PmEpbChanged) {
+        WriteMsr(MSR_EPB, socket->PmEpbPrevious);
+        powerRestored = powerRestored && ReadMsr(MSR_EPB) == socket->PmEpbPrevious;
+    }
+    if (!blocked && !locked) {
+        uint64_t current[3];
+        ReadLimits(current, socket->CoreCount);
+        if (!SetLimits(current, socket->Previous, socket->CoreCount)) uvRestored = 0;
+    }
+    if (!blocked && !locked && uvRestored && powerRestored) socket->Stage = Restored;
 }
 
 static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
@@ -237,6 +414,8 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             socket->UvVccin = 0;
             socket->UvUncoreChanged = 0;
             socket->UvUncore = 0;
+            socket->UvFivrChanged = 0;
+            socket->UvSaChanged = 0;
             for (size_t domain = 0; domain < UV_DOMAIN_COUNT; ++domain) {
                 socket->UvRequested[domain] = 0;
                 socket->UvPrevious[domain] = 0;
@@ -251,6 +430,8 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             socket->Changed = 0;
             socket->UvChanged = 0;
             socket->UvFailure = UvCommandOk;
+            socket->FivrStage = NotRun;
+            socket->FivrDetail = 0;
             socket->UvUncoreChanged = 0;
             socket->Stage = NotRun;
             socket->Apply = socket->Restore = NotRun;
@@ -321,8 +502,11 @@ static int SetupIdsMatch(const SETUP_SETTINGS *settings, size_t count, const uin
 
 static void EFIAPI LockSocket(void *context)
 {
-    (void)context;
-    WriteMsr(MSR_FLEX_RATIO, ReadMsr(MSR_FLEX_RATIO) | OC_LOCK);
+    SOCKET *socket = context;
+    uint64_t flex = ReadMsr(MSR_FLEX_RATIO);
+    if ((flex & OC_LOCK) != 0) return;
+    WriteMsr(MSR_FLEX_RATIO, flex | OC_LOCK);
+    if ((ReadMsr(MSR_FLEX_RATIO) & OC_LOCK) == 0) socket->Stage = ReadbackFailed;
 }
 
 /* Confirms an AP runs and can reach the lock MSR before anything is locked. */
@@ -332,7 +516,7 @@ static void EFIAPI ReachSocket(void *context)
     (void)ReadMsr(MSR_FLEX_RATIO);
 }
 
-static int ConfigureSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
+static int ProbeSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
 {
     if (mSetupBoot.Values.Undervolt == UvPerSocket) {
         uint32_t ids[MAX_SOCKETS];
@@ -348,42 +532,95 @@ static int ConfigureSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
         }
         if (socket->Stage != Ready) allReady = 0;
     }
-    if (!allReady || !UvTopologyValid(topology)) return 0;
+    return allReady && UvTopologyValid(topology);
+}
 
+static int SocketNeedsRestore(const SOCKET *socket)
+{
+    return socket->Changed || socket->UvChanged || socket->UvSaChanged || socket->UvFivrChanged ||
+        socket->UvUncoreChanged || socket->PowerChanged || socket->IccChanged ||
+        socket->C1eChanged || socket->PmA01Changed || socket->PmEpbChanged;
+}
+
+static void RestoreSockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology, size_t count)
+{
+    for (size_t rollback = count; rollback != 0; --rollback) {
+        SOCKET *previous = &topology->Sockets[topology->Order[rollback - 1]];
+        if (!SocketNeedsRestore(previous)) continue;
+        STAGE result = previous->Stage;
+        RunOnProcessor(mp, topology->Bsp, previous->Processor, previous, RestoreSocket);
+        previous->Restore = previous->Stage;
+        if (previous->Stage != Restored) {
+            previous->Stage = RestoreFailed;
+        } else if (result != Applied) {
+            previous->Stage = result == RestoreFailed &&
+                previous->FivrStage != NotRun && previous->FivrStage != Applied
+                ? previous->FivrStage : result;
+        }
+    }
+}
+
+static int ApplySockets(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
+{
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, ApplySocket);
         socket->Apply = socket->Stage;
         if (socket->Stage == Applied) continue;
 
-        for (size_t rollback = i + 1; rollback != 0; --rollback) {
-            SOCKET *previous = &topology->Sockets[topology->Order[rollback - 1]];
-            if (!previous->Changed && !previous->UvChanged) continue;
-            STAGE result = previous->Stage;
-            RunOnProcessor(mp, topology->Bsp, previous->Processor, previous, RestoreSocket);
-            previous->Restore = previous->Stage;
-            if (previous->Stage != Restored) previous->Stage = RestoreFailed;
-            else if (result != Applied) previous->Stage = result;
-        }
+        RestoreSockets(mp, topology, i + 1);
+        for (size_t i = 0; i < topology->Count; ++i)
+            if (topology->Sockets[i].SvidResetRequested) { SvidResetOnce(); break; }
         return 0;
     }
-    /* Bug FIVR repeats ser8989's final OC Lock, but only after every socket
-       applied: the lock is one-way until a power cycle and would block rollback.
-       A reachability pass first: a dispatch failure must not leave an earlier
-       socket locked. */
+    /* OC Lock on every socket only after all of them applied: the lock is
+       one-way until a power cycle and would block rollback. A reachability pass
+       first: a dispatch failure must not leave an earlier socket locked. A
+       failed FIVR setpoint also stays unlocked so the next boot can retry it. */
+    for (size_t i = 0; i < topology->Count; ++i) {
+        STAGE fivr = topology->Sockets[i].FivrStage;
+        // The restore table is still valid and the ratios are applied, but a
+        // failed FIVR setpoint stays unlocked so the next boot can retry it.
+        if (fivr == FivrWriteFailed || fivr == MailboxError) return 1;
+    }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (!socket->UvBugFivr) continue;
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, ReachSocket);
-        if (socket->Stage != Applied) return 0;
+        if (socket->Stage != Applied) {
+            RestoreSockets(mp, topology, topology->Count);
+            return 0;
+        }
     }
     for (size_t i = 0; i < topology->Count; ++i) {
         SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (!socket->UvBugFivr) continue;
         RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, LockSocket);
-        if (socket->Stage != Applied) return 0;
+        if (socket->Stage != Applied) {
+            RestoreSockets(mp, topology, topology->Count);
+            return 0;
+        }
     }
+    SvidResetClear();
     return 1;
+}
+
+/* Power policy is independent of the ratio/undervolt chain and of the S3 pass:
+   it runs even when the S3 configuration already ran or failed. */
+static void EFIAPI PowerPolicySocket(void *context)
+{
+    SOCKET *socket = context;
+    socket->C1eChanged = 0;
+    socket->PmA01Changed = 0;
+    socket->PmEpbChanged = 0;
+    socket->Stage = SetC1e(socket);
+    if (socket->Stage == Applied) socket->Stage = SetPmPolicy(socket);
+}
+
+static void ApplyPowerPolicy(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
+{
+    for (size_t i = 0; i < topology->Count; ++i) {
+        SOCKET *socket = &topology->Sockets[topology->Order[i]];
+        RunOnProcessor(mp, topology->Bsp, socket->Processor, socket, PowerPolicySocket);
+    }
 }
 
 static void SetupRegister(EFI_SYSTEM_TABLE *system);
@@ -397,52 +634,65 @@ static _Alignas(S3_DIAG_PAGE_SIZE) uint8_t mS3DiagPage[S3_DIAG_PAGE_SIZE];
 /* Reserve the ACPI NVS stage page for the resume PEIM and publish its
  * address. Called only when S3 resume is fully configured, so a page is
  * armed exactly on the boots that may enter sleep. */
-static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime);
+static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime);
 
-// PI S3 save-state protocol (same record format SmartFanDxe already uses).
-typedef struct S3_SAVE_STATE S3_SAVE_STATE;
-struct S3_SAVE_STATE {
-    EFI_STATUS (EFIAPI *Write)(const S3_SAVE_STATE *, size_t, ...);
-};
-static const EFI_GUID mS3SaveStateGuid =
-    {0xe857caf6, 0xc046, 0x45dc, {0xbe, 0x3f, 0xee, 0x07, 0x65, 0xfb, 0xa8, 0x87}};
-enum { S3ScriptMemoryWrite = 0x02, S3ScriptWidth32 = 0x02 };
 
 #include "AmiCpuS3.h"
 
-static void ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
+static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime);
+
+static uint64_t DiagToken(void)
 {
-    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    uint32_t low = 0, high = 0;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+    uint64_t token = ((uint64_t)high << 32) | low;
+    return token != 0 ? token : 1;
+}
+
+static int ArmS3Diag(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime)
+{
+    if (runtime == NULL || runtime->SetVariable == NULL) return 0;
     uint64_t address;
 #ifdef TURBO_UNLOCK_TEST
     (void)boot;
     address = (uintptr_t)mS3DiagPage;
 #else
-    if (boot == NULL || boot->AllocatePages == NULL) return;
+    if (boot == NULL || boot->AllocatePages == NULL) return 0;
     address = S3_DIAG_FIXED_ADDRESS;
-    if (boot->AllocatePages(AllocateAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS) {
-        address = UINT32_MAX;
-        if (boot->AllocatePages(AllocateMaxAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS ||
-            address > UINT32_MAX - (S3_DIAG_PAGE_SIZE - 1)) return;
-    }
+    if (boot->AllocatePages(AllocateAddress, RuntimeServicesData, 1, &address) != EFI_SUCCESS)
+        return 0;
 #endif
     uint8_t *page = (void *)(uintptr_t)address;
     for (size_t i = 0; i < S3_DIAG_PAGE_SIZE; ++i) page[i] = 0;
+    S3_DIAG_POINTER pointer;
+    pointer.Address = address;
+    pointer.Token = DiagToken();
     for (size_t i = 0; i < sizeof(S3_DIAG_MAGIC) - 1; ++i) page[i] = (uint8_t)S3_DIAG_MAGIC[i];
-    runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES, sizeof(address), &address);
-    // Prove the S3 boot script path executes: append one harmless memory
-    // write into the page. The reader reports whether the marker arrived.
-    S3_SAVE_STATE *script = NULL;
-    if (boot->LocateProtocol != NULL &&
-        boot->LocateProtocol(&mS3SaveStateGuid, NULL, (void **)&script) == EFI_SUCCESS &&
-        script != NULL && script->Write != NULL) {
-        uint32_t marker = S3_DIAG_SCRIPT_MARKER;
-        script->Write(script, S3ScriptMemoryWrite, S3ScriptWidth32,
-                      (uint64_t)(address + S3_DIAG_SCRIPT_OFFSET), (size_t)1, &marker);
+    for (size_t i = 0; i < sizeof(pointer.Token); ++i)
+        page[S3_DIAG_TOKEN_OFFSET + i] = (uint8_t)(pointer.Token >> (i * 8));
+    if (runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
+            sizeof(pointer), &pointer) != EFI_SUCCESS) {
+        /* Wipe the signature before releasing the page or leaving a stale pointer. */
+        for (size_t i = 0; i < S3_DIAG_PAGE_SIZE; ++i) page[i] = 0;
+        (void)ClearS3Diag(runtime);
+#ifndef TURBO_UNLOCK_TEST
+        if (boot->FreePages != NULL) (void)boot->FreePages(address, 1);
+#endif
+        return 0;
     }
+    return 1;
 }
 
-#include "AmiCpuS3.h"
+static int ClearS3Diag(EFI_RUNTIME_SERVICES *runtime)
+{
+    if (runtime == NULL || runtime->SetVariable == NULL) return 1;
+    /* Drop a previous boot's pointer only if the variable actually exists. */
+    EFI_STATUS status = runtime->SetVariable(mS3DiagName, &mS3DiagGuid, 0, 0, NULL);
+    if (status == EFI_SUCCESS || status == EFI_NOT_FOUND) return 1;
+    S3_DIAG_POINTER zero = {0, 0};
+    return runtime->SetVariable(mS3DiagName, &mS3DiagGuid, S3_DIAG_ATTRIBUTES,
+        sizeof(zero), &zero) == EFI_SUCCESS;
+}
 
 static CHAR16 *Append(CHAR16 *line, const char *value)
 {
@@ -474,6 +724,27 @@ static CHAR16 *AppendNumber(CHAR16 *line, uint32_t value)
     return line;
 }
 
+/* RAPL watts: raw field scaled by 2^-exponent, printed with one decimal. */
+static CHAR16 *AppendWatts(CHAR16 *line, uint64_t raw, uint32_t exponent)
+{
+    uint64_t milli = ((raw & 0x7FFF) * 1000) >> exponent;
+    line = AppendNumber(line, (uint32_t)(milli / 1000));
+    uint32_t fraction = (uint32_t)((milli % 1000) / 100);
+    if (fraction != 0) {
+        *line++ = '.';
+        *line++ = (CHAR16)('0' + fraction);
+    }
+    return line;
+}
+
+// Broadwell-EP/E: family 6, model 0x4F (CPUID signature 0x406F1).
+static int IsBroadwellE(uint32_t signature)
+{
+    uint32_t family = (signature >> 8) & 0xFU;
+    uint32_t model = (((signature >> 16) & 0xFU) << 4) | ((signature >> 4) & 0xFU);
+    return family == 6U && model == 0x4FU;
+}
+
 static const char *ActivationStatus(STAGE stage)
 {
     switch (stage) {
@@ -502,10 +773,13 @@ static const char *ActivationStatus(STAGE stage)
 static CHAR16 *AppendActivation(CHAR16 *out, const SOCKET *socket, STAGE stage)
 {
     if (stage == Applied) return AppendRatio(Append(out, "x"), socket->Ratio);
+    if (stage == Restored && socket->SvidAttempted) return Append(out, "VCCIN unverified");
+    if (stage == UnsupportedCpu && IsBroadwellE(socket->Signature))
+        return Append(out, "v4 - unlock not applied");
     out = Append(out, ActivationStatus(stage));
     if ((stage != UvWriteFailed && stage != UvReadFailed && stage != UvReadbackFailed) ||
         socket->UvFailure == UvCommandOk) return out;
-    out = Append(out, socket->UvFailureDomain == 0 ? " (Core, " : " (Cache, ");
+    out = Append(out, socket->UvFailureDomain == 0 ? " (Core, " : socket->UvFailureDomain == 3 ? " (SA, " : " (Cache, ");
     if (socket->UvFailure == UvRejected)
         out = AppendHex(Append(out, "OC 0x"), socket->UvCompletion, 2);
     else
@@ -545,21 +819,53 @@ typedef struct {
     int Applied;
 } BOOT_RESULT;
 
-static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t pause)
+#ifdef TURBO_UNLOCK_TEST
+static BOOT_RESULT mLastBootResult;
+static TOPOLOGY mLastBootTopology;
+#endif
+/* Memory timings read from IntelSetup at boot, for the diagnostic QR. */
+static char mMemoryTimings[160];
+
+typedef struct {
+    EFI_TEXT_OUTPUT *Console;
+    char *Text;
+    size_t TextSize, TextLength;
+} DIAGNOSTIC_OUTPUT;
+
+static void EmitDiagnosticLine(DIAGNOSTIC_OUTPUT *output, const CHAR16 *line)
+{
+    if (output->Console != NULL && output->Console->OutputString != NULL)
+        output->Console->OutputString(output->Console, (CHAR16 *)line);
+    if (output->Text == NULL) return;
+    for (const CHAR16 *c = line; *c != 0 && output->TextLength + 1 < output->TextSize; ++c) {
+        if (*c == '\r') continue;
+        output->Text[output->TextLength++] = (char)(*c < 0x80 ? *c : '?');
+    }
+    output->Text[output->TextLength] = 0;
+}
+
+static int EncodeQrText(const char *text, uint8_t *qr, uint8_t *temp)
+{
+    // Byte mode only: the diagnostic text is ASCII, and this avoids linking the
+    // numeric/alphanumeric/kanji segment encoders of the text API.
+    size_t length = 0;
+    while (text[length] != 0) ++length;
+    if (length >= qrcodegen_BUFFER_LEN_MAX) return 0;
+    for (size_t i = 0; i < length; ++i) temp[i] = (uint8_t)text[i];
+    return qrcodegen_encodeBinary(temp, length, qr, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
+        qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, false) ? 1 : 0;
+}
+
+static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *output)
 {
     const TOPOLOGY *topology = result->Topology;
     const char *error = result->Error;
-    EFI_TEXT_OUTPUT *console = system->ConOut;
-    if (console == NULL || console->OutputString == NULL || console->SetCursorPosition == NULL) return;
-    if (console->ClearScreen != NULL) console->ClearScreen(console);
-    if (EFI_ERROR(console->SetCursorPosition(console, 0, 0))) return;
 
     static const char *const labels[] = {
         TURBO_UNLOCK_BANNER,
         "Check CPU: ", "Check microcode: ",
         "Check OC Lock: ", "Check MAX_RATIO: ", "Activate TurboBoost: "
     };
-    int displayed = 0;
     for (size_t row = 0; row < sizeof(labels) / sizeof(labels[0]); ++row) {
         /* Four sockets with a detailed failure status can exceed 128 characters. */
         CHAR16 line[512];
@@ -598,16 +904,18 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     if (result->S3 != NULL) {
         CHAR16 line[128];
         CHAR16 *out = Append(Append(line, "S3: "), result->S3);
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     int ok = result->Applied;
-    int reportUv = mSetupBoot.Values.Undervolt == UvImage ? mUvConfig.Count != 0 : mSetupBoot.Values.Undervolt != UvOff;
+    int reportUv = mSetupBoot.Values.Undervolt == UvImage
+        ? mUvConfig.Count != 0 || mSetupBoot.Values.Reserved != 0
+        : mSetupBoot.Values.Undervolt != UvOff;
     size_t failed = !ok && error == NULL ? FailedSocket(topology) : 0;
     const SOCKET *failure = !ok && error == NULL && failed < topology->Count
         ? &topology->Sockets[topology->Order[failed]] : NULL;
@@ -615,14 +923,14 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
         CHAR16 line[128];
         *Append(line, mSetupSocketMismatch ? "Undervolt: skipped (socket profile mismatch)\r\n" :
             "Settings: invalid or unreadable UEFI variable\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     } else if (failure != NULL && failure->Stage == FivrWriteFailed) {
         // The profile was never attempted on this socket. Earlier changes may remain.
         CHAR16 line[128];
         CHAR16 *out = AppendNumber(Append(line, reportUv ? "Undervolt: CPU" : "CPU"), (uint32_t)failed);
         if (reportUv) out = Append(out, " profile skipped,");
         *Append(out, " state unverified\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     } else if (reportUv && mSetupBoot.Values.Enabled) {
         CHAR16 line[256];
         CHAR16 *out = Append(line, "Undervolt: ");
@@ -639,6 +947,7 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
         for (size_t i = 1; ok && i < topology->Count; ++i) {
             const SOCKET *first = &topology->Sockets[topology->Order[0]];
             const SOCKET *other = &topology->Sockets[topology->Order[i]];
+            if (first->UvSaRequested != other->UvSaRequested) uniform = 0;
             for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d)
                 if (first->UvRequested[d] != other->UvRequested[d]) uniform = 0;
         }
@@ -655,14 +964,19 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
             out = AppendNumber(out, (uint32_t)-socket->UvRequested[0]);
             *out++ = '/';
             out = AppendNumber(out, (uint32_t)-socket->UvRequested[1]);
+            if (socket->UvSaRequested) {
+                *out++ = '/';
+                out = AppendNumber(out, (uint32_t)-socket->UvSaRequested);
+            }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
     int showFivr = 0;
     for (size_t i = 0; error == NULL && i < topology->Count; ++i) {
         const SOCKET *socket = &topology->Sockets[topology->Order[i]];
-        if (socket->UvBugFivr || socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) showFivr = 1;
+        if (socket->UvBugFivr || socket->FivrStage == FivrWriteFailed || socket->FivrStage == MailboxError ||
+            socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) showFivr = 1;
     }
     if (showFivr) {
         CHAR16 line[256];
@@ -670,14 +984,19 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
         int first = 1;
         for (size_t i = 0; i < topology->Count; ++i) {
             const SOCKET *socket = &topology->Sockets[topology->Order[i]];
-            if (!socket->UvBugFivr && socket->Stage != FivrWriteFailed && socket->Stage != MailboxError) continue;
+            STAGE fivr = socket->FivrStage != NotRun ? socket->FivrStage : socket->Stage;
+            if (!socket->UvBugFivr && fivr != FivrWriteFailed && fivr != MailboxError) continue;
             if (!first) out = Append(out, " / ");
             first = 0;
             out = Append(out, "CPU");
             out = AppendNumber(out, (uint32_t)i);
             *out++ = ' ';
-            if (socket->Stage == FivrWriteFailed || socket->Stage == MailboxError) {
+            if (fivr == FivrWriteFailed || fivr == MailboxError) {
                 switch (socket->UvFailure) {
+                    case UvCommandOk:
+                        out = Append(out, "step 0x");
+                        out = AppendHex(out, socket->FivrDetail, 2);
+                        break;
                     case UvRejected:
                         out = Append(out, "0x");
                         out = AppendHex(out, socket->UvFailureCommand, 2);
@@ -688,17 +1007,84 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
                     case UvBusyAfter: out = Append(out, "timeout"); break;
                     default: out = Append(out, ActivationStatus(socket->Stage)); break;
                 }
-            } else if (socket->Stage == Applied) {
-                out = Append(out, "ok 0x");
+            } else if (fivr == Applied) {
+                /* The setpoint is a 1/1024 V value; report it in millivolts. */
+                out = Append(out, "set ");
+                out = AppendNumber(out, (uint32_t)((socket->UvVccin * 1000u + 512u) / 1024u));
+                out = Append(out, " mV (0x");
                 out = AppendHex(out, socket->UvVccin, 3);
+                out = Append(out, ")");
             } else {
-                out = Append(out, ActivationStatus(socket->Stage));
+                out = AppendActivation(out, socket, fivr);
             }
         }
         *Append(out, "\r\n") = 0;
-        displayed |= !EFI_ERROR(console->OutputString(console, line));
+        EmitDiagnosticLine(output, line);
     }
-    if (displayed && pause != 0) system->BootServices->Stall((size_t)pause * 1000000);
+    if (error == NULL && topology->Count != 0) {
+        CHAR16 line[256];
+        CHAR16 *out = Append(line, "Ring: ");
+        uint32_t exponent = (uint32_t)(ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF);
+        for (size_t i = 0; i < topology->Count; ++i) {
+            const SOCKET *socket = &topology->Sockets[topology->Order[i]];
+            if (i != 0) out = Append(out, " | ");
+            if (topology->Count > 1) {
+                out = Append(out, "CPU");
+                out = AppendNumber(out, (uint32_t)i);
+                *out++ = ' ';
+            }
+            if (socket->UvUncoreChanged) out = AppendRatio(Append(out, "x"), (uint8_t)(socket->UvUncoreTarget & 0x7F));
+            else out = Append(out, "n/a");
+            out = Append(out, " / PL1 ");
+            out = AppendWatts(out, socket->RaplLimit, exponent);
+            out = Append(out, " W / PL2 ");
+            out = AppendWatts(out, socket->RaplLimit >> 32, exponent);
+            out = Append(out, " W");
+        }
+        *Append(out, "\r\n") = 0;
+        EmitDiagnosticLine(output, line);
+    }
+    if (mMemoryTimings[0] != 0) {
+        CHAR16 line[192];
+        CHAR16 *out = line;
+        for (const char *c = mMemoryTimings; *c != 0; ++c) *out++ = (CHAR16)*c;
+        *Append(out, "\r\n") = 0;
+        EmitDiagnosticLine(output, line);
+    }
+}
+
+/* Boot diagnostics are published for the Windows application, which reads UEFI
+ * variables through GetFirmwareEnvironmentVariable. The QR code is regenerated
+ * from this text, so only the text is stored. */
+static const EFI_GUID mDiagGuid = {0x2F6A1D83, 0x4C57, 0x4E8B, {
+    0xA9, 0x14, 0x7E, 0x62, 0x35, 0xD8, 0xB1, 0x90}};
+static const CHAR16 mDiagName[] = {'X', 'V', '3', 'B', 'o', 'o', 't', 'D', 'i', 'a', 'g', 0};
+#define DIAG_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | \
+    EFI_VARIABLE_RUNTIME_ACCESS)
+
+typedef struct {
+    uint32_t Magic;
+    uint16_t Version;
+    uint16_t Length;
+    char Text[1024];
+} BOOT_DIAGNOSTIC;
+
+#define BOOT_DIAGNOSTIC_MAGIC UINT32_C(0x44335856) /* "XV3D" */
+
+static void PublishDiagnostics(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result)
+{
+    EFI_RUNTIME_SERVICES *runtime = system->RuntimeServices;
+    if (runtime == NULL || runtime->SetVariable == NULL) return;
+    if (result->Topology == NULL && result->Error == NULL) return;
+    static BOOT_DIAGNOSTIC record;
+    DIAGNOSTIC_OUTPUT output = {NULL, record.Text, sizeof(record.Text), 0};
+    record.Magic = BOOT_DIAGNOSTIC_MAGIC;
+    record.Version = 1;
+    record.Text[0] = 0;
+    RenderDiagnostics(result, &output);
+    record.Length = (uint16_t)output.TextLength;
+    runtime->SetVariable(mDiagName, &mDiagGuid, DIAG_ATTRIBUTES,
+        8 + output.TextLength, &record);
 }
 
 #include "SetupMenu.h"
@@ -706,6 +1092,9 @@ static void Render(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result, uint8_t 
 static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
 {
     PrepareS3(event, context);
+    EFI_SYSTEM_TABLE *system = context;
+    if (system != NULL && (mS3Status != S3Configured || !mS3DiagArmed))
+        (void)ClearS3Diag(system->RuntimeServices);
     if (mSetupForm == NULL) return;
     const char *s3 = mSetupBoot.Values.Enabled ? S3StatusText() : "skipped";
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {
@@ -718,68 +1107,54 @@ static void EFIAPI EndOfDxe(EFI_EVENT event, void *context)
     }
 }
 
+static void DrawDiagnosticQr(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result)
+{
+    if (result->Topology == NULL && result->Error == NULL) return;
+    // Large buffers are static: the driver never runs this concurrently and a
+    // 10 KiB stack frame would pull in the MSVC stack probe.
+    static char text[2048];
+    static uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
+    static uint8_t temp[qrcodegen_BUFFER_LEN_MAX];
+    DIAGNOSTIC_OUTPUT output = {NULL, text, sizeof(text), 0};
+    text[0] = 0;
+    RenderDiagnostics(result, &output);
+    if (!EncodeQrText(text, qr, temp)) return;
+    int size = qrcodegen_getSize(qr);
+    EFI_BOOT_SERVICES *boot = system->BootServices;
+    if (boot->AllocatePool == NULL || boot->FreePool == NULL) return;
+    uint8_t *modules = NULL;
+    if (EFI_ERROR(boot->AllocatePool(4, (size_t)size * (size_t)size, (void **)&modules)) || modules == NULL) return;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            modules[y * size + x] = qrcodegen_getModule(qr, x, y) ? 1 : 0;
+    DrawGraphicsQr(system, modules, size);
+    boot->FreePool(modules);
+}
+
 static void ShowBootResult(EFI_SYSTEM_TABLE *system, const TOPOLOGY *topology, const char *error, const char *s3)
 {
     BOOT_RESULT result = {topology, error, s3, error == NULL && topology->Count != 0};
     for (size_t i = 0; result.Applied && i < topology->Count; ++i)
         result.Applied = topology->Sockets[i].Stage == Applied;
     SetupBootStatus(&result);
-    if (mSetupBoot.Values.Display == DisplayCompact) {
-        BADGE_STATUS badge = BadgeGood;
-        if (mSetupSource == SetupInvalid) badge = BadgeFailed;
-        else if (!mSetupBoot.Values.Enabled) badge = BadgeDisabled;
-        else if (!result.Applied) badge = BadgeFailed;
-        else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
-        if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
+#ifdef TURBO_UNLOCK_TEST
+    // The caller may pass a stack topology; keep a copy for post-boot assertions.
+    if (result.Topology != NULL) {
+        mLastBootTopology = *result.Topology;
+        mLastBootResult = result;
+        mLastBootResult.Topology = &mLastBootTopology;
     } else {
-        Render(system, &result, mSetupBoot.Values.Pause);
+        mLastBootResult = result;
     }
-}
-
-static uint32_t PeimExportRva(const char *name)
-{
-#ifndef TURBO_UNLOCK_TEST
-    const uint8_t *pe = (const uint8_t *)(uintptr_t)0xFFEF0000U; /* XIP PEIM: raw == rva */
-    if (pe[0] != 'M' || pe[1] != 'Z') return 0;
-    uint32_t nt = *(const uint32_t *)(pe + 0x3C);
-    if (*(const uint32_t *)(pe + nt) != 0x00004550) return 0;
-    const uint8_t *optional = pe + nt + 24;
-    if (*(const uint16_t *)optional != 0x10B) return 0;
-    uint32_t exportRva = *(const uint32_t *)(optional + 96);
-    if (exportRva == 0) return 0;
-    const uint8_t *dir = pe + exportRva;
-    uint32_t names = *(const uint32_t *)(dir + 24);
-    uint32_t functions = *(const uint32_t *)(dir + 28);
-    uint32_t nameTable = *(const uint32_t *)(dir + 32);
-    uint32_t ordinalTable = *(const uint32_t *)(dir + 36);
-    for (uint32_t i = 0; i < names; ++i) {
-        const char *candidate = (const char *)(pe + *(const uint32_t *)(pe + nameTable + i * 4));
-        const char *a = name, *b = candidate;
-        while (*a && *a == *b) { ++a; ++b; }
-        if (*a != *b) continue;
-        uint16_t ordinal = *(const uint16_t *)(pe + ordinalTable + i * 2);
-        return *(const uint32_t *)(pe + functions + ordinal * 4);
-    }
-#else
-    (void)name;
 #endif
-    return 0;
-}
-
-static void AppendLatePowerDispatch(EFI_BOOT_SERVICES *boot)
-{
-#ifndef TURBO_UNLOCK_TEST
-    S3_SAVE_STATE *script = NULL;
-    if (boot->LocateProtocol == NULL ||
-        boot->LocateProtocol(&mS3SaveStateGuid, NULL, (void **)&script) != EFI_SUCCESS ||
-        script == NULL || script->Write == NULL) return;
-    uint32_t rva = PeimExportRva("TurboLatePower");
-    /* DISPATCH opcode: the last script record runs after the SMM restore. */
-    if (rva != 0) script->Write(script, 0x08, (uint64_t)(0xFFEF0000U + rva));
-#else
-    (void)boot;
-    (void)PeimExportRva("TurboLatePower");
-#endif
+    BADGE_STATUS badge = BadgeGood;
+    if (mSetupSource == SetupInvalid) badge = BadgeFailed;
+    else if (!mSetupBoot.Values.Enabled) badge = BadgeDisabled;
+    else if (!result.Applied) badge = BadgeFailed;
+    else if (mSetupSocketMismatch || mS3Status != S3Configured) badge = BadgeWarning;
+    if (!DrawGraphicsBadge(system, badge)) DrawTextBadge(system->ConOut, badge);
+    DrawDiagnosticQr(system, &result);
+    PublishDiagnostics(system, &result);
 }
 
 static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)
@@ -787,28 +1162,30 @@ static void EFIAPI ReadyToBoot(EFI_EVENT event, void *context)
     EFI_SYSTEM_TABLE *system = context;
     EFI_BOOT_SERVICES *boot = system->BootServices;
     if (boot->CloseEvent(event) != EFI_SUCCESS) return;
-    AppendLatePowerDispatch(boot);
     SetupReadBoot(system);
     SetupRegister(system);
+    SetupApplyIntelPolicies(system);
     if (!mSetupBoot.Values.Enabled) {
         ShowBootResult(system, NULL, "disabled", "skipped");
         return;
     }
     const char *s3 = S3StatusText();
+    TOPOLOGY topology;
+    EFI_MP_SERVICES *mp;
+    const char *error = GetTopology(boot, &mp, &topology);
     if (mS3Status == S3SocketSetup || mS3Status == S3Configured) {
         // The S3 pass already configured (and possibly locked) the sockets. Re-probing
         // here would see our own OC Lock after the table was written and report a false
-        // "check failed", so the saved topology is rendered instead.
+        // "check failed", so the saved topology is rendered instead. The power policy
+        // does not depend on that chain and is still applied.
+        if (error == NULL) ApplyPowerPolicy(mp, &topology);
         ShowBootResult(system, &mS3Topology, NULL, s3);
         // The S3 table is written; show the standard end-of-POST code instead of
         // leaving the last intermediate S3 checkpoint on the board display.
         if (mS3Status == S3Configured) WritePostCode(0xAA);
         return;
     }
-    TOPOLOGY topology;
-    EFI_MP_SERVICES *mp;
-    const char *error = GetTopology(boot, &mp, &topology);
-    if (error == NULL) ConfigureSockets(mp, &topology);
+    if (error == NULL && ProbeSockets(mp, &topology)) ApplySockets(mp, &topology);
     ShowBootResult(system, &topology, error, s3);
 }
 
@@ -823,6 +1200,8 @@ EFI_STATUS EFIAPI TurboUnlockEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     }
     mSetupBootRead = 0;
     mRuntime = system->RuntimeServices;
+    /* Bind the variable to this boot cycle before any driver event can arm it. */
+    if (mRuntime != NULL && mRuntime->SetVariable != NULL) (void)ClearS3Diag(mRuntime);
     EFI_EVENT event;
     EFI_STATUS status = boot->CreateEventEx(EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ReadyToBoot, system, &mReadyToBootGuid, &event);
     if (status == EFI_SUCCESS) {

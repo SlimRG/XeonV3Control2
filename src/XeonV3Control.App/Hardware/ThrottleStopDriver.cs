@@ -9,7 +9,7 @@ using XeonV3Control.Core;
 namespace XeonV3Control.App.Hardware;
 
 /// <summary>Owns a unique service; never attaches to or reconfigures ThrottleStop's service.</summary>
-internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataWindowReader, IDisposable
+internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataWindowReader, ISmbusHostTransport, IDisposable
 {
     private const uint ReadPhysicalMemoryIoctl = 0x80006498;
     private const uint WritePhysicalMemoryIoctl = 0x8000649C;
@@ -46,6 +46,8 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     private uint engineRegionEndExclusive;
     private uint pendingFlashAddress;
     private bool pendingFlashAddressValid;
+    private ushort smbusIoBase;
+    private bool smbusIoWindowValid;
 
     private ThrottleStopDriver()
     {
@@ -147,6 +149,62 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         catch { driver.Dispose(); throw; }
     }
 
+    // CPU + LPC/SMBus-only session for reading SPD EEPROMs. It never reads or writes
+    // the SPI BAR and rejects boards without a Wellsburg/C610 host controller.
+    internal static ThrottleStopDriver OpenForSmbus(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException(OperationError.AdministratorRequired);
+        ValidateX99Cpu();
+        var driver = new ThrottleStopDriver();
+        try
+        {
+            driver.Load(token);
+            uint lpc = driver.ReadLpc(X99Platform.LpcVendorDeviceRegister);
+            if (!X99Platform.IsSupportedLpcDeviceId(lpc))
+                throw new NotSupportedException(OperationError.PlatformUnsupported);
+            uint smbusId = driver.ReadSmbusConfigDword(X99Platform.Smbus.VendorDeviceRegister);
+            if (!X99Platform.Smbus.IsSupportedDeviceId(smbusId))
+                throw new NotSupportedException(OperationError.SmbusUnavailable);
+            uint bar = driver.ReadSmbusConfigDword(X99Platform.Smbus.IoBarRegister);
+            if ((bar & X99Platform.Smbus.IoBarIoSpaceFlag) == 0)
+                throw new InvalidDataException(OperationError.SmbusUnavailable);
+            uint ioBase = bar & X99Platform.Smbus.IoBarBaseMask;
+            if (ioBase == 0 || ioBase > X99Platform.Smbus.MaximumIoBase || (ioBase & 0x1Fu) != 0)
+                throw new InvalidDataException(OperationError.SmbusUnavailable);
+            byte hostConfig = driver.ReadSmbusConfigByte(X99Platform.Smbus.HostConfigRegister);
+            if ((hostConfig & X99Platform.Smbus.HostConfigEnable) == 0)
+                throw new InvalidDataException(OperationError.SmbusUnavailable);
+            driver.smbusIoBase = checked((ushort)ioBase);
+            driver.smbusIoWindowValid = true;
+            return driver;
+        }
+        catch
+        {
+            driver.Dispose();
+            throw;
+        }
+    }
+
+    private static void ValidateX99Cpu()
+    {
+        if (!X86Base.IsSupported)
+            throw new NotSupportedException(OperationError.PlatformUnsupported);
+        var vendor = X86Base.CpuId(X99Platform.CpuIdVendorLeaf, 0);
+        var cpu = X86Base.CpuId(X99Platform.CpuIdVersionLeaf, 0);
+        int model = ((cpu.Eax >> X99Platform.CpuBaseModelShift) & X99Platform.CpuNibbleMask) |
+            ((cpu.Eax >> X99Platform.CpuExtendedModelShift) & X99Platform.CpuExtendedModelMask);
+        int family = (cpu.Eax >> X99Platform.CpuBaseFamilyShift) & X99Platform.CpuNibbleMask;
+        if (vendor.Ebx != X99Platform.IntelVendorEbx || vendor.Edx != X99Platform.IntelVendorEdx ||
+            vendor.Ecx != X99Platform.IntelVendorEcx || family != X99Platform.IntelCpuFamily ||
+            !X99Platform.IsSupportedCpuModel(model))
+        {
+            throw new NotSupportedException(OperationError.PlatformUnsupported);
+        }
+    }
+
     internal static void ValidateVoltageCpu()
     {
         if (!X86Base.IsSupported) throw new NotSupportedException(OperationError.UndervoltPlatformUnsupported);
@@ -159,6 +217,11 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         // comparison, OC Lock and non-adaptive-mode rejection. On the target PC the Hyper-V/VBS
         // hypervisor did intercept MSR 0x150, so a rejected probe while this bit is set is
         // reported with instructions to disable core isolation and the hypervisor.
+        int model = ((cpu.Eax >> X99Platform.CpuBaseModelShift) & X99Platform.CpuNibbleMask) |
+            ((cpu.Eax >> X99Platform.CpuExtendedModelShift) & X99Platform.CpuExtendedModelMask);
+        if (((cpu.Eax >> X99Platform.CpuBaseFamilyShift) & X99Platform.CpuNibbleMask) == X99Platform.IntelCpuFamily &&
+            model == X99Platform.BroadwellEModel)
+            throw new NotSupportedException(OperationError.XeonV4Unsupported);
         if (vendor.Ebx != X99Platform.IntelVendorEbx || vendor.Edx != X99Platform.IntelVendorEdx ||
             vendor.Ecx != X99Platform.IntelVendorEcx || cpu.Eax != 0x306F2 ||
             (cpu.Edx & (1 << 5)) == 0)
@@ -174,8 +237,8 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
     internal ulong ReadVoltageMsr(uint index)
     {
-        if (index is not (0xCE or 0xE7 or 0xE8 or 0x150 or 0x194 or 0x19C or 0x1A2 or 0x1AD or 0x1AE or 0x1AF or 0x1B1
-            or 0x606 or 0x610 or 0x611 or 0x613 or 0x614))
+        if (index is not (0xCE or 0xE7 or 0xE8 or 0x150 or 0x194 or 0x198 or 0x199 or 0x19C or 0x1A2 or 0x1AD or 0x1AE or 0x1AF or 0x1B1
+            or 0x1FC or 0x601 or 0x606 or 0x610 or 0x611 or 0x613 or 0x614 or 0x620 or 0xA01 or 0x1B0))
             throw new ArgumentOutOfRangeException(nameof(index));
         byte[] input = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(input, index);
@@ -214,12 +277,17 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
     internal void WriteVoltageMailbox(ulong command)
     {
-        // FVID queries and writes are limited to IA Core and CLR Cache.
+        // FVID queries and writes are limited to IA Core, CLR Cache and SA. 0x12 reads
+        // the SVID VCCIN setpoint and 0x14 the FIVR parameters; both are IA Core only
+        // read-only commands. 0x15 is allowed only with bit 0 set (keeps FIVR
+        // faults/OVP/OCP enabled).
         uint domain = (uint)(command >> 40) & 7;
         uint op = (uint)(command >> 32) & 0xFF;
         if ((command & 0x7FFFF80000000000UL) != 0 || (command >> 63) != 1 ||
-            domain is not (0 or 2) || op is not (0x10 or 0x11) ||
-            (op == 0x10 && (uint)command != 0))
+            domain is not (0 or 2 or 3) || op is not (0x10 or 0x11 or 0x12 or 0x14 or 0x15) ||
+            ((op is 0x10 or 0x12 or 0x14) && (uint)command != 0) ||
+            (op is 0x12 or 0x14 or 0x15 && domain != 0) ||
+            (op == 0x15 && (uint)command != 1))
             throw new ArgumentOutOfRangeException(nameof(command));
         byte[] input = new byte[12];
         BinaryPrimitives.WriteUInt32LittleEndian(input, 0x150);
@@ -317,6 +385,63 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             : BinaryPrimitives.ReadUInt32LittleEndian(data);
     }
 
+    private uint ReadSmbusConfigDword(uint offset)
+    {
+        if (offset is not (X99Platform.Smbus.VendorDeviceRegister or X99Platform.Smbus.IoBarRegister))
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        }
+        byte[] input = BuildPciConfigAddress(
+            X99Platform.Smbus.BusNumber, X99Platform.Smbus.DeviceNumber,
+            X99Platform.Smbus.FunctionNumber, offset, 0);
+        byte[] data = Ioctl(ReadPciConfigIoctl, input, X99Platform.Spi.DwordWidth);
+        return BinaryPrimitives.ReadUInt32LittleEndian(data);
+    }
+
+    private byte ReadSmbusConfigByte(uint offset)
+    {
+        if (offset != X99Platform.Smbus.HostConfigRegister)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        }
+        byte[] input = BuildPciConfigAddress(
+            X99Platform.Smbus.BusNumber, X99Platform.Smbus.DeviceNumber,
+            X99Platform.Smbus.FunctionNumber, offset, 0);
+        byte[] data = Ioctl(ReadPciConfigIoctl, input, X99Platform.Spi.ByteWidth);
+        return data[0];
+    }
+
+    private void EnsureSmbusIoPort(ushort port)
+    {
+        if (!smbusIoWindowValid || port < smbusIoBase ||
+            (uint)(port - smbusIoBase) >= (uint)X99Platform.Smbus.RegisterWindowBytes)
+        {
+            throw new InvalidOperationException(OperationError.RegisterDenied);
+        }
+    }
+
+    uint ISmbusHostTransport.ReadControllerConfigDword(uint offset) =>
+        offset is X99Platform.Smbus.VendorDeviceRegister or X99Platform.Smbus.IoBarRegister
+            ? ReadSmbusConfigDword(offset)
+            : throw new ArgumentOutOfRangeException(nameof(offset));
+
+    byte ISmbusHostTransport.ReadControllerConfigByte(uint offset) =>
+        offset == X99Platform.Smbus.HostConfigRegister
+            ? ReadSmbusConfigByte(offset)
+            : throw new ArgumentOutOfRangeException(nameof(offset));
+
+    byte ISmbusHostTransport.ReadIoByte(ushort port)
+    {
+        EnsureSmbusIoPort(port);
+        return checked((byte)ReadPort(port, X99Platform.Spi.ByteWidth));
+    }
+
+    void ISmbusHostTransport.WriteIoByte(ushort port, byte value)
+    {
+        EnsureSmbusIoPort(port);
+        WritePort(port, X99Platform.Spi.ByteWidth, value);
+    }
+
     private static byte[] BuildPciConfigAddress(uint offset, int trailingBytes) =>
         BuildPciConfigAddress(
             X99Platform.LpcBusNumber,
@@ -345,6 +470,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             offset <= X99Platform.Spi.ProtectedRange4Register &&
             (offset - X99Platform.Spi.ProtectedRange0Register) % X99Platform.Spi.ProtectedRangeRegisterStride == 0;
         bool allowed = (offset == X99Platform.Spi.HardwareStatusRegister && width == X99Platform.Spi.WordWidth) ||
+            (offset == X99Platform.Spi.FlashAddressRegister && width == X99Platform.Spi.DwordWidth) ||
             (offset == X99Platform.Spi.FlashRegionAccessPermissionsRegister && width == X99Platform.Spi.DwordWidth) ||
             ((flashRegionRegister || protectedRangeRegister) && width == X99Platform.Spi.DwordWidth) ||
             (offset >= X99Platform.Spi.FlashData0Register && offset <= X99Platform.Spi.FlashDataLastRegister &&

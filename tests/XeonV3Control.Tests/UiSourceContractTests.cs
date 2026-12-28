@@ -1,3 +1,5 @@
+using XeonV3Control.Core;
+
 namespace XeonV3Control.Tests;
 
 [TestClass]
@@ -18,19 +20,18 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void CaptionButtonsUseSystemForegroundAndGuardCustomization()
+    public void CaptionButtonsFollowWindowThemeAndDeferToSystemInHighContrast()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
 
         StringAssert.Contains(source, "AppWindowTitleBar.IsCustomizationSupported()");
-        StringAssert.Contains(source, "ButtonBackgroundColor = Colors.Transparent");
-        StringAssert.Contains(source, "ButtonForegroundColor = null");
-        StringAssert.Contains(source, "ButtonInactiveForegroundColor = null");
-        Assert.IsFalse(source.Contains("Colors.White", StringComparison.Ordinal));
-        Assert.IsFalse(source.Contains("Colors.Black", StringComparison.Ordinal));
-        Assert.IsFalse(source.Contains("ActualThemeChanged +=", StringComparison.Ordinal));
-        Assert.IsFalse(source.Contains("UpdateTitleBar", StringComparison.Ordinal));
+        StringAssert.Contains(source, "ButtonBackgroundColor = highContrast ? null : Colors.Transparent");
+        StringAssert.Contains(source, "foreground = highContrast ? null : light ? Colors.Black : Colors.White;");
+        StringAssert.Contains(source, "ButtonForegroundColor = foreground;");
+        StringAssert.Contains(source, "ButtonInactiveForegroundColor = highContrast ? null");
+        StringAssert.Contains(source, "Root.ActualThemeChanged += (_, _) => UpdateCaptionButtonColors();");
+        StringAssert.Contains(source, "captionThemeSettings.Changed += CaptionSystemThemeChanged;");
     }
 
     [TestMethod]
@@ -58,10 +59,10 @@ public sealed class UiSourceContractTests
         string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string main = File.ReadAllText(mainPath);
         StringAssert.Contains(main, "SetNavigationItemText(DriversNavigationItem, text[\"NavDrivers\"])");
-        StringAssert.Contains(main, "ShowDriverOverview(image.UefiDrivers);");
+        StringAssert.Contains(main, "ShowDriverOverview(image.UefiDrivers, securityCards);");
         StringAssert.Contains(main, "ShowDriverDetails(image.UefiDrivers);");
 
-        string biosPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "BiosImage.cs");
+        string biosPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "BiosImage.cs");
         string bios = File.ReadAllText(biosPath);
         StringAssert.Contains(bios, "public IReadOnlyList<X99UefiDriverUpdatePlan> X99UefiDriverUpdates");
         StringAssert.Contains(bios, "X99UefiDriverUpdatePlanner.Plan(data, image, cancellationToken)");
@@ -122,6 +123,54 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "UEFI drivers page did not preserve the dark theme.");
     }
 
+    [TestMethod]
+    public void ThemeAndHelpSmokeCoversNativeCaptionCopyMenuAndFocusableTooltips()
+    {
+        string source = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(source, "VerifyCaptionTheme(Colors.Black);");
+        StringAssert.Contains(source, "VerifyCaptionTheme(Colors.White);");
+        StringAssert.Contains(source, "await VerifyCertificateDetailsThemeAsync(smokeDirectory);");
+        StringAssert.Contains(source, "target.ContextFlyout is not TextCommandBarFlyout");
+        StringAssert.Contains(source, "ToolTipService.SetToolTip(target, tooltip);");
+        StringAssert.Contains(source, "AutomationProperties.SetHelpText(target, explanation);");
+        StringAssert.Contains(source, "The TPM tooltip did not open on keyboard focus.");
+        Assert.IsFalse(source.Contains("text[\"ContextHelp\"]", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void UiSmokeChecksAnalysisAcrossWidthsAndNavigation()
+    {
+        string source = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(source, "VerifyAnalysisSummary(wide: false);");
+        StringAssert.Contains(source, "VerifyAnalysisSummary(wide: true);");
+        StringAssert.Contains(source, "await VerifyAnalysisSha256Async();");
+        StringAssert.Contains(source, "Grid identity = AnalysisIdentityCards();");
+        StringAssert.Contains(source, "await VerifyAnalysisActionsAsync(smokeDirectory);");
+        StringAssert.Contains(source, "VerifyAnalysisCardColumns(smokeDirectory, expectedColumns: 1);");
+        StringAssert.Contains(source, "VerifyAnalysisCardColumns(smokeDirectory, expectedColumns: 2);");
+        StringAssert.Contains(source, "VerifyAnalysisCardColumns(smokeDirectory, expectedColumns: 3);");
+        StringAssert.Contains(source, "analysis-features-medium.png");
+        StringAssert.Contains(source, "analysis-structure.png");
+        StringAssert.Contains(source, "analysis-top.png");
+        StringAssert.Contains(source, "analysis-light.png");
+        StringAssert.Contains(source, "analysis-narrow.png");
+        StringAssert.Contains(source, "analysis-narrow-top.png");
+        StringAssert.Contains(source, "AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter presenter");
+        StringAssert.Contains(source, "presenter.Maximize();");
+        StringAssert.Contains(source, "presenter.Restore();");
+        StringAssert.Contains(source, "analysis-maximized.png");
+        StringAssert.Contains(source, "analysis-widths.txt");
+        StringAssert.Contains(source, """VerifyAnalysisViewport(smokeDirectory, "maximized Source");""");
+        StringAssert.Contains(source, """VerifyAnalysisViewport(smokeDirectory, "maximized Analysis on return");""");
+        StringAssert.Contains(source, "SetActionButtonFeedback(copy, copied: true, text[\"Sha256Copied\"]);");
+        StringAssert.Contains(source, "SetActionButtonFeedback(copy, copied: false, string.Empty);");
+        int checksStart = source.IndexOf("private async Task VerifyAnalysisSha256Async(", StringComparison.Ordinal);
+        int checksEnd = source.IndexOf("private static bool AreAnalysisColumnsPositioned(", StringComparison.Ordinal);
+        Assert.IsFalse(source[checksStart..checksEnd].Contains("Clipboard.", StringComparison.Ordinal));
+    }
+
 
     [TestMethod]
     public void WindowSizingConvertsLogicalPixelsAtTheCurrentDpi()
@@ -139,6 +188,36 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(window, "ResizeWindow(UiDesign.SmokeNarrowWindowSize)");
         StringAssert.Contains(window, "ResizeWindow(UiDesign.SmokeMediumWindowSize)");
         Assert.AreEqual(1, window.Split("AppWindow.Resize", StringSplitOptions.None).Length - 1);
+    }
+
+    [TestMethod]
+    public void DiagnosticsShowsSystemQrFirstAndWritesFormattedStatusesInsideDiagnosticText()
+    {
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboDiagnosticsView.cs"));
+        int system = view.IndexOf("system.Name = \"DiagnosticsSystemCard\";", StringComparison.Ordinal);
+        int manual = view.IndexOf("manual.Name = \"DiagnosticsManualCard\";", StringComparison.Ordinal);
+        Assert.IsTrue(system >= 0 && manual > system, "System diagnostics card must precede manual QR check.");
+        StringAssert.Contains(view, "TurboDiagnosticsFormatter.FormatText(reportText)");
+        StringAssert.Contains(view, "DiagnosticTextBox(bootText)");
+        StringAssert.Contains(view, "DiagnosticTextBox(importedDiagnosticsText)");
+        Assert.IsFalse(view.Contains("DiagnosticLineRow", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("DiagnosticsFormatted", StringComparison.Ordinal));
+        string formatter = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "TurboBoost", "TurboDiagnosticsFormatter.cs"));
+        StringAssert.Contains(formatter, "public static string FormatText(string? report)");
+        StringAssert.Contains(formatter, "[ERROR ");
+    }
+
+    [TestMethod]
+    public void UndervoltRuntimeSearchAllowsUnlockOcLockAndInstalledProfile()
+    {
+        string source = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Hardware", "UndervoltSearch.cs"));
+        Assert.IsFalse(source.Contains("OperationError.VoltageOcLock", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("OperationError.VoltageExistingOffsets", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("requireZero", StringComparison.Ordinal));
+        StringAssert.Contains(source, "OC Lock is deliberately");
     }
 
     [TestMethod]
@@ -161,42 +240,110 @@ public sealed class UiSourceContractTests
         string view = File.ReadAllText(viewPath);
         StringAssert.Contains(view, "PersonalizationImageUpdater.SetStartupBeeperDisabledAsync");
         StringAssert.Contains(view, "UiOperationKind.UpdatingBeeper");
+        StringAssert.Contains(view, "PersonalizationInstallLogoFromFile");
+        StringAssert.Contains(view, "PersonalizationInstallLogoFromOs");
+        StringAssert.Contains(view, "Tag = \"file\"");
+        StringAssert.Contains(view, "Tag = \"os\"");
+        StringAssert.Contains(view, "FindConfiguredOemLogoPath()");
+        StringAssert.Contains(view, "WindowsEfiLogoExtractor.TryExtract(");
+        StringAssert.Contains(view, "OsLogoLocator.FindConfigured(configured)");
+        StringAssert.Contains(view, "StartupLogoImageUpdater.ReplacePixelsAsync");
+        string efiLogo = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "Personalization", "WindowsEfiLogoExtractor.cs"));
+        StringAssert.Contains(efiLogo, "bootres.dll");
+        StringAssert.Contains(efiLogo, "WIMApplyImage");
+        StringAssert.Contains(efiLogo, "winlogo*.bmp");
+        string logoUpdater = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "Personalization", "StartupLogoImageUpdater.cs"));
+        StringAssert.Contains(logoUpdater, "RepackExpandedSectionStreamForRelocation");
+        StringAssert.Contains(logoUpdater, "UefiFirmwareVolumeRebuilder.RelocateReplacement");
+        string rebuilder = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Bios", "Uefi", "UefiFirmwareVolumeRebuilder.cs"));
+        StringAssert.Contains(rebuilder, "internal static byte[] RelocateReplacement(");
+        StringAssert.Contains(rebuilder, "CreatePadFile(slotSize");
         Assert.IsFalse(view.Contains("BootLogo", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("ReplaceBootLogo", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("FileTypeImages", StringComparison.Ordinal));
     }
 
     [TestMethod]
-    public void IntelMePageIsConditionalAndOwnsEngineRegionActions()
+    public void IntelMePageExplainsUnavailableEngineAndReportsTheOpenedImageProfile()
     {
         string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
         string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
         string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
-        string tpm = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
 
         StringAssert.Contains(xaml, "x:Name=\"IntelMeNavigationItem\"");
         StringAssert.Contains(xaml, "x:Name=\"IntelMePage\"");
-        StringAssert.Contains(main, "IntelMeNavigationItem.Visibility = available && HasUsableIntelEngineRegion()");
-        StringAssert.Contains(main, "IntelMeNavigationItem.IsEnabled = idle && imageAvailable && HasUsableIntelEngineRegion()");
+        StringAssert.Contains(main, "IntelMeNavigationItem.Visibility = imageNavigationVisibility;");
+        StringAssert.Contains(main, "IntelMeNavigationItem.IsEnabled = idle && imageAvailable;");
+        Assert.IsFalse(main.Contains("page == WorkspacePage.IntelMe && !HasUsableIntelEngineRegion()", StringComparison.Ordinal));
         StringAssert.Contains(main, "WorkspacePage.IntelMe");
         StringAssert.Contains(main, "activeDumpRegions = source == ImageSourceKind.UpdatedImage");
         StringAssert.Contains(main, "? previousDumpRegions");
-        StringAssert.Contains(view, "engine is null || !image.IntelEngineFirmware.RegionPresent");
-        StringAssert.Contains(view, "activeDumpRegions.Count > 0");
-        StringAssert.Contains(view, "status is not null && status.Readable");
-        StringAssert.Contains(view, "activeSource == ImageSourceKind.File || activeSource == ImageSourceKind.UpdatedImage");
+        StringAssert.Contains(view, "GetIntelEngineAvailability() == IntelEngineAvailability.Available");
+        StringAssert.Contains(view, "status is { Readable: false }");
+        StringAssert.Contains(view, "activeDumpRegions.Count > 0 && status is null");
+        StringAssert.Contains(view, "activeDumpRegions.Count == 0 && activeSource is not (ImageSourceKind.File or ImageSourceKind.UpdatedImage)");
+        StringAssert.Contains(view, "image.IntelEngineFirmware.RegionPresent");
+        Assert.IsTrue(view.IndexOf("status is { Readable: false }", StringComparison.Ordinal) <
+            view.IndexOf("image.IntelEngineFirmware.RegionPresent", StringComparison.Ordinal),
+            "Hardware read failure must take precedence over placeholder detection.");
+        foreach (string reason in new[] { "MissingRegion", "UnreadableRegion", "Placeholder", "NotIntelSpi" })
+        {
+            StringAssert.Contains(view, $"IntelEngineAvailability.{reason} => \"IntelMeUnavailable{reason}\"");
+        }
+        int mePage = xaml.IndexOf("x:Name=\"IntelMePage\"", StringComparison.Ordinal);
+        int tpmPage = xaml.IndexOf("x:Name=\"TpmPage\"", StringComparison.Ordinal);
+        StringAssert.Contains(xaml[mePage..tpmPage], "x:Name=\"IntelMeNoticeBar\" IsOpen=\"False\" IsClosable=\"False\"");
+        StringAssert.Contains(view, "IntelMeNoticeBar.IsOpen = false;");
+        StringAssert.Contains(main, "IntelMeNoticeBar.IsOpen = false;");
+        StringAssert.Contains(view, "SetNotice(IntelMeNoticeBar, text[\"IntelMeUnavailableTitle\"], text[reasonKey], InfoBarSeverity.Warning);");
         Assert.IsFalse(view.Contains("activeSource == ImageSourceKind.PartialSpi", StringComparison.Ordinal),
             "ME usability must follow preserved dump-region provenance, not the transient source enum.");
-        StringAssert.Contains(view, "X99SpiFlasher(driver).FlashEngine");
+        StringAssert.Contains(view, "EngineFamilyText(image.IntelEngineFirmware.Family)");
+        StringAssert.Contains(view, "image.IntelEngineFirmware.Version ?? text[\"NotAvailable\"]");
+        StringAssert.Contains(view, "IntelMeCatalogProfileText(image.IntelEngineFirmware)");
+        StringAssert.Contains(view, "IntelEngineCatalog.PinnedEntries.FirstOrDefault");
+        StringAssert.Contains(view, "candidate.Family == family && candidate.Version == report.Version && candidate.Size == report.RegionLength");
+        StringAssert.Contains(view, "string.Equals(candidate.Sha256, report.RegionSha256, StringComparison.OrdinalIgnoreCase)");
+        StringAssert.Contains(view, "entry is null ? text[\"IntelMeCatalogNoMatch\"]");
+        Assert.IsFalse(view.Contains("ShowIntelEngineRepairCard", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains(".FlashEngine(", StringComparison.Ordinal));
+        StringAssert.Contains(view, "IntelEngineImageUpdater.ReplaceRegionFileAsync");
+        StringAssert.Contains(view, "IntelMeUpdateAppliedMessage");
+        StringAssert.Contains(view, "IntelMeCleanAppliedMessage");
+        Assert.IsFalse(view.Contains("IntelMeUpdateFromFile", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("IntelMeCleanPrepare", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("IntelMeCleanExport", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains(".FlashEngineRegion(", StringComparison.Ordinal));
+        StringAssert.Contains(view, "IntelMePrivacyArticle");
+        StringAssert.Contains(view, "https://habr.com/ru/companies/pt/articles/336242/");
+        StringAssert.Contains(view, "AddProtectionDetail(values, \"FRAP\"");
+        Assert.IsFalse(view.Contains("IntelMeSpiProtectionHelp", StringComparison.Ordinal));
+        int detailStart = view.IndexOf("private static void AddProtectionDetail", StringComparison.Ordinal);
+        int detailEnd = view.IndexOf("private static bool RangeBoundsValid", StringComparison.Ordinal);
+        Assert.IsTrue(detailStart >= 0 && detailEnd > detailStart);
+        Assert.IsFalse(view[detailStart..detailEnd].Contains("Opacity", StringComparison.Ordinal));
+        StringAssert.Contains(view, "summary + Environment.NewLine + explanation");
+        StringAssert.Contains(view, "IntelMeSpiFrapExplanation");
+        StringAssert.Contains(view, "IntelMeSpiProtectedRangeOnExplanation");
+        StringAssert.Contains(view, "IntelMeSpiProtectedRangeOffExplanation");
+        StringAssert.Contains(view, "FormatBiosControlExplanation(snapshot.BiosControl)");
+        StringAssert.Contains(view, "IntelMeSpiBiosControlExplanation");
+        StringAssert.Contains(view, "IntelMeSpiOtherBitsFormat");
+        StringAssert.Contains(view, "IntelMeCleanNotApplied");
+        StringAssert.Contains(view, "IntelMeCleanApplied\"");
+        StringAssert.Contains(view, "IntelMeCleanAlreadyApplied");
+        StringAssert.Contains(view, "IsIntelMeAlreadyCleaned(image)");
+        StringAssert.Contains(view, "intelMeCleanCache[cleanedSha] = true;");
+        StringAssert.Contains(main, "SetNotice(IntelMeNoticeBar, title, message, severity);");
+        Assert.IsFalse(view.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
-        StringAssert.Contains(view, "TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImage");
-        Assert.IsFalse(tpm.Contains("flasher.FlashEngine", StringComparison.Ordinal));
-        Assert.IsFalse(tpm.Contains("ReadLiveEngineFirmware", StringComparison.Ordinal));
-        Assert.IsFalse(tpm.Contains("TpmBiosRepairEngineProfiles", StringComparison.Ordinal));
     }
 
     [TestMethod]
-    public void TpmPageShowsFirmwareInformationFromTheImage()
+    public void TpmPageShowsFirmwareInformationAndReadOnlyDiagnosticIllustrations()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
@@ -206,13 +353,60 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "TpmNavigationItem.IsEnabled = TpmUiEnabled && idle && imageAvailable;");
         StringAssert.Contains(source, "if (page == WorkspacePage.Tpm && !TpmUiEnabled)");
         StringAssert.Contains(source, "if (TpmUiEnabled)");
-        StringAssert.Contains(source, "ShowTpmOverview(image.TpmFirmware);");
+        StringAssert.Contains(source, "ShowTpmOverview(image.TpmFirmware, features);");
         StringAssert.Contains(source, "ShowTpmDetails(image.TpmFirmware);");
+        StringAssert.Contains(source, "TpmHeading.Text = text[\"TpmTitle\"];");
+        StringAssert.Contains(source, "SetNavigationItemText(TpmNavigationItem, text[\"NavTpm\"]);");
+        int renderStart = source.IndexOf("private void RenderActiveImageViews()", StringComparison.Ordinal);
+        string render = source[renderStart..];
+        StringAssert.Contains(render, "TpmResults.Children.Clear();");
+        StringAssert.Contains(render, "if (currentPage == WorkspacePage.Tpm)");
+        StringAssert.Contains(render, "ShowTpmDetails(image.TpmFirmware);");
 
+        StringAssert.Contains(source, "windowsTpmStatusProvider = WindowsTpmReader.Check");
+        StringAssert.Contains(source, "bitLockerStatusProvider = BitLockerReader.Check");
         string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
-        Assert.IsFalse(view.Contains("WindowsTpmReader", StringComparison.Ordinal));
+        StringAssert.Contains(view, "(windowsTpmStatusProvider(), bitLockerStatusProvider())");
         StringAssert.Contains(view, "report.Descriptor.Transport");
+        StringAssert.Contains(view, "TpmWindowsStatusText(tpmReport)");
+        StringAssert.Contains(view, "BitLockerStatusText(bitLocker)");
+        StringAssert.Contains(view, "AddRowWithHelp(rows, text[\"BitLockerStatusTitle\"]");
         StringAssert.Contains(view, "TpmAh52Instructions");
+        StringAssert.Contains(view, "TpmAh52Pictures");
+        Assert.IsFalse(view.Contains("TpmDiagnosis", StringComparison.Ordinal));
+        int refresh = view.IndexOf("_ = RefreshTpmComputerStatusAsync(computer, rows, revision);", StringComparison.Ordinal);
+        int isolation = view.IndexOf("ShowTpmAh52Isolation(TpmResults);", StringComparison.Ordinal);
+        int map = view.IndexOf("ShowTpmSocketMap(TpmResults);", StringComparison.Ordinal);
+        Assert.IsTrue(refresh >= 0 && refresh < isolation && isolation < map);
+
+        string reader = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Hardware", "WindowsTpmReader.cs"));
+        StringAssert.Contains(reader, "X99HostProbe.IsX99Host()");
+        StringAssert.Contains(reader, "Win32_Tpm");
+        StringAssert.Contains(reader, "InvokeMethod(\"IsReady\", null, null)");
+        foreach (string forbidden in new[]
+        {
+            "SetPhysicalPresence", "TakeOwnership", "ChangeOwnerAuth", "Clear_", "Disable(", "Enable("
+        })
+        {
+            Assert.IsFalse(reader.Contains(forbidden, StringComparison.Ordinal), forbidden);
+        }
+    }
+
+    [TestMethod]
+    public void UiSmokeChecksTpmSystemStatusAndMapAfterNormalTpmNavigation()
+    {
+        string source = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        int smokeStart = source.IndexOf("private async Task RunUiSmokeAsync(", StringComparison.Ordinal);
+        int analysisChecks = source.IndexOf("private async Task VerifyAnalysisActionsAsync(", StringComparison.Ordinal);
+        string smoke = source[smokeStart..analysisChecks];
+        int navigation = smoke.IndexOf("NavigateTo(WorkspacePage.Tpm);", StringComparison.Ordinal);
+        int diagnosis = smoke.IndexOf("await VerifyTpmSystemStatusAsync(smokeDirectory);", StringComparison.Ordinal);
+        int map = smoke.IndexOf("await VerifyTpmSocketMapAsync(smokeDirectory);", StringComparison.Ordinal);
+        Assert.IsTrue(navigation >= 0 && navigation < diagnosis && diagnosis < map);
+        StringAssert.Contains(source, "windowsTpmStatusProvider = static () => new WindowsTpmReport(WindowsTpmState.Ready, \"2.0\");");
+        StringAssert.Contains(source, "bitLockerStatusProvider = static () => BitLockerProtectionStatus.NotEncrypted;");
+        StringAssert.Contains(source, "TPM page must not expose the TPM/TCG repair workflow.");
     }
 
     [TestMethod]
@@ -301,23 +495,40 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(xaml, "x:Name=\"SaveNavigationItem\"");
         StringAssert.Contains(xaml, "x:Name=\"SavePage\"");
 
-        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string view = File.ReadAllText(viewPath);
-        StringAssert.Contains(view, "AddTurboBoostSummary(card, image);");
+        string undervoltView = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "TurboBoost", "TurboBoostUndervoltView.cs"));
+        Assert.IsFalse(undervoltView.Contains("AddS3ResumeSettings", StringComparison.Ordinal));
+        Assert.IsFalse(File.Exists(Path.Combine(Path.GetDirectoryName(viewPath)!, "TurboS3ResumeView.cs")));
+        string unlockUpdater = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "TurboBoost", "TurboBoostUnlockImageUpdater.cs"));
+        StringAssert.Contains(unlockUpdater, "TurboS3ResumeImageUpdater.Synchronize");
+
+        StringAssert.Contains(view, """StackPanel technical = TurboDisclosure("TurboTechnical");""");
+        StringAssert.Contains(view, "AddTurboBoostSummary(summary, image);");
         StringAssert.Contains(view, "AddTurboBoostSummary(summary, image);");
         StringAssert.Contains(view, "text[OperationError.CpuPatchRemovalUnsupported] : TurboBoostCpuPatchRemovalStatusText(report)");
         StringAssert.Contains(view, "TurboCheckDriverImageUpdater.Plan");
         StringAssert.Contains(view, "TurboCheckDriverImageUpdater.ApplyFileAsync");
         StringAssert.Contains(view, "TurboBoostSetupImageUpdater.Plan");
         StringAssert.Contains(view, "TurboBoostSetupImageUpdater.ApplyFileAsync");
+        StringAssert.Contains(view, "private int iccMax = 2048;");
+        StringAssert.Contains(view, "private bool? tStatesDisabled = true;");
+        StringAssert.Contains(view, "private string? powerTechnology = \"Custom\";");
+        StringAssert.Contains(view, "ItemsSource = new[] { text[\"TurboBoostTStatesDisable\"], text[\"TurboBoostTStatesEnable\"] }");
+        StringAssert.Contains(view, "\"Energy Efficient\" => 1,");
+        StringAssert.Contains(view, "AddRow(instructions, \"Power Technology\", \"Custom\");");
+        Assert.IsFalse(view.Contains("TurboBoostAutomatic", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("Power Technology\", \"Traditional\"", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("UefiTurboCheckReportReader", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("FlashActiveImage", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("TurboBoostBaselineStore", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("TurboBoostEvaluate", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("TurboBoostBenchmark.RunAsync", StringComparison.Ordinal));
         StringAssert.Contains(view, "ShowTurboBoostComparison();");
-        string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostComparisonView.cs"));
-        StringAssert.Contains(comparison, "TurboBoostBenchmark.RunAsync(progress, token)");
+        string comparison = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostComparisonView.cs"));
+        StringAssert.Contains(comparison, "TurboBoostBenchmarkWindows.RunAsync(progress, token)");
         StringAssert.Contains(comparison, "TurboBoostComparison.GainPercent(before, after)");
         Assert.IsFalse(comparison.Contains("InstallFileAsync", StringComparison.Ordinal));
         StringAssert.Contains(view, "RenderTurboBoostUnlockActions");
@@ -349,14 +560,14 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(view.Contains("CpuPatchImageUpdater.RemoveFileAsync(", StringComparison.Ordinal));
         StringAssert.Contains(view, "TurboBoostNoticeBar");
         Assert.IsFalse(view.Contains("TurboBoostRemoveConfirmTitle", StringComparison.Ordinal));
-        Assert.IsFalse(view.Contains("ShowDialogAsync", StringComparison.Ordinal));
+        StringAssert.Contains(view, "ConfirmTurboCsmDisableAsync");
         StringAssert.Contains(view, "Task.Run(");
     }
 
     [TestMethod]
     public void ForeignUnlockCleanupUiExecutesOnlySingleVerifiedForeignFfsWithoutBaseline()
     {
-        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string view = File.ReadAllText(viewPath);
 
         StringAssert.Contains(view, "TurboBoostForeignUnlockModules");
@@ -438,12 +649,16 @@ public sealed class UiSourceContractTests
 
         StringAssert.Contains(source, "ImageSourceKind.UpdatedImage => text[\"SourceModifiedName\"]");
         StringAssert.Contains(source, "ImageSourceKind.FullSpi or ImageSourceKind.PartialSpi or ImageSourceKind.BiosRegion => text[\"SourceSystemName\"]");
-        StringAssert.Contains(source, "activeSource == ImageSourceKind.UpdatedImage && !string.IsNullOrWhiteSpace(activeInputPath)");
+        StringAssert.Contains(source, "source == ImageSourceKind.UpdatedImage && !string.IsNullOrWhiteSpace(activeInputPath)");
         StringAssert.Contains(source, "source == ImageSourceKind.File ? ActiveFileTooltip(image) : displayName");
         StringAssert.Contains(source, "ImageSourceKind.UpdatedImage => previousInputPath");
         StringAssert.Contains(source, "ImageSourceKind.UpdatedImage => previousPackageEntry");
         StringAssert.Contains(source, "? previousDumpRegions");
-        StringAssert.Contains(source, "AddRow(summary, text[\"Path\"], activeInputPath ?? image.FilePath);");
+        StringAssert.Contains(source, "AddImageActionButtons(summary, activeInputPath ?? image.FilePath, image.Sha256);");
+        StringAssert.Contains(source, "Name = \"AnalysisImageActions\"");
+        StringAssert.Contains(source, "data.SetText(path);");
+        StringAssert.Contains(source, "Windows.System.Launcher.LaunchFolderAsync(");
+        StringAssert.Contains(source, "await StorageFolder.GetFolderFromPathAsync(directory))");
     }
 
     [TestMethod]
@@ -452,7 +667,7 @@ public sealed class UiSourceContractTests
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Localization", "ru-RU.json");
         string source = File.ReadAllText(path);
 
-        StringAssert.Contains(source, "\"SecureBootSummary\": \"SecureBoot\"");
+        StringAssert.Contains(source, "\"SecureBootSummary\": \"Secure Boot\"");
     }
 
     [TestMethod]
@@ -477,7 +692,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void ManagementEngineOnlyReadRestrictionIsNotPresentedAsAUserFacingProblem()
+    public void ManagementEngineOnlyReadRestrictionIsExplainedOnIntelMePage()
     {
         string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string source = File.ReadAllText(path);
@@ -485,6 +700,8 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, ".Where(region => region.Kind != FlashRegionKind.ME)");
         StringAssert.Contains(source, "managementEngineIsTheOnlyUnreadableRegion");
         StringAssert.Contains(source, "if (!managementEngineIsTheOnlyUnreadableRegion)");
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
+        StringAssert.Contains(view, "IntelEngineAvailability.UnreadableRegion => \"IntelMeUnavailableUnreadableRegion\"");
     }
 
     [TestMethod]
@@ -522,9 +739,15 @@ public sealed class UiSourceContractTests
         string source = File.ReadAllText(path);
 
         StringAssert.Contains(source, "private void ContentScrollerSizeChanged");
+        StringAssert.Contains(source, "RegisterPropertyChangedCallback(ScrollViewer.ViewportWidthProperty");
         StringAssert.Contains(source, "ResponsiveLayout.Calculate(");
         StringAssert.Contains(source, "UiResourceKeys.LayoutActionCardsTwoColumnMinWidth");
+        StringAssert.Contains(source, "bool useFullViewport = currentPage == WorkspacePage.Analysis;");
+        StringAssert.Contains(source, "ContentPanel.MaxWidth = useFullViewport ? double.PositiveInfinity : maxContentWidth;");
         StringAssert.Contains(source, "ContentPanel.Width = layout.ContentWidth;");
+        int navigation = source.IndexOf("private void NavigateTo(WorkspacePage page)", StringComparison.Ordinal);
+        int selectionSync = source.IndexOf("private void SynchronizeNavigationSelection()", StringComparison.Ordinal);
+        StringAssert.Contains(source[navigation..selectionSync], "ApplyResponsiveLayout(ContentScroller.ActualWidth);");
         StringAssert.Contains(source, "Grid.SetRow(SystemCard, layout.UseTwoColumnActions ? 0 : 1);");
         StringAssert.Contains(source, "Grid.SetColumn(SystemCard, layout.UseTwoColumnActions ? 1 : 0);");
     }
@@ -547,29 +770,126 @@ public sealed class UiSourceContractTests
     {
         string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
         string main = File.ReadAllText(mainPath);
-        StringAssert.Contains(main, "ShowFirmwareImageIdentity();");
-        StringAssert.Contains(main, "FirmwareImageIdentity identity = activeImage?.FirmwareIdentity ?? FirmwareImageIdentity.Empty;");
-        StringAssert.Contains(main, "Card(Results, text[\"BiosInformation\"])");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosManufacturer)");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosVersion)");
-        StringAssert.Contains(main, "IdentityValue(identity.BiosReleaseDate)");
-        StringAssert.Contains(main, "Card(Results, text[\"SystemBoard\"])");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardManufacturer)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardName)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardVersion)");
-        StringAssert.Contains(main, "IdentityValue(identity.BoardSerialNumber)");
+        StringAssert.Contains(main, "ShowFirmwareImageIdentity(image, activeSource.Value);");
+        StringAssert.Contains(main, "FirmwareImageIdentity identity = image.FirmwareIdentity;");
+        StringAssert.Contains(main, """StackPanel bios = Card(grid, text["BiosInformation"]);""");
+        StringAssert.Contains(main, "IdentityValue(identity.BiosManufacturer, false, false)");
+        StringAssert.Contains(main, "IdentityValue(identity.BiosVersion, identity.BiosMessageUnreadable, false)");
+        StringAssert.Contains(main, "IdentityReleaseDate(identity)");
+        StringAssert.Contains(main, """StackPanel board = Card(grid, text["SystemBoard"]);""");
+        StringAssert.Contains(main, "identity.BoardManufacturer,");
+        StringAssert.Contains(main, """AddRow(board, text["BoardModel"], IdentityValue(""");
+        StringAssert.Contains(main, "identity.BoardName,");
+        StringAssert.Contains(main, "identity.BoardVersion,");
+        StringAssert.Contains(main, "IdentityValue(identity.BoardSerialNumber, false, true)");
+        StringAssert.Contains(main, "IdentityImageScope");
+        StringAssert.Contains(main, "Glyph = UiGlyphs.Info");
+        string design = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Layout", "UiDesign.cs"));
+        StringAssert.Contains(design, """Info = "\uE946";""");
+        StringAssert.Contains(main, "FirmwareImageIdentity.TryParseBiosReleaseDate(identity.BiosReleaseDate, out DateOnly date)");
+        StringAssert.Contains(main, "date.ToString(text[\"BiosReleaseDateFormat\"], text.Culture)");
+        Assert.IsFalse(main.Contains("IdentityValue(identity.BiosReleaseDate)", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("SystemFirmwareIdentity", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("SystemFirmwareIdentityReader", StringComparison.Ordinal));
         Assert.IsFalse(main.Contains("PreferSystemIdentity", StringComparison.Ordinal));
         string appDirectory = Path.GetDirectoryName(mainPath)!;
         Assert.IsFalse(File.Exists(Path.Combine(appDirectory, "SystemFirmwareIdentity.cs")));
 
-        string imageReaderPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "FirmwareImageIdentity.cs");
+        string imageReaderPath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "FirmwareImageIdentity.cs");
         string imageReader = File.ReadAllText(imageReaderPath);
         StringAssert.Contains(imageReader, "BIOS Message:");
         StringAssert.Contains(imageReader, "$FID");
         StringAssert.Contains(imageReader, "firmware-board-identities.json");
         Assert.IsFalse(imageReader.Contains("DllImport", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void AnalysisPageSurfacesCompactStatusWarningsAndReadableIdentityDetails()
+    {
+        string main = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        string app = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "App.xaml"));
+
+        int statusSummary = main.IndexOf(
+            "Results.Children.Add(BuildAnalysisStatusSummary(image));",
+            StringComparison.Ordinal);
+        int summaryCard = main.IndexOf(
+            "ShowFirmwareImageIdentity(image, activeSource.Value);",
+            StringComparison.Ordinal);
+        Assert.IsTrue(statusSummary >= 0 && summaryCard > statusSummary,
+            "The compact warning summary must precede the image information card.");
+        StringAssert.Contains(main,
+            "BuildSecureBootNotices(secureBootReport, includeMissingCertificates: false, includeUpdateBlocked: false)");
+        StringAssert.Contains(main, "AnalysisSecureBootWarningsFormat");
+        StringAssert.Contains(main, "AnalysisSecureBootErrorsFormat");
+        StringAssert.Contains(main, "AnalysisSecureBootErrorsAndWarningsFormat");
+        StringAssert.Contains(main, "UefiDriverNoKnownIssuesNoticeTitle");
+        StringAssert.Contains(main, "AnalysisUefiAttentionFormat");
+        StringAssert.Contains(main, "AnalysisUefiIncomplete");
+        StringAssert.Contains(main, "AnalysisUefiNoDrivers");
+        StringAssert.Contains(main, "private InfoBar BuildAnalysisStatusSummary");
+        StringAssert.Contains(main, "Style = UiResources.Get<Style>(UiResourceKeys.AnalysisSummaryInfoBarStyle),");
+        StringAssert.Contains(main, """Title = text["AnalysisSecuritySummary"],""");
+        StringAssert.Contains(main, "IsIconVisible = false,");
+        StringAssert.Contains(main, "UiResourceKeys.LayoutAnalysisStatusMaxWidth");
+        StringAssert.Contains(main, """var grid = new Grid { Name = "AnalysisIdentityCards" };""");
+        StringAssert.Contains(main, """StackPanel summary = Card(grid, text["Summary"]);""");
+        StringAssert.Contains(main,
+            "UseResponsiveCards(grid, UiResources.Get<double>(UiResourceKeys.LayoutOverviewCardMinWidth), maxColumns: 3);");
+        StringAssert.Contains(main, "UseResponsiveCards(features,");
+        StringAssert.Contains(main, "groups.Children.Add(AnalysisStatusGroup(");
+        StringAssert.Contains(main,
+            """text["SecureBootSummary"], secureBootSeverity, [secureBootSummary], ShowSecureBootPage""");
+        StringAssert.Contains(main,
+            """text["UefiDriversSummary"], driverSeverity, driverSummaries, ShowDriversPage""");
+        StringAssert.Contains(main, "text[\"Checks\"], structureSeverity");
+        StringAssert.Contains(main, "AnalysisStructureNoKnownIssues");
+        StringAssert.Contains(main, "structureIssues.Count == 0 ? [text[\"AnalysisStructureNoKnownIssues\"]]");
+        StringAssert.Contains(main, "ShowStructureDetailsPage");
+        StringAssert.Contains(main, "text[\"AnalysisTpmSummary\"], tpmSeverity");
+        StringAssert.Contains(main, "text[\"AnalysisSmartFanSummary\"], smartFanSeverity");
+        StringAssert.Contains(main, "text[\"AnalysisTurboBoostSummary\"], turboSeverity");
+        StringAssert.Contains(main, "ShowTpmPage");
+        StringAssert.Contains(main, "ShowPersonalizationPage");
+        StringAssert.Contains(main, "ShowTurboBoostPage");
+        StringAssert.Contains(main, "groups.Children[0] is not Grid secureBoot");
+        StringAssert.Contains(main, "groups.Children[5] is not Grid turboBoost");
+        StringAssert.Contains(main, "UseResponsiveCards(groups, 240, maxColumns: 3);");
+        StringAssert.Contains(main, "secureBootWarnings > 0 || secureBootReport.Incomplete");
+        StringAssert.Contains(main, "driverAttention > 0 || driverReport.Incomplete");
+        StringAssert.Contains(main, "Margin = new Thickness(0, 4, 0, 8)");
+        StringAssert.Contains(main, "Style = UiResources.Get<Style>(styleKey),");
+        StringAssert.Contains(main, "var details = new HyperlinkButton");
+        StringAssert.Contains(main, """string caption = text["ShowDetails"];""");
+        StringAssert.Contains(main, """string.Format(text.Culture, text["InlinePairFormat"], caption, title)""");
+        StringAssert.Contains(main, "grid.SizeChanged +=");
+
+        StringAssert.Contains(main, "AddImageActionButtons(summary, activeInputPath ?? image.FilePath, image.Sha256);");
+        StringAssert.Contains(main, """string caption = text["Sha256Copy"];""");
+        StringAssert.Contains(main, "TextWrapping = TextWrapping.NoWrap,");
+        StringAssert.Contains(main, "AutomationProperties.SetHelpText(button, tooltip);");
+        StringAssert.Contains(main, "MinHeight = 32");
+        Assert.IsFalse(main.Contains("CreateRow(text[\"Sha256\"]", StringComparison.Ordinal));
+        StringAssert.Contains(main, "package.SetText(sha256);");
+        StringAssert.Contains(main, "ShowStatus(text[\"Error\"], errorText, InfoBarSeverity.Error);");
+        StringAssert.Contains(main, "SetActionButtonFeedback(button, copied: true, successText);");
+        StringAssert.Contains(main, "label.Opacity = copied ? 0 : 1;");
+        StringAssert.Contains(main, "check.Visibility = copied ? Visibility.Visible : Visibility.Collapsed;");
+        StringAssert.Contains(main, "AutomationEvents.LiveRegionChanged");
+        StringAssert.Contains(main,
+            "Width = new GridLength(UiResources.Get<double>(UiResourceKeys.LayoutRowLabelWidth))");
+        Assert.IsFalse(main.Contains("LayoutRowLabelMaxWidth", StringComparison.Ordinal));
+
+        StringAssert.Contains(app, "x:Key=\"LayoutRowLabelWidth\">160</x:Double>");
+        Assert.IsFalse(app.Contains("x:Key=\"StatusSummary", StringComparison.Ordinal));
+        StringAssert.Contains(app, "x:Key=\"InfoBarSuccessSeverityBackgroundBrush\"");
+        StringAssert.Contains(app, "Color=\"{ThemeResource CardBackgroundFillColorDefault}\"");
+        StringAssert.Contains(main, "text[\"IdentityNotPresent\"]");
+        StringAssert.Contains(main, "text[\"IdentityNotSpecified\"]");
+        StringAssert.Contains(main, "text[\"IdentityReadError\"]");
+        StringAssert.Contains(main, "text[\"IdentityUnrecognizedValueFormat\"]");
     }
 
     [TestMethod]
@@ -602,9 +922,10 @@ public sealed class UiSourceContractTests
         string xaml = File.ReadAllText(xamlPath);
         int label = xaml.IndexOf("x:Name=\"CurrentFileLabel\"", StringComparison.Ordinal);
         Assert.IsTrue(label >= 0);
-        string labelMarkup = xaml[label..Math.Min(xaml.Length, label + 700)];
-        StringAssert.Contains(labelMarkup, "HorizontalAlignment=\"Stretch\"");
-        StringAssert.Contains(labelMarkup, "TextAlignment=\"Center\"");
+        int dot = xaml.IndexOf("x:Name=\"CurrentFileDot\"", StringComparison.Ordinal);
+        Assert.IsTrue(dot >= 0, "The current-image status chip needs its accent dot.");
+        string footer = xaml[..xaml.IndexOf("</NavigationView.PaneFooter>", StringComparison.Ordinal)];
+        StringAssert.Contains(footer, "HorizontalAlignment=\"Center\"");
     }
 
     [TestMethod]
@@ -621,7 +942,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "MaterializePackageCandidateAsync(selected, token)");
         StringAssert.Contains(source, "packageEntry: selected.LogicalPath");
 
-        string packagePath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "FirmwarePackage.cs");
+        string packagePath = RepositoryTestFiles.Find("src", "XeonV3Control.Core", "Images", "FirmwarePackage.cs");
         string packageSource = File.ReadAllText(packagePath);
         Assert.IsFalse(packageSource.Contains("Process.Start", StringComparison.Ordinal));
         Assert.IsFalse(packageSource.Contains("ProcessStartInfo", StringComparison.Ordinal));
@@ -735,7 +1056,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(main, "private InfoBar Notice(string title, string message, InfoBarSeverity severity, bool isClosable = false)");
         StringAssert.Contains(main, "IsClosable = isClosable");
 
-        string turboPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoostView.cs");
+        string turboPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "TurboBoost", "TurboBoostView.cs");
         string turbo = File.ReadAllText(turboPath);
         int detectedStart = turbo.IndexOf("TurboBoostUnlockStatus.Detected => Notice(", StringComparison.Ordinal);
         int possibleStart = turbo.IndexOf("TurboBoostUnlockStatus.Possible => Notice(", detectedStart, StringComparison.Ordinal);
@@ -812,5 +1133,317 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(save.Contains("TpmRouteFixPackage", StringComparison.Ordinal));
     }
 
-}
+    [TestMethod]
+    public void RamPageUsesGatedInventoryAndActiveImageUnlockWithoutDirectFlash()
+    {
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "RamView.cs");
+        string view = File.ReadAllText(viewPath);
+        StringAssert.Contains(view, "ShowMemoryInventory(image);");
+        StringAssert.Contains(view, "ShowMemoryTimings(source, image, report);");
+        StringAssert.Contains(view, "ShowNumaTopology(source, image);");
+        StringAssert.Contains(view, "ShowMemoryMap();");
+        StringAssert.Contains(view, "ShowMemoryUnlock(source, image, report);");
+        StringAssert.Contains(view, "ShowMemoryStability();");
+        StringAssert.Contains(view, "MemoryBoardGate.Evaluate(image, X99HostProbe.IsX99Host())");
+        StringAssert.Contains(view, "RamInventoryTitle");
+        StringAssert.Contains(view, "RamFrequency");
+        StringAssert.Contains(view, "RamMemoryMapTitle");
+        StringAssert.Contains(view, "SystemMemoryMapReader.Read()");
+        StringAssert.Contains(view, "NumaTopologyProfile.Inspect(source, image, 0)");
+        StringAssert.Contains(view, "ramStabilityHistory");
+        Assert.IsFalse(view.Contains("ShowRamMore", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("RamMoreTitle", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("RamMoreList", StringComparison.Ordinal));
+        foreach (string culture in LocalizationCatalog.SupportedCultures)
+        {
+            string localization = File.ReadAllText(RepositoryTestFiles.Find(
+                "src", "XeonV3Control.Core", "Localization", culture + ".json"));
+            Assert.IsFalse(localization.Contains("\"RamMoreTitle\"", StringComparison.Ordinal), culture);
+            Assert.IsFalse(localization.Contains("\"RamMoreList\"", StringComparison.Ordinal), culture);
+        }
+        StringAssert.Contains(view, "RamTimingsTitle");
+        StringAssert.Contains(view, "RamTrainedTimingsUnavailable");
+        StringAssert.Contains(view, "RamSpdLiveRead");
+        StringAssert.Contains(view, "ThrottleStopDriver.OpenForSmbus(token)");
+        StringAssert.Contains(view, "SmbusSpdReader.ReadAll(driver, token)");
+        StringAssert.Contains(view, "MemoryTimingUnlock.PrepareFileAsync(image, destination, token)");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.RamTimingUnlock");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Ram);");
+        StringAssert.Contains(view, "UiOperationKind.PreparingRamTimingUnlock");
+        StringAssert.Contains(view, "UiOperationKind.ReadingMemorySpd");
 
+        Assert.IsFalse(view.Contains("SystemFileSaveDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("File.WriteAllBytes", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashUnlockedRamAsync", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("X99SpiFlasher", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashBios", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("MemoryTimingUnlock.Apply", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("ContentDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("TextBox", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("NumberBox", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("Slider", StringComparison.Ordinal));
+
+        string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
+        string main = File.ReadAllText(mainPath);
+        StringAssert.Contains(main,
+            "if (operationKind is UiOperationKind.PreparingRamTimingUnlock or UiOperationKind.ReadingMemorySpd)");
+        StringAssert.Contains(main, "RamResults.Children.Clear();");
+        Assert.IsFalse(main.Contains("FlashingRamImage", StringComparison.Ordinal));
+
+        string sessionPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SessionLifetime.cs");
+        StringAssert.Contains(File.ReadAllText(sessionPath),
+            "TemporaryBiosArtifact.RamTimingUnlock => ApplicationIdentity.RamTimingUnlockArtifactPrefix");
+        string identityPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "ApplicationIdentity.cs");
+        StringAssert.Contains(File.ReadAllText(identityPath),
+            "RamTimingUnlockArtifactPrefix = \"ram-timing-unlock\"");
+    }
+
+
+    [TestMethod]
+    public void FlashKeepsTheBitLockerRecoveryWarningAndWritesOnlyBios()
+    {
+        string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
+        string save = File.ReadAllText(savePath);
+        StringAssert.Contains(save, "BitLockerWarningMessage");
+        StringAssert.Contains(save, "BitLockerWarningTitle");
+        Assert.IsFalse(save.Contains("BitLockerStatusTitle", StringComparison.Ordinal));
+        Assert.IsFalse(save.Contains("BitLockerReader", StringComparison.Ordinal));
+        Assert.IsFalse(save.Contains("BitLockerProtectionStatus", StringComparison.Ordinal));
+        StringAssert.Contains(save, "FlashBios(target, targetImage");
+        StringAssert.Contains(save, "originalEngineReport");
+        StringAssert.Contains(save, "AddChangedEngineNotice(content, targetImage);");
+        StringAssert.Contains(save, "FlashEngineRegion(target, targetImage, targetEngine");
+        StringAssert.Contains(save, "requiredScope: FirmwareReadScope.FullSpi");
+        Assert.IsTrue(save.IndexOf("VerifiedDump.CreateAsync(", StringComparison.Ordinal) <
+            save.IndexOf("FlashEngineRegion(target, targetImage, targetEngine", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void AllWorkspacePagesAndNavigationItemsAreDeclared()
+    {
+        string xamlPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
+        string xaml = File.ReadAllText(xamlPath);
+
+        string[] navigationItems =
+        [
+            "SourceNavigationItem", "AnalysisNavigationItem", "SecureBootNavigationItem", "DriversNavigationItem",
+            "ReBarNavigationItem", "TurboBoostNavigationItem", "RamNavigationItem", "PersonalizationNavigationItem",
+            "IntelMeNavigationItem", "TpmNavigationItem", "SaveNavigationItem"
+        ];
+        string[] pages =
+        [
+            "SourcePage", "AnalysisPage", "SecureBootPage", "DriversPage", "ReBarPage", "TurboBoostPage",
+            "RamPage", "PersonalizationPage", "IntelMePage", "TpmPage", "SavePage"
+        ];
+
+        foreach (string name in navigationItems.Concat(pages))
+        {
+            StringAssert.Contains(xaml, $"x:Name=\"{name}\"");
+        }
+    }
+
+    [TestMethod]
+    public void FirmwareSetupFormIsEnglishOnlyByDesign()
+    {
+        string path = RepositoryTestFiles.Find("firmware", "TurboUnlockDxe", "SetupMenu.h");
+        string source = File.ReadAllText(path);
+
+        StringAssert.Contains(source, "\"en-US\"");
+        Assert.IsFalse(source.Contains("\"ru-RU\"", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("\"uk-UA\"", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("\"zh-CN\"", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void ShellMirrorsTheContentTreeForRightToLeftLanguages()
+    {
+        string mainPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs");
+        string main = File.ReadAllText(mainPath);
+
+        // The whole content tree hangs under Root, so mirroring Root.FlowDirection
+        // mirrors NavigationView, tables and directional glyphs with it.
+        StringAssert.Contains(main, "Root.FlowDirection = text.IsRightToLeft");
+        StringAssert.Contains(main, "Microsoft.UI.Xaml.FlowDirection.RightToLeft");
+        StringAssert.Contains(main, "Microsoft.UI.Xaml.FlowDirection.LeftToRight");
+    }
+
+    [TestMethod]
+    public void SecureBootRepairOffersThePlatformKeyPrivateKeyForSaving()
+    {
+        string viewPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SecureBootView.cs");
+        string view = File.ReadAllText(viewPath);
+        StringAssert.Contains(view, "platformKeyPrivateKey = await SecureBootImageUpdater.UpdateFileAsync(sourceImage, target, token)");
+        StringAssert.Contains(view, "SavePlatformKeyPrivateKey");
+        StringAssert.Contains(view, "SystemFileSaveDialog.PickFile");
+        StringAssert.Contains(view, "PemEncoding.Write(\"PRIVATE KEY\", platformKeyPrivateKey)");
+
+        string updaterPath = RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "SecureBoot", "SecureBootImageUpdater.cs");
+        string updater = File.ReadAllText(updaterPath);
+        StringAssert.Contains(updater, "key.ExportPkcs8PrivateKey()");
+        StringAssert.Contains(updater, "out byte[]? platformKeyPrivateKey");
+    }
+
+    [TestMethod]
+    public void EngineFlashCapturesAndRestoresBoardIdentity()
+    {
+        string path = RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Platform", "Spi", "X99SpiFlasher.cs");
+        string source = File.ReadAllText(path);
+        StringAssert.Contains(source, "IntelEngineIdentityInspector.Capture(currentEngine)");
+        StringAssert.Contains(source, "IntelEngineIdentityInspector.Restore(targetEngine, capturedIdentity)");
+        StringAssert.Contains(source, "LiveEngineSha256");
+        StringAssert.Contains(source, "IntelEngineIdentity? CapturedIdentity = null");
+    }
+
+    [TestMethod]
+    public void NavigationIsGroupedWithUniqueSemanticGlyphs()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+
+        // Three groups (BIOS work / security / modifications) marked by two named separators.
+        Assert.AreEqual(2, xaml.Split("<NavigationViewItemSeparator ").Length - 1);
+        StringAssert.Contains(xaml, "x:Name=\"SecurityGroupSeparator\"");
+        StringAssert.Contains(xaml, "x:Name=\"ModificationGroupSeparator\"");
+
+        var glyphs = new List<string>();
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                     xaml, @"<NavigationViewItem\.Icon>\s*<FontIcon Glyph=""([^""]+)"""))
+        {
+            glyphs.Add("font:" + match.Groups[1].Value);
+        }
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                     xaml,
+                     @"<NavigationViewItem\.Icon>\s*<PathIcon\b[^>]*\bData=""([^""]+)""",
+                     System.Text.RegularExpressions.RegexOptions.Singleline))
+        {
+            glyphs.Add("path:" + match.Groups[1].Value);
+        }
+
+        Assert.AreEqual(11, glyphs.Count);
+        Assert.AreEqual(8, glyphs.Count(item => item.StartsWith("font:", StringComparison.Ordinal)));
+        Assert.AreEqual(3, glyphs.Count(item => item.StartsWith("path:", StringComparison.Ordinal)),
+            "Drivers, RAM and Intel ME use recognizable vector icons.");
+        Assert.AreEqual(glyphs.Count, glyphs.Distinct(StringComparer.Ordinal).Count(),
+            "Every navigation item needs a unique semantic glyph.");
+    }
+
+    [TestMethod]
+    public void CurrentImageStatusChipShowsTheModifiedState()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"CurrentFileDot\"");
+        StringAssert.Contains(xaml, "AccentTextFillColorPrimaryBrush");
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "bool modified = source is ImageSourceKind.UpdatedImage");
+        StringAssert.Contains(code, "CurrentImageModified");
+        StringAssert.Contains(code, "SystemFillColorCautionBrush");
+    }
+
+    [TestMethod]
+    public void DropZoneHighlightsAndSecondaryActionsAreStyled()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "DragLeave=\"SourceDragLeave\"");
+        StringAssert.Contains(xaml, "SecondaryActionButtonStyle");
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "SourcePage.Background = dragDropHighlight");
+        StringAssert.Contains(code, "AccentFillColorDefaultBrush");
+
+        string app = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml"));
+        StringAssert.Contains(app, "SecondaryActionButtonStyle");
+
+        string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SaveView.cs"));
+        StringAssert.Contains(save, "UiResourceKeys.SecondaryActionButtonStyle");
+        StringAssert.Contains(save, "UiResourceKeys.PrimaryActionButtonStyle");
+    }
+
+    [TestMethod]
+    public void TurboBoostPreparationWarnsBeforeDisablingCsm()
+    {
+        string turbo = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostView.cs"));
+        StringAssert.Contains(turbo, "confirmCsmDisable && setupPlan.DisablesCsm");
+        StringAssert.Contains(turbo, "ConfirmTurboCsmDisableAsync");
+        StringAssert.Contains(turbo, "text[\"TurboCsmDisableWarning\"]");
+        StringAssert.Contains(turbo, "text[\"TurboCsmDisableTitle\"]");
+        StringAssert.Contains(turbo, "text[\"TurboCsmDisableConfirm\"]");
+
+        string main = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(main, "TurboCheckDriverRequest.EnsureCurrent, confirmCsmDisable: false");
+    }
+
+    [TestMethod]
+    public void SettingsProvidesUpdateChecksCommunityLinksAndSupport()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"UpdatesTitle\"");
+        StringAssert.Contains(xaml, "x:Name=\"CheckUpdatesButton\" Click=\"CheckUpdatesClicked\"");
+        StringAssert.Contains(xaml, "x:Name=\"UpdateGitHubLink\"");
+        StringAssert.Contains(xaml, "x:Name=\"UpdateReleaseLink\"");
+        StringAssert.Contains(xaml, "NavigateUri=\"https://github.com/SlimRG/XeonV3Control2\"");
+        StringAssert.Contains(xaml, "x:Name=\"SupportTelegramContactLink\"");
+        StringAssert.Contains(xaml, "NavigateUri=\"https://t.me/SlimRG\"");
+        StringAssert.Contains(xaml, "x:Name=\"SupportTelegramPaidLink\"");
+        StringAssert.Contains(xaml, "NavigateUri=\"https://t.me/XeonV3Control2\"");
+
+        string settings = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "SettingsView.cs"));
+        StringAssert.Contains(settings, "AppUpdateChecker.CheckAsync(current)");
+        StringAssert.Contains(settings, "text[\"UpdateAvailableFormat\"]");
+        StringAssert.Contains(settings, "text[\"UpdateUpToDateFormat\"]");
+        StringAssert.Contains(settings, "text[\"UpdateCheckFailed\"]");
+        StringAssert.Contains(settings, "text[\"SupportGitHubStarFree\"]");
+        StringAssert.Contains(settings, "text[\"SupportTelegramPaid\"]");
+        StringAssert.Contains(settings, "RefreshUpdatesView();");
+        StringAssert.Contains(settings, "version.Revision > 0 ? version.ToString(4)");
+
+        string update = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "Updates", "AppUpdateChecker.cs"));
+        StringAssert.Contains(update, "application/vnd.github+json");
+        StringAssert.Contains(update, "UserAgent.ParseAdd");
+        StringAssert.Contains(update, "SafeReleaseUrl");
+        StringAssert.Contains(update, "Client.GetAsync(ReleasesApiUrl, cancellationToken)");
+    }
+
+    [TestMethod]
+    public void AnalysisSmartFanWarnsWhenS3ExistsWithoutTheModule()
+    {
+        string main = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(main, "SmartFanNeedsS3InstallWarning(image)");
+        StringAssert.Contains(main, "text[\"SmartFanS3NotInstalledWarning\"]");
+        StringAssert.Contains(main, "SmartFanStatus.Available => smartFanS3Warning ? InfoBarSeverity.Warning");
+
+        string smartFan = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "SmartFanView.cs"));
+        StringAssert.Contains(smartFan, "image.SleepSupport.State == PlatformSleepSupport.Supported");
+        StringAssert.Contains(smartFan, "SmartFanNeedsS3InstallWarning(image)");
+        StringAssert.Contains(smartFan, "hasS3Warning != expectS3Warning");
+    }
+
+    [TestMethod]
+    public void SourcePageEmptyStateIsMergedAndVisuallyDistinct()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"EmptyPanel\"");
+        StringAssert.Contains(xaml, "Glyph=\"&#xE7C3;\"");
+        StringAssert.Contains(xaml, "Glyph=\"&#xE710;\"");
+        StringAssert.Contains(xaml, "LayoutEmptyBadgeGlyphFontSize");
+        StringAssert.Contains(xaml, "ControlFillColorDefaultBrush");
+        Assert.IsFalse(xaml.Contains("TextOnAccentFillColorPrimaryBrush", StringComparison.Ordinal));
+
+        string code = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(code, "DropHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;");
+        StringAssert.Contains(code, "SecurityGroupSeparator.Visibility = imageNavigationVisibility;");
+        StringAssert.Contains(code, "ModificationGroupSeparator.Visibility = imageNavigationVisibility;");
+
+        string app = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml"));
+        StringAssert.Contains(app, "SolidBackgroundFillColorTertiaryBrush");
+        StringAssert.Contains(app, "ControlStrokeColorDefaultBrush");
+    }
+}

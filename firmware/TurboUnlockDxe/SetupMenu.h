@@ -2,11 +2,18 @@
 #define TURBO_UNLOCK_SETUP_MENU_H
 
 #include "SetupFormData.h"
+#include "HiiForms.h"
 
 typedef struct HII_DATABASE HII_DATABASE;
 struct HII_DATABASE {
     EFI_STATUS (EFIAPI *NewPackageList)(HII_DATABASE *, const void *, EFI_HANDLE, void **);
+    void *RemovePackageList;
+    void *UpdatePackageList;
+    EFI_STATUS (EFIAPI *ListPackageLists)(HII_DATABASE *, uint8_t, const EFI_GUID *, size_t *, EFI_HANDLE **);
+    EFI_STATUS (EFIAPI *ExportPackageLists)(HII_DATABASE *, EFI_HANDLE, size_t *, void *);
 };
+_Static_assert(offsetof(HII_DATABASE, ListPackageLists) == 24 &&
+    offsetof(HII_DATABASE, ExportPackageLists) == 32, "HII database protocol ABI");
 
 typedef struct HII_ROUTING HII_ROUTING;
 struct HII_ROUTING {
@@ -43,12 +50,16 @@ _Static_assert(sizeof(mSetupDevicePath) == 24, "Setup vendor device path layout"
 
 static EFI_SYSTEM_TABLE *mSetupSystem;
 static HII_ROUTING *mRouting;
+static HII_DATABASE *mHiiDatabase;
 static HII_STRING *mHiiString;
 static void *mSetupForm;
 static uint32_t mSetupIds[MAX_SOCKETS];
 static size_t mSetupCount;
 static int mReportedSource = -1;
 
+// The embedded firmware Setup page is intentionally English-only. The application
+// does not advertise or switch languages for this page; any localized display
+// would require rebuilding the firmware resource and re-auditing the form.
 static int SetupSetText(uint16_t id, const CHAR16 *text)
 {
     return mSetupForm != NULL && mHiiString != NULL && mHiiString->SetString != NULL &&
@@ -89,21 +100,23 @@ static const CHAR16 *SetupMatchHeader(const CHAR16 *request, const CHAR16 *heade
     return *request == 0 || *request == '&' ? request : NULL;
 }
 
-static void SetupReadMenu(SETUP_VALUES *values)
+static void SetupReadMenu(SETUP_SETTINGS *settings)
 {
-    SETUP_SETTINGS settings;
-    SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, &settings);
-    *values = settings.Values;
-    if (values->Undervolt == UvPerSocket) {
-        if (SetupIdsMatch(&settings, mSetupCount, mSetupIds)) {
+    SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, settings);
+    if (settings->Values.Undervolt == UvPerSocket) {
+        if (SetupIdsMatch(settings, mSetupCount, mSetupIds)) {
+            uint8_t reordered[SETUP_SOCKET_LIMIT][2];
             for (size_t i = 0; i < mSetupCount; ++i) {
                 size_t saved = 0;
-                while (settings.PackageIds[saved] != mSetupIds[i]) ++saved;
-                for (size_t d = 0; d < 2; ++d) values->Socket[i][d] = settings.Values.Socket[saved][d];
+                while (settings->PackageIds[saved] != mSetupIds[i]) ++saved;
+                for (size_t d = 0; d < 2; ++d) reordered[i][d] = settings->Values.Socket[saved][d];
             }
+            for (size_t i = 0; i < mSetupCount; ++i)
+                for (size_t d = 0; d < 2; ++d) settings->Values.Socket[i][d] = reordered[i][d];
         } else {
-            values->Undervolt = UvOff;
-            for (size_t i = 0; i < MAX_SOCKETS; ++i) values->Socket[i][0] = values->Socket[i][1] = 0;
+            settings->Values.Undervolt = UvOff;
+            for (size_t i = 0; i < MAX_SOCKETS; ++i)
+                settings->Values.Socket[i][0] = settings->Values.Socket[i][1] = 0;
             source = SetupInvalid;
         }
     }
@@ -125,8 +138,25 @@ static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request,
     CHAR16 *end = SetupConfigHeader(whole);
     const CHAR16 *suffix = request == NULL ? NULL : SetupMatchHeader(request, whole, end);
     if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
-    SETUP_VALUES values;
+    SETUP_SETTINGS values = mSetupDefaults;
     SetupReadMenu(&values);
+    /* Show the live package limits until the user enters explicit values. */
+    uint64_t live = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
+    uint32_t unit = ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF;
+    uint32_t powerScale = unit < 32 ? 1U << unit : 0;
+    if (powerScale != 0) {
+        if (SetupWord(values.LongLimit) == 0) {
+            uint16_t watts = (uint16_t)((live & POWER_PL1_MASK) / powerScale);
+            values.LongLimit[0] = (uint8_t)watts;
+            values.LongLimit[1] = (uint8_t)(watts >> 8);
+        }
+        if (SetupWord(values.ShortLimit) == 0) {
+            uint16_t watts = (uint16_t)(((live >> 32) & 0x7FFF) / powerScale);
+            values.ShortLimit[0] = (uint8_t)watts;
+            values.ShortLimit[1] = (uint8_t)(watts >> 8);
+        }
+    }
+    if (values.Tau == 0) values.Tau = (uint8_t)((live >> POWER_TAU_SHIFT) & 0x7F);
     if (suffix != NULL && *suffix != 0)
         return mRouting->BlockToConfig(mRouting, request, (const uint8_t *)&values, sizeof(values), results, progress);
 
@@ -148,9 +178,9 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     if (suffix == NULL) return EFI_NOT_FOUND;
     if (*suffix == 0) return EFI_INVALID_PARAMETER;
     SETUP_SETTINGS settings = mSetupDefaults;
-    SetupReadMenu(&settings.Values);
-    size_t size = sizeof(settings.Values);
-    EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings.Values, &size, progress);
+    SetupReadMenu(&settings);
+    size_t size = sizeof(settings);
+    EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings, &size, progress);
     if (EFI_ERROR(status)) return status;
     if (*progress == NULL || **progress != 0 || !SetupValuesValid(&settings.Values) ||
         (settings.Values.Undervolt == UvPerSocket && mSetupCount == 0)) {
@@ -166,7 +196,7 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     }
     status = runtime->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES, sizeof(settings), &settings);
     if (EFI_ERROR(status)) *progress = configuration;
-    else SetupReadMenu(&settings.Values);
+    else SetupReadMenu(&settings);
     return status;
 }
 
@@ -195,6 +225,7 @@ static void SetupRegister(EFI_SYSTEM_TABLE *system)
         boot->LocateProtocol(&mHiiRoutingGuid, NULL, &routing) != EFI_SUCCESS || routing == NULL) return;
     HII_DATABASE *hii = database;
     mRouting = routing;
+    mHiiDatabase = hii;
     if (hii->NewPackageList == NULL || mRouting->BlockToConfig == NULL || mRouting->ConfigToBlock == NULL) return;
     if (boot->LocateProtocol(&mHiiStringGuid, NULL, &strings) == EFI_SUCCESS) mHiiString = strings;
 
@@ -221,8 +252,217 @@ static void SetupRegister(EFI_SYSTEM_TABLE *system)
         mSetupForm = NULL;
         return;
     }
-    SETUP_VALUES values;
+    SETUP_SETTINGS values;
     SetupReadMenu(&values);
+}
+
+/* Applies the two AMI Setup policies through their own variable. The HII
+ * package list is parsed at boot, so the driver works on any board layout.
+ * The page never shows "Unchanged": a zero field is mirrored from the value
+ * the platform actually holds. */
+static const CHAR16 mIntelSetupName[] = {'I','n','t','e','l','S','e','t','u','p',0};
+static const char *const mPolicyTStatesPrompts[] = {"ACPI T-States"};
+static const char *const mPolicyPowerPrompts[] = {"Power Technology"};
+static const char *const mPolicyPerfPrompts[] = {"PERF_P_LIMIT"};
+static const char *const mPolicyFivrPrompts[] = {"FIVR Efficiency Management"};
+static const char *const mPolicyFaultsPrompts[] = {"FIVR Faults"};
+static const char *const mPolicyTStatesLabels[] = {"disable", "enable"};
+static const char *const mPolicyPowerLabels[] = {"disable", "energy efficient", "custom"};
+static const char *const mPolicyPerfLabels[] = {"disable"};
+static const char *const mPolicyFivrLabels[] = {"disable"};
+static const char *const mPolicyFaultsLabels[] = {"enable"};
+static const char *const mTimingPrompts[] = {"CAS Latency", "tRCD", "tRP", "tRAS", "tRFC", "tWR",
+    "Command Timing", "Refresh Rate"};
+static const char *const mTimingLabels[] = {"CL", "tRCD", "tRP", "tRAS", "tRFC", "tWR", "CMD", "REF"};
+enum { TimingCount = 8 };
+
+static size_t SetupPolicyTargets(HII_POLICY_TARGET *targets)
+{
+    targets[0] = (HII_POLICY_TARGET){mPolicyTStatesPrompts, 1, "IntelSetup", mPolicyTStatesLabels, 2};
+    targets[1] = (HII_POLICY_TARGET){mPolicyPowerPrompts, 1, "IntelSetup", mPolicyPowerLabels, 3};
+    targets[2] = (HII_POLICY_TARGET){mPolicyPerfPrompts, 1, "IntelSetup", mPolicyPerfLabels, 1};
+    targets[3] = (HII_POLICY_TARGET){mPolicyFivrPrompts, 1, "IntelSetup", mPolicyFivrLabels, 1};
+    // Guard: the efficiency setting is only touched while the OVP/OCP protection is on.
+    targets[4] = (HII_POLICY_TARGET){mPolicyFaultsPrompts, 1, "IntelSetup", mPolicyFaultsLabels, 1};
+    // Read-only: the current memory timings for the boot diagnostics.
+    for (size_t i = 0; i < TimingCount; ++i)
+        targets[5 + i] = (HII_POLICY_TARGET){&mTimingPrompts[i], 1, "IntelSetup", NULL, 0};
+    return 5 + TimingCount;
+}
+
+static char *AppendDecimal(char *out, uint32_t value)
+{
+    char digits[10];
+    size_t count = 0;
+    do {
+        digits[count++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (count != 0) *out++ = digits[--count];
+    return out;
+}
+
+/* Formats the live timing values into mMemoryTimings (declared by TurboUnlockDxe.c). */
+static void SetupFormatMemoryTimings(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policies, size_t first, size_t count)
+{
+    mMemoryTimings[0] = 0;
+    const HII_POLICY *location = NULL;
+    for (size_t i = first; i < first + count; ++i)
+        if (policies[i].Found) { location = &policies[i]; break; }
+    if (location == NULL) return;
+    size_t size = 0;
+    uint32_t attributes = 0;
+    if (runtime->GetVariable(mIntelSetupName, &location->Guid, &attributes, &size, NULL) != EFI_BUFFER_TOO_SMALL ||
+        size == 0) return;
+    uint8_t *data = NULL;
+    if (boot->AllocatePool(4, size, (void **)&data) != EFI_SUCCESS || data == NULL) return;
+    if (runtime->GetVariable(mIntelSetupName, &location->Guid, &attributes, &size, data) == EFI_SUCCESS) {
+        char *out = mMemoryTimings;
+        const char prefix[] = "RAM: ";
+        for (size_t i = 0; i < sizeof(prefix) - 1; ++i) *out++ = prefix[i];
+        for (size_t i = 0; i < count && out + 12 < mMemoryTimings + sizeof(mMemoryTimings); ++i) {
+            const HII_POLICY *policy = &policies[first + i];
+            if (!policy->Found || policy->Offset + policy->Width > size) continue;
+            uint32_t value = 0;
+            for (size_t b = 0; b < policy->Width; ++b)
+                value |= (uint32_t)data[policy->Offset + b] << (8 * b);
+            if (value == 0) continue;
+            if (out != mMemoryTimings + sizeof(prefix) - 1) *out++ = ' ';
+            for (const char *label = mTimingLabels[i]; *label != 0; ++label) *out++ = *label;
+            *out++ = '=';
+            out = AppendDecimal(out, value);
+        }
+        *out = 0;
+        if (out == mMemoryTimings + sizeof(prefix) - 1) mMemoryTimings[0] = 0;
+    }
+    boot->FreePool(data);
+}
+
+/* Reads, and optionally updates, one policy byte in the IntelSetup variable. */
+static int SetupIntelSetupValue(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policy, int write, uint8_t desired, uint8_t *current)
+{
+    size_t size = 0;
+    uint32_t attributes = 0;
+    if (runtime->GetVariable(mIntelSetupName, &policy->Guid, &attributes, &size, NULL) != EFI_BUFFER_TOO_SMALL ||
+        size == 0 || policy->Offset + policy->Width > size) return 0;
+    uint8_t *data = NULL;
+    if (EFI_ERROR(boot->AllocatePool(4 /* EfiBootServicesData */, size, (void **)&data)) || data == NULL) return 0;
+    int ok = 0;
+    if (!EFI_ERROR(runtime->GetVariable(mIntelSetupName, &policy->Guid, &attributes, &size, data)) &&
+        policy->Offset + policy->Width <= size) {
+        *current = data[policy->Offset];
+        ok = 1;
+        if (write && *current != desired) {
+            data[policy->Offset] = desired;
+            ok = !EFI_ERROR(runtime->SetVariable(mIntelSetupName, &policy->Guid, attributes, size, data));
+            if (ok) *current = desired;
+        }
+    }
+    boot->FreePool(data);
+    return ok;
+}
+
+/* Applies one policy and persists the effective choice into an unset field. */
+static int SetupApplyPolicy(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    const HII_POLICY *policy, uint8_t *field, uint8_t image, uint8_t fallback, size_t optionCount)
+{
+    uint8_t code = *field != 0 ? *field : image != 0 ? image : fallback;
+    uint8_t desired = code <= optionCount ? policy->OptionValues[code - 1] : 0;
+    uint8_t current = 0;
+    if (!SetupIntelSetupValue(boot, runtime, policy, 1, desired, &current)) return 0;
+    if (*field != 0) return 0;
+    *field = code;
+    return 1;
+}
+
+/* Applies the requested policy and mirrors concrete values into the settings.
+ * Returns whether a previously unset field was filled from the platform. */
+static int SetupPolicyFromHii(HII_DATABASE *hii, EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVICES *runtime,
+    SETUP_SETTINGS *settings)
+{
+    HII_POLICY_TARGET targets[5 + TimingCount];
+    size_t targetCount = SetupPolicyTargets(targets);
+    if (hii == NULL || boot == NULL || runtime == NULL ||
+        hii->ListPackageLists == NULL || hii->ExportPackageLists == NULL) return 0;
+    size_t count = 0;
+    EFI_HANDLE *handles = NULL;
+    if (EFI_ERROR(hii->ListPackageLists(hii, 0 /* all package lists */, NULL, &count, &handles)) || handles == NULL)
+        return 0;
+    int mirrored = 0;
+    for (size_t i = 0; i < count && !mirrored; ++i) {
+        size_t size = 0;
+        EFI_STATUS status = hii->ExportPackageLists(hii, handles[i], &size, NULL);
+        if (status != EFI_BUFFER_TOO_SMALL || size == 0) {
+            // Some HII implementations reject the NULL-buffer size query.
+            size = 0x1000;
+        }
+        void *buffer = NULL;
+        if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
+        status = hii->ExportPackageLists(hii, handles[i], &size, buffer);
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            boot->FreePool(buffer);
+            buffer = NULL;
+            if (EFI_ERROR(boot->AllocatePool(4, size, &buffer)) || buffer == NULL) break;
+            status = hii->ExportPackageLists(hii, handles[i], &size, buffer);
+        }
+        if (!EFI_ERROR(status)) {
+            HII_POLICY policies[5 + TimingCount] = {0};
+            if (HiiFindPolicy(buffer, size, targets, targetCount, policies)) {
+                for (size_t p = 0; p < 3; ++p) {
+                    if (!policies[p].Found) continue;
+                    uint8_t *field = p == 0 ? &settings->TStates :
+                        p == 1 ? &settings->PowerTechnology : &settings->PerfPLimit;
+                    uint8_t image = p == 0 ? mTurboPolicy.TStates :
+                        p == 1 ? mTurboPolicy.PowerTechnology : 0;
+                    uint8_t fallback = p == 0 ? mSetupDefaults.TStates :
+                        p == 1 ? mSetupDefaults.PowerTechnology : mSetupDefaults.PerfPLimit;
+                    mirrored |= SetupApplyPolicy(boot, runtime, &policies[p], field, image, fallback,
+                        targets[p].OptionCount);
+                }
+                // Only disable FIVR efficiency management while OVP/OCP is enabled.
+                if (policies[3].Found && policies[4].Found) {
+                    uint8_t faults = 0;
+                    if (SetupIntelSetupValue(boot, runtime, &policies[4], 0, 0, &faults) &&
+                        faults == policies[4].OptionValues[0])
+                        mirrored |= SetupApplyPolicy(boot, runtime, &policies[3],
+                            &settings->FivrEfficiency, 0, mSetupDefaults.FivrEfficiency,
+                            targets[3].OptionCount);
+                }
+                SetupFormatMemoryTimings(boot, runtime, policies, 5, TimingCount);
+            }
+        }
+        boot->FreePool(buffer);
+    }
+    boot->FreePool(handles);
+    return mirrored;
+}
+
+static void SetupApplyIntelPolicies(EFI_SYSTEM_TABLE *system)
+{
+    if (mSetupBoot.Values.Enabled == 0 || mHiiDatabase == NULL ||
+        system->BootServices == NULL || system->RuntimeServices == NULL) return;
+    SETUP_SETTINGS updated = mSetupBoot;
+    if (SetupPolicyFromHii(mHiiDatabase, system->BootServices, system->RuntimeServices, &updated)) {
+        if (mSetupSource == SetupNvram &&
+            !EFI_ERROR(system->RuntimeServices->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES,
+                sizeof(updated), &updated))) mSetupBoot = updated;
+    }
+    // Show the effective policy so the page reports what the driver actually uses.
+    CHAR16 text[96];
+    CHAR16 *out = Append(text, mSetupSource == SetupImage ? "BIOS image profile" :
+        mSetupSource == SetupNvram ? "UEFI" : "Invalid profile - review and save");
+    out = Append(out, " [T");
+    out = AppendNumber(out, mSetupBoot.TStates);
+    out = Append(out, " P");
+    out = AppendNumber(out, mSetupBoot.PowerTechnology);
+    out = Append(out, " F");
+    out = AppendNumber(out, mSetupBoot.PerfPLimit);
+    out = Append(out, " V");
+    out = AppendNumber(out, mSetupBoot.FivrEfficiency);
+    *Append(out, "]") = 0;
+    SetupSetText(SetupSourceToken, text);
 }
 
 static void SetupBootStatus(const BOOT_RESULT *result)

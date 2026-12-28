@@ -120,28 +120,31 @@ public sealed class TpmBiosRepairTests
     }
 
     [TestMethod]
-    public void TpmRepairUiMakesFullImageBoundaryExplicit()
+    public void TpmPageDoesNotWireInternalRepairToTheApp()
     {
-        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "IntelMeView.cs"));
+        string view = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "TpmView.cs"));
         string session = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "SessionLifetime.cs"));
+        string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml"));
 
-        StringAssert.Contains(view, "ShowIntelEngineRepairCard(IntelMeResults);");
-        StringAssert.Contains(view, "TpmBiosRepairPlanner.Plan");
-        StringAssert.Contains(view, "TpmBiosRepairImageUpdater.ApplyFileAsync");
-        StringAssert.Contains(view, "TemporaryBiosArtifact.TpmBiosRepair");
-        StringAssert.Contains(view, "UiOperationKind.PreparingIntelEngineImage");
-        StringAssert.Contains(view, "TpmBiosRepairFullImageWarningMessage");
-        StringAssert.Contains(view, "FlashIntelEngine");
-        StringAssert.Contains(view, "TpmBiosRepairFlashEngine");
-        StringAssert.Contains(view, "X99SpiFlasher(driver).FlashEngine");
-        StringAssert.Contains(view, "UiOperationKind.FlashingIntelEngine");
-        StringAssert.Contains(view, "IsEnabled = plan.CanApply");
-        Assert.IsFalse(view.Contains("IsEnabled = plan.CanApply && operation is null", StringComparison.Ordinal),
-            "A repair card rendered while an image-loading operation is active must not permanently latch the prepare button disabled.");
-        Assert.IsFalse(view.Contains("IsEnabled = operation is null", StringComparison.Ordinal),
-            "TPM repair buttons rely on the globally disabled ContentScroller while an operation is active and must be usable after the operation finishes without a re-render.");
-        StringAssert.Contains(session, "TemporaryBiosArtifact.TpmBiosRepair => ApplicationIdentity.TpmBiosRepairedArtifactPrefix");
+        foreach (string token in new[]
+        {
+            "ShowIntelEngineRepairCard", "SelectIntelMe9RepairDonor", "TpmBiosRepairPlanner",
+            "TpmBiosRepairImageUpdater", ".FlashEngine(", "ReadLiveEngineFirmware"
+        })
+        {
+            Assert.IsFalse(view.Contains(token, StringComparison.Ordinal), token);
+        }
+        foreach (string token in new[] { "LoadingIntelEngineDonor", "FlashingIntelEngine" })
+        {
+            Assert.IsFalse(main.Contains(token, StringComparison.Ordinal), token);
+        }
+        Assert.IsFalse(view.Contains("PreparingIntelEngineImage", StringComparison.Ordinal));
+        Assert.IsFalse(session.Contains("TpmBiosRepair", StringComparison.Ordinal));
+        Assert.IsFalse(main.Contains("TpmNoticeBar", StringComparison.Ordinal));
+        Assert.IsFalse(xaml.Contains("x:Name=\"TpmNoticeBar\"", StringComparison.Ordinal));
     }
+
     [TestMethod]
     public void TpmEngineTsWriterKeepsHardwareCapabilityBounded()
     {
@@ -170,8 +173,6 @@ public sealed class TpmBiosRepairTests
     {
         string profiles = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.Core", "TpmBiosRepairEngineProfiles.cs"));
-        string view = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "IntelMeView.cs"));
 
         StringAssert.Contains(profiles, "EBF1D04E62BC95F697332D9C920177DDA7DCD49DBE90B4AEEF31D01A3AA836C5");
         StringAssert.Contains(profiles, "F8dMe9Version = \"9.1.40.1000\"");
@@ -186,11 +187,6 @@ public sealed class TpmBiosRepairTests
             "An X10-repaired full image must be accepted as a bounded source for the ME9 A/B profile.");
         StringAssert.Contains(planner, "catalog.Target.StubEngineSha256",
             "The stock SPS source must be pinned by Engine SHA rather than version text alone.");
-        StringAssert.Contains(view, "TpmBiosRepairProfileMe9");
-        StringAssert.Contains(view, "SelectIntelMe9RepairDonor");
-        StringAssert.Contains(view, "TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImage");
-        StringAssert.Contains(view, "TpmBiosRepairPlanner.Plan(bytes, image, donor)");
-        StringAssert.Contains(view, "TpmBiosRepairImageUpdater.ApplyFileAsync(sourceImage.FilePath, destination, plan, donor, token)");
     }
 
 }
