@@ -101,8 +101,8 @@ internal sealed class EmbeddedTurboDriver
         this.placementAnchor = placementAnchor;
         this.ffsType = ffsType;
         template = bytes.ToArray();
-        highEraseHash = Convert.ToHexString(SHA256.HashData(AdaptPhysicalState(template, byte.MaxValue)));
-        lowEraseHash = Convert.ToHexString(SHA256.HashData(AdaptPhysicalState(template, 0)));
+        highEraseHash = Convert.ToHexString(SHA256.HashData(CreateTemplate(byte.MaxValue)));
+        lowEraseHash = Convert.ToHexString(SHA256.HashData(CreateTemplate(0)));
     }
 
     internal byte[] TemplateBytes => template.ToArray();
@@ -156,7 +156,7 @@ internal sealed class EmbeddedTurboDriver
             return LzmaFirmwareVolume.TryOpen(source, image, default, out var nested) &&
                 UefiFfsVolumeScanner.TryGetLayout(nested.Expanded, nested.Volume, out var nestedLayout) &&
                 nested.Expanded.AsSpan(checked((int)driver.FileOffset), driver.FileSize)
-                    .SequenceEqual(AdaptPhysicalState(template, nestedLayout.EraseByte));
+                    .SequenceEqual(CreateTemplate(nestedLayout.EraseByte));
         }
         FirmwareVolume? volume = image.Volumes.SingleOrDefault(item => item.Offset == driver.VolumeOffset);
         if (volume is null || !UefiFfsVolumeScanner.TryGetLayout(source, volume, out UefiFfsVolumeLayout layout))
@@ -164,7 +164,7 @@ internal sealed class EmbeddedTurboDriver
             return false;
         }
 
-        byte[] current = AdaptPhysicalState(template, layout.EraseByte);
+        byte[] current = CreateTemplate(layout.EraseByte);
         return driver.FileOffset >= 0 && driver.FileSize == current.Length &&
             driver.FileOffset <= source.Length - driver.FileSize &&
             source.Slice(checked((int)driver.FileOffset), driver.FileSize).SequenceEqual(current);
@@ -340,7 +340,7 @@ internal sealed class EmbeddedTurboDriver
         {
             throw new InvalidDataException(TurboCheckDriverReason.SourceChanged);
         }
-        byte[] candidate = size == 0 ? [] : AdaptPhysicalState(template, slot.EraseByte);
+        byte[] candidate = size == 0 ? [] : CreateTemplate(slot.EraseByte);
         return NestedTurboDxe.Rewrite(source, nested, slot, candidate, token);
     }
 
@@ -427,7 +427,7 @@ internal sealed class EmbeddedTurboDriver
         {
             throw new InvalidDataException(TurboCheckDriverReason.SourceChanged);
         }
-        byte[] candidate = AdaptPhysicalState(template, layout.EraseByte);
+        byte[] candidate = CreateTemplate(layout.EraseByte);
         UefiDriverMutationPlan mutation = UefiDriverMutationPlanner.PlanAdd(
             source, image, volume.Offset, candidate, token);
         if (mutation.Feasibility != UefiDriverMutationFeasibility.InPlace ||
@@ -508,7 +508,7 @@ internal sealed class EmbeddedTurboDriver
             {
                 continue;
             }
-            byte[] candidate = AdaptPhysicalState(template, layout.EraseByte);
+            byte[] candidate = CreateTemplate(layout.EraseByte);
             UefiDriverMutationPlan mutation = UefiDriverMutationPlanner.PlanAdd(
                 source, image, volume.Offset, candidate, token);
             if (mutation.Feasibility != UefiDriverMutationFeasibility.InPlace ||
@@ -600,7 +600,7 @@ internal sealed class EmbeddedTurboDriver
     private static string DriverContentIdentity(UefiDriverInfo d) =>
         $"{d.FileGuid:D}|{d.VolumeOffset:X}|{d.FfsType:X2}|{d.Sha256}";
 
-    private byte[] AdaptPhysicalState(ReadOnlySpan<byte> template, byte eraseByte)
+    internal byte[] CreateTemplate(byte eraseByte)
     {
         byte[] candidate = template.ToArray();
         byte logical = AmiSecureBootSpecification.FfsDataValidPrerequisiteMask;

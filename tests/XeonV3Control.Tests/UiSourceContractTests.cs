@@ -560,7 +560,6 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(view.Contains("CpuPatchImageUpdater.RemoveFileAsync(", StringComparison.Ordinal));
         StringAssert.Contains(view, "TurboBoostNoticeBar");
         Assert.IsFalse(view.Contains("TurboBoostRemoveConfirmTitle", StringComparison.Ordinal));
-        StringAssert.Contains(view, "ConfirmTurboCsmDisableAsync");
         StringAssert.Contains(view, "Task.Run(");
     }
 
@@ -1361,22 +1360,6 @@ public sealed class UiSourceContractTests
         string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SaveView.cs"));
         StringAssert.Contains(save, "UiResourceKeys.SecondaryActionButtonStyle");
         StringAssert.Contains(save, "UiResourceKeys.PrimaryActionButtonStyle");
-    }
-
-    [TestMethod]
-    public void TurboBoostPreparationWarnsBeforeDisablingCsm()
-    {
-        string turbo = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostView.cs"));
-        StringAssert.Contains(turbo, "confirmCsmDisable && setupPlan.DisablesCsm");
-        StringAssert.Contains(turbo, "ConfirmTurboCsmDisableAsync");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableWarning\"]");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableTitle\"]");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableConfirm\"]");
-
-        string main = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
-        StringAssert.Contains(main, "TurboCheckDriverRequest.EnsureCurrent, confirmCsmDisable: false");
     }
 
     [TestMethod]

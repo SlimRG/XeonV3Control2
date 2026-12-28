@@ -12,13 +12,11 @@ public sealed record TurboBoostSetupPlan(
 {
     public int IccMax { get; init; } = 2048;
     public AmiSetupEditState SetupState { get; init; } = AmiSetupEditState.Unsupported;
-    public bool CsmCurrentlyEnabled { get; init; }
     public bool? TStatesDisabled { get; init; }
     public string? PowerTechnology { get; init; }
     public bool RemovesCpuPatch => CpuPatchCount != 0;
     public bool UpdatesCStates => CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate;
     public bool UpdatesSetup => SetupState == AmiSetupEditState.NeedsUpdate;
-    public bool DisablesCsm => UpdatesSetup && CsmCurrentlyEnabled;
 
     public bool CanExecute =>
         string.Equals(Reason, TurboCheckDriverReason.None, StringComparison.Ordinal) &&
@@ -85,7 +83,7 @@ public static class TurboBoostSetupImageUpdater
             return Blocked(image, patchCount, removablePatchCount, driverPlan, OperationError.TurboBoostCStateUnsupported);
         }
 
-        AmiSetupEditState setupState = AmiSetupEditor.Inspect(source, image, token, out bool csmEnabled);
+        AmiSetupEditState setupState = AmiSetupEditor.Inspect(source, image, token);
         string reason = patchCount == 0 && !driverPlan.CanExecute &&
             image.CStateDefaults == TurboBoostCStateDefaults.Configured &&
             setupState != AmiSetupEditState.NeedsUpdate
@@ -96,8 +94,7 @@ public static class TurboBoostSetupImageUpdater
             IccMax = iccMax,
             TStatesDisabled = tStatesDisabled,
             PowerTechnology = powerTechnology,
-            SetupState = setupState,
-            CsmCurrentlyEnabled = csmEnabled
+            SetupState = setupState
         };
     }
 

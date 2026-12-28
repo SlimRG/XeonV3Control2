@@ -192,19 +192,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<bool> ConfirmTurboCsmDisableAsync()
-    {
-        var dialog = new ContentDialog
-        {
-            Title = text["TurboCsmDisableTitle"],
-            Content = Label(text["TurboCsmDisableWarning"]),
-            PrimaryButtonText = text["TurboCsmDisableConfirm"],
-            CloseButtonText = text["Cancel"],
-            DefaultButton = ContentDialogButton.Close
-        };
-        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
-    }
-
     private void ShowTurboCheckDriver(StackPanel technical, BiosImage image)
     {
         int copies = TurboCheckDriverImageUpdater.InstalledCopies(image);
@@ -513,7 +500,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task MutateTurboCheckDriverAsync(TurboCheckDriverRequest request, bool confirmCsmDisable = true)
+    private async Task MutateTurboCheckDriverAsync(TurboCheckDriverRequest request)
     {
         if (operation is not null || activeImage is not BiosImage sourceImage)
         {
@@ -537,11 +524,6 @@ public sealed partial class MainWindow
                     }
                     throw new InvalidDataException(setupPlan.Reason);
                 }
-                if (confirmCsmDisable && setupPlan.DisablesCsm && !await ConfirmTurboCsmDisableAsync())
-                {
-                    return;
-                }
-
                 TemporaryBiosArtifact setupArtifact = setupPlan.DriverPlan.Mutation switch
                 {
                     TurboCheckDriverMutation.Install => TemporaryBiosArtifact.TurboCheckInstall,

@@ -120,19 +120,6 @@ public sealed class LocalizationCatalogTests
     }
 
     [TestMethod]
-    public void CsmDisableWarningRequiresSwitchingDevicesFromLegacyToUefi()
-    {
-        foreach (string culture in LocalizationCatalog.SupportedCultures)
-        {
-            var catalog = new LocalizationCatalog(culture);
-            string warning = catalog["TurboCsmDisableWarning"];
-            StringAssert.Contains(warning, "Legacy", culture);
-            StringAssert.Contains(warning, "UEFI", culture);
-            StringAssert.Contains(warning, "Disabled", culture);
-        }
-    }
-
-    [TestMethod]
     public void ShippedCatalogsAreLeftToRightAndRtlMechanismFollowsCulture()
     {
         foreach (string culture in LocalizationCatalog.SupportedCultures)

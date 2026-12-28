@@ -14,7 +14,7 @@ public static class SetupOptionReader
     {
         ArgumentNullException.ThrowIfNull(bios);
         if (!AmiSetupEditor.TryRead(image, bios, token, out IReadOnlyList<(HiiSetupQuestion Question, byte Current)> values))
-            return AmiSetupEditor.ManagedPrompts
+            return AmiSetupEditor.ReadablePrompts
                 .Select(prompt => new SetupOptionValue(prompt, false, 0, string.Empty)).ToArray();
         return values.Select(item => new SetupOptionValue(item.Question.Prompt, true, item.Current,
             item.Question.Options.FirstOrDefault(option => option.Value == item.Current)?.Label ?? string.Empty)).ToArray();
