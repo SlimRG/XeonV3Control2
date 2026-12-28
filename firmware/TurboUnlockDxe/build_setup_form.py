@@ -104,6 +104,7 @@ def generate(output):
     forms += opcode(0x01, pack("HH", form_id, title), True)
     source = token("Unknown")
     s3 = token("Not prepared")
+    vccin = token("Not configured")
     version = token(re.search(r'^#define TURBO_UNLOCK_VERSION "([^"]+)"$', definitions, re.M)[1])
     forms += heading("CURRENT STATUS")
     forms += status("Driver version", version, "Version of the TurboBoost Unlock driver.")
@@ -136,11 +137,13 @@ def generate(output):
     forms += numeric(field["Tau"], "Time Window (s)",
         f"PL1 averaging window in seconds (0 leaves the register unchanged, maximum {constants['SETUP_TAU_LIMIT']}).",
         int(constants["SETUP_TAU_LIMIT"]))
+    forms += status("VCCIN setpoint", vccin,
+        "Configured SVID setpoint from the BIOS image or a manual override, not a voltage measurement.")
     forms += one_of(field["BugFivr"], "Bug FIVR",
-        "Enabled applies the VCCIN setpoint below. Disabled leaves the FIVR setpoint untouched.",
-        ((0, "Disabled"), (1, "Enabled")), 0)
-    forms += numeric2(field["Vccin"], "VCCIN setpoint (1/1024 V)",
-        "SVID setpoint: 0x667-0x867 (1.600-2.100 V). Applied only when Bug FIVR is Enabled.", 0x867, 0x667)
+        "Use the Bug FIVR settings from the BIOS image or override its VCCIN setpoint.",
+        ((0, "BIOS image profile"), (1, "Manual VCCIN")), 0)
+    forms += numeric2(field["Vccin"], "Manual VCCIN (1/1024 V)",
+        "Manual SVID setpoint: 0x667-0x867 (1.600-2.100 V). Pre-filled from the BIOS image when available.", 0x867, 0x667)
     forms += one_of(field["PowerMask"], "PL1/PL2 control",
         "Which package power limits the driver enforces. Both keeps the current behaviour; Neither leaves the register's enable bits untouched.",
         ((0, "Both"), (1, "PL1 only"), (2, "PL2 only"), (3, "Neither")), 0)
@@ -194,7 +197,7 @@ def generate(output):
               "static const size_t mSetupSlotConditions[] = {" + ", ".join(map(str, slot_conditions)) + "};",
               "static const size_t mSetupCpuConditions[] = {" + ", ".join(map(str, cpu_conditions)) + "};",
               "static const uint16_t mSetupCpuTokens[] = {" + ", ".join(map(str, cpu_tokens)) + "};",
-              f"enum {{ SetupSourceToken = {source}, SetupS3Token = {s3} }};",
+              f"enum {{ SetupSourceToken = {source}, SetupS3Token = {s3}, SetupVccinToken = {vccin} }};",
               f'_Static_assert({variable_size} == sizeof(SETUP_SETTINGS) && offsetof(SETUP_VALUES, Socket) == 7 &&',
               '    offsetof(SETUP_VALUES, All) == 5 && offsetof(SETUP_VALUES, Reserved) == 4 &&',
               '    offsetof(SETUP_VALUES, Pause) == 3 && offsetof(SETUP_VALUES, Display) == 2 &&',

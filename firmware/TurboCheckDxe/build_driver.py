@@ -71,7 +71,7 @@ DRIVERS = {
     "check": Driver("TurboCheckDxe", "TurboCheckEntry", FILE_GUID, "TurboCheck/XeonV3TurboCheck.ffs",
                     "XeonV3 Turbo Check", "1.0", (VARIABLE_ARCH_GUID, VARIABLE_WRITE_ARCH_GUID)),
     "unlock": Driver("TurboUnlockDxe", "TurboUnlockEntry", UNLOCK_GUID, "TurboUnlock/XeonV3TurboUnlock.ffs",
-                     "SlimRG TurboBoost Unlock", "0.46", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
+                     "SlimRG TurboBoost Unlock", "0.48", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
     # Debugging aid; its FFS stays outside the application resources.
     "postlog": Driver("PostCodeLog", "PostCodeLogEntry", uuid.UUID("7b3c2f10-5a4d-4e2b-8c1f-6d9a0e4b7c35"),
                       None, "XeonV3 Post Code Log", "1.0", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),

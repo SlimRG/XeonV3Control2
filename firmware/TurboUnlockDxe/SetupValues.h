@@ -31,7 +31,7 @@ typedef struct {
     uint8_t LongLimit[2];
     uint8_t ShortLimit[2];
     uint8_t Tau;
-    uint8_t BugFivr; /* 0 disables Bug FIVR, 1 enables it with the Setup VCCIN setpoint */
+    uint8_t BugFivr; /* 0 follows the image profile, 1 requests the Setup VCCIN override */
     uint8_t PowerMask; /* bit0 enforces PL1, bit1 enforces PL2; 0 keeps both enabled */
     uint8_t Vccin[2]; /* SVID setpoint in 1/1024 V, little-endian; 0 = not configured */
     uint8_t IccMax[2]; /* package current limit in 1/4 A, little-endian; 0 = unchanged */

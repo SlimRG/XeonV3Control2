@@ -1010,7 +1010,7 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
             } else if (fivr == Applied) {
                 /* The setpoint is a 1/1024 V value; report it in millivolts. */
                 out = Append(out, "set ");
-                out = AppendNumber(out, (uint32_t)((socket->UvVccin * 1000u + 512u) / 1024u));
+                out = AppendNumber(out, UvVccinMillivolts(socket->UvVccin));
                 out = Append(out, " mV (0x");
                 out = AppendHex(out, socket->UvVccin, 3);
                 out = Append(out, ")");

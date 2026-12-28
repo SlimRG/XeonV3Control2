@@ -756,6 +756,82 @@ static EFI_STATUS EFIAPI TestConfigToBlock(HII_ROUTING *routing, const CHAR16 *c
     return EFI_SUCCESS;
 }
 
+static EFI_STATUS EFIAPI TestBlockToConfig(HII_ROUTING *routing, const CHAR16 *config, const uint8_t *block,
+    size_t size, CHAR16 **results, const CHAR16 **progress)
+{
+    static CHAR16 result[1];
+    assert(routing == mRouting && size == sizeof(browserValues));
+    memcpy(&browserValues, block, size);
+    while (*config != 0) ++config;
+    *progress = config;
+    *results = result;
+    return EFI_SUCCESS;
+}
+
+static char setupVccinText[32];
+
+static EFI_STATUS EFIAPI TestSetSetupString(HII_STRING *strings, void *form, uint16_t token, const char *language,
+    const CHAR16 *text, const void *font)
+{
+    (void)font;
+    assert(strings == mHiiString && form == mSetupForm && strcmp(language, "en-US") == 0);
+    if (token == SetupVccinToken) {
+        size_t i = 0;
+        while (text[i] != 0 && i + 1 < sizeof(setupVccinText)) {
+            setupVccinText[i] = (char)text[i];
+            ++i;
+        }
+        assert(text[i] == 0);
+        setupVccinText[i] = 0;
+    }
+    return EFI_SUCCESS;
+}
+
+static void TestSetupVccinDisplay(void)
+{
+    Reset(1);
+    EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
+    EFI_SYSTEM_TABLE system = {.RuntimeServices = &runtime};
+    HII_ROUTING routing = {.BlockToConfig = TestBlockToConfig};
+    HII_STRING strings = {.SetString = TestSetSetupString};
+    mSetupSystem = &system;
+    mRouting = &routing;
+    mHiiString = &strings;
+    mSetupForm = &system;
+    useVariables = 1;
+    mUvConfig.Reserved[0] = 1;
+    mUvConfig.Reserved[1] = 0x74D;
+    const CHAR16 *progress;
+    CHAR16 *results;
+
+    assert(SetupExtract(&mSetupAccess, NULL, &progress, &results) == EFI_SUCCESS);
+    assert(SetupWord(browserValues.Vccin) == 0x74D);
+    assert(strcmp(setupVccinText, "1.825 V") == 0);
+    assert(!variablePresent && variableWrites == 0);
+
+    variablePresent = 1;
+    savedSettings.BugFivr = 1;
+    assert(SetupExtract(&mSetupAccess, NULL, &progress, &results) == EFI_SUCCESS);
+    assert(SetupWord(browserValues.Vccin) == 0x74D);
+    assert(strcmp(setupVccinText, "1.825 V") == 0);
+    assert(SetupWord(savedSettings.Vccin) == 0 && variableWrites == 0);
+
+    savedSettings.Vccin[0] = 0x80;
+    savedSettings.Vccin[1] = 0x07;
+    assert(SetupExtract(&mSetupAccess, NULL, &progress, &results) == EFI_SUCCESS);
+    assert(SetupWord(browserValues.Vccin) == 0x780);
+    assert(strcmp(setupVccinText, "1.875 V") == 0);
+
+    savedSettings = mSetupDefaults;
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    assert(SetupExtract(&mSetupAccess, NULL, &progress, &results) == EFI_SUCCESS);
+    assert(SetupWord(browserValues.Vccin) == 0 && strcmp(setupVccinText, "Not configured") == 0);
+    mSetupForm = NULL;
+    mHiiString = NULL;
+    mRouting = NULL;
+    mSetupSystem = NULL;
+}
+
 static void TestBadgeColors(void)
 {
     enum { width = 86, height = 96 };
@@ -906,6 +982,22 @@ static void TestSetup(void)
     SetupReadMenu(&readBackSettings);
     SETUP_VALUES readBack = readBackSettings.Values;
     assert(readBack.Display == DisplayCompact && readBack.Socket[0][1] == 35 && !readBack.Socket[1][1]);
+
+    browserValues = mSetupDefaults;
+    browserValues.BugFivr = 1;
+    size_t writes = variableWrites;
+    assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER);
+    assert(variableWrites == writes);
+    mUvConfig.Reserved[0] = 1;
+    mUvConfig.Reserved[1] = 0x74D;
+    browserValues.Vccin[0] = 1;
+    assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_INVALID_PARAMETER);
+    assert(variableWrites == writes);
+    browserValues.Vccin[0] = 0;
+    assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS);
+    assert(variableWrites == writes + 1 && savedSettings.BugFivr == 1 && SetupWord(savedSettings.Vccin) == 0x74D);
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+
     mSetupCount = 0;
     mRouting = NULL;
     mSetupSystem = NULL;
@@ -1951,6 +2043,25 @@ int main(void)
     Boot(0);
     for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 1);
     mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    /* An older Setup can have Bug FIVR enabled without a manually saved VCCIN. */
+    Reset(2);
+    savedSettings.BugFivr = 1;
+    useVariables = variablePresent = 1;
+    Boot(1);
+    ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35");
+    for (size_t socket = 0; socket < 2; ++socket) assert(cpus[socket].SvidWrites == 0);
+
+    Reset(2);
+    savedSettings.BugFivr = 1;
+    useVariables = variablePresent = 1;
+    mUvConfig.Reserved[0] = 1;
+    mUvConfig.Reserved[1] = 0x74D;
+    Boot(1);
+    ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35");
+    for (size_t socket = 0; socket < 2; ++socket)
+        assert(cpus[socket].SvidWrites == 1 && cpus[socket].SvidPayload == 0x8000074D);
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+
     /* Bug FIVR is a two-state Setup setting; its VCCIN setpoint comes from Setup. */
     Reset(2);
     savedSettings = mSetupDefaults;
@@ -2371,6 +2482,7 @@ int main(void)
     TestFailureSummary();
     TestBadgeColors();
     TestSetup();
+    TestSetupVccinDisplay();
     TestHiiForms();
     TestHiiPolicy();
     TestMaximumThreadsWithSparseApicIds();
