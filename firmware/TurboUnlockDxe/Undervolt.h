@@ -15,22 +15,29 @@ static volatile UV_CONFIG mUvConfig = {"SLIMRG_UV_CFG03", 0, {{0,{0,0},0}}, {0,0
 #else
 static const volatile UV_CONFIG mUvConfig = {"SLIMRG_UV_CFG03", 0, {{0,{0,0},0}}, {0,0}};
 #endif
+static int UvVccinValid(uint32_t setpoint)
+{
+    return setpoint >= UvVccinMinimum && setpoint <= UvVccinMaximum;
+}
+
+static uint32_t UvVccinMillivolts(uint32_t setpoint)
+{
+    return (setpoint * 1000u + 512u) / 1024u;
+}
+
+static uint32_t UvEffectiveVccin(const SETUP_SETTINGS *settings)
+{
+    uint16_t manual = SetupWord(settings->Vccin);
+    if (settings->BugFivr && manual != 0) return manual;
+    // Older Setup records could enable Bug FIVR without saving a setpoint.
+    return mUvConfig.Reserved[0] ? mUvConfig.Reserved[1] : 0;
+}
+
 static int UvProbe(SOCKET *socket)
 {
-    uint32_t flags = 0, setpoint = SetupWord(mSetupBoot.Vccin);
-    // The prepared FFS carries its own Bug FIVR flag and setpoint; the pair
-    // travels together so a stale Setup setpoint cannot override it.
-    uint8_t bugFivr = mSetupBoot.BugFivr;
-    if (bugFivr == 0) {
-        bugFivr = mUvConfig.Reserved[0] != 0;
-        setpoint = mUvConfig.Reserved[1];
-    }
-    if (bugFivr == 1) {
-        if (setpoint < UvVccinMinimum || setpoint > UvVccinMaximum) return 0;
-        flags = 1;
-    } else {
-        setpoint = 0;
-    }
+    uint32_t setpoint = UvEffectiveVccin(&mSetupBoot);
+    if ((setpoint != 0 || mUvConfig.Reserved[0]) && !UvVccinValid(setpoint)) return 0;
+
     socket->UvBugFivr = 0;
     socket->UvVccin = 0;
     socket->SvidAttempted = 0;
@@ -68,7 +75,7 @@ static int UvProbe(SOCKET *socket)
             if (mv) socket->UvRequested[d] = mv;
         }
     if (mSetupBoot.Values.Reserved) socket->UvSaRequested = -(int32_t)mSetupBoot.Values.Reserved;
-    if (flags) {
+    if (setpoint != 0) {
         socket->UvBugFivr = 1;
         socket->UvVccin = setpoint;
     }

@@ -100,6 +100,26 @@ static const CHAR16 *SetupMatchHeader(const CHAR16 *request, const CHAR16 *heade
     return *request == 0 || *request == '&' ? request : NULL;
 }
 
+static void SetupShowVccin(const SETUP_SETTINGS *settings)
+{
+    CHAR16 value[32];
+    uint32_t setpoint = UvEffectiveVccin(settings);
+    CHAR16 *out = value;
+    if (UvVccinValid(setpoint)) {
+        uint32_t mv = UvVccinMillivolts(setpoint);
+        out = AppendNumber(out, mv / 1000);
+        *out++ = '.';
+        *out++ = (CHAR16)('0' + (mv / 100) % 10);
+        *out++ = (CHAR16)('0' + (mv / 10) % 10);
+        *out++ = (CHAR16)('0' + mv % 10);
+        out = Append(out, " V");
+    } else {
+        out = Append(out, setpoint == 0 ? "Not configured" : "Invalid setpoint");
+    }
+    *out = 0;
+    SetupSetText(SetupVccinToken, value);
+}
+
 static void SetupReadMenu(SETUP_SETTINGS *settings)
 {
     SETUP_SOURCE source = SetupRead(mSetupSystem->RuntimeServices, settings);
@@ -126,6 +146,7 @@ static void SetupReadMenu(SETUP_SETTINGS *settings)
             "UEFI" : "Invalid profile - review and save") = 0;
         if (SetupSetText(SetupSourceToken, description)) mReportedSource = (int)source;
     }
+    SetupShowVccin(settings);
 }
 
 static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request, const CHAR16 **progress, CHAR16 **results)
@@ -140,6 +161,11 @@ static EFI_STATUS EFIAPI SetupExtract(HII_ACCESS *access, const CHAR16 *request,
     if (request != NULL && suffix == NULL) return EFI_NOT_FOUND;
     SETUP_SETTINGS values = mSetupDefaults;
     SetupReadMenu(&values);
+    uint32_t vccin = UvEffectiveVccin(&values);
+    if (SetupWord(values.Vccin) == 0 && UvVccinValid(vccin)) {
+        values.Vccin[0] = (uint8_t)vccin;
+        values.Vccin[1] = (uint8_t)(vccin >> 8);
+    }
     /* Show the live package limits until the user enters explicit values. */
     uint64_t live = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
     uint32_t unit = ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF;
@@ -186,6 +212,15 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
         (settings.Values.Undervolt == UvPerSocket && mSetupCount == 0)) {
         *progress = suffix;
         return EFI_INVALID_PARAMETER;
+    }
+    if (settings.BugFivr) {
+        uint32_t setpoint = UvEffectiveVccin(&settings);
+        if (!UvVccinValid(setpoint)) {
+            *progress = suffix;
+            return EFI_INVALID_PARAMETER;
+        }
+        settings.Vccin[0] = (uint8_t)setpoint;
+        settings.Vccin[1] = (uint8_t)(setpoint >> 8);
     }
 
     SetupReadBoot(mSetupSystem);
