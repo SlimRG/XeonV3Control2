@@ -1,6 +1,10 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
 using XeonV3Control.App.Hardware;
 using XeonV3Control.Core;
 
@@ -8,13 +12,13 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private void ShowTpmOverview(TpmFirmwareReport report)
+    private void ShowTpmOverview(TpmFirmwareReport report, Panel host)
     {
-        StackPanel card = Card(Results, text["TpmOverview"]);
-        AddRow(card, text["TpmFirmwareStatus"], TpmFirmwareStatusText(report.Status));
+        StackPanel card = Card(host, text["TpmOverview"]);
+        AddRowWithHelp(card, text["TpmFirmwareStatus"], TpmFirmwareStatusText(report.Status), text["TpmFirmwareHelp"]);
         var button = new Button
         {
-            Content = IconText(UiGlyphs.Navigate, text["OpenTpm"]),
+            Content = OverviewActionContent(text["OpenTpm"]),
             HorizontalAlignment = HorizontalAlignment.Left
         };
         button.Click += (_, _) => NavigateTo(WorkspacePage.Tpm);
@@ -25,6 +29,7 @@ public sealed partial class MainWindow
     private void ShowTpmDetails(TpmFirmwareReport report)
     {
         TpmResults.Children.Clear();
+        int revision = ++tpmSystemStatusRevision;
         StackPanel firmware = Card(TpmResults, text["TpmFirmwareInfo"]);
         AddRow(firmware, text["TpmFirmwareStatus"], TpmFirmwareStatusText(report.Status));
         AddRow(firmware, text["TpmTransport"], report.Descriptor.Transport switch
@@ -33,344 +38,242 @@ public sealed partial class MainWindow
             TpmTransportHint.Spi => "SPI",
             _ => text["NotAvailable"]
         });
+        SetHelpTooltip((TextBlock)firmware.Children[0], text["TpmFirmwareHelp"]);
 
-        StackPanel instructions = Card(TpmResults, text["TpmAh52Title"]);
-        instructions.Children.Add(Label(text["TpmAh52Prerequisite"]));
-        instructions.Children.Add(Label(text["TpmAh52Instructions"]));
+        StackPanel computer = Card(TpmResults, text["TpmCurrentComputerTitle"]);
+        computer.Name = "TpmCurrentComputer";
+        SetHelpTooltip((TextBlock)computer.Children[0], text["TpmCurrentComputerHelp"]);
+        var rows = new StackPanel
+        {
+            Name = "TpmCurrentComputerStatus",
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutDynamicCardSpacing)
+        };
+        AddRow(rows, text["TpmWindowsStatus"], text["TpmChecking"]);
+        AddRow(rows, text["BitLockerStatusTitle"], text["TpmChecking"]);
+        computer.Children.Add(rows);
+        _ = RefreshTpmComputerStatusAsync(computer, rows, revision);
 
-        ShowIntelEngineRepairCard(TpmResults);
+        ShowTpmAh52Isolation(TpmResults);
+        ShowTpmSocketMap(TpmResults);
+    }
+
+    private void ShowTpmAh52Isolation(Panel host)
+    {
+        var content = new StackPanel
+        {
+            Spacing = UiResources.Get<double>(UiResourceKeys.LayoutDynamicCardSpacing)
+        };
+        content.Children.Add(Label(text["TpmAh52Prerequisite"]));
+        content.Children.Add(Label(text["TpmAh52Instructions"]));
+
+        var pictures = new Grid { Name = "TpmAh52Pictures" };
+        pictures.Children.Add(TpmAh52Picture(TpmAh52CpuDiagram(), text["TpmAh52CpuViewCaption"]));
+        pictures.Children.Add(TpmAh52Picture(TpmAh52RowDiagram(text["TpmAh52PadLabel"]),
+            text["TpmAh52PadCloseupCaption"]));
+        UseResponsiveCards(pictures, UiResources.Get<double>(UiResourceKeys.LayoutOverviewCardMinWidth), maxColumns: 2);
+        content.Children.Add(pictures);
+
+        host.Children.Add(new Expander
+        {
+            Header = Label(text["TpmAh52Title"]),
+            Content = content,
+            IsExpanded = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        });
+    }
+
+    private static Border TpmAh52Picture(Canvas drawing, string caption)
+    {
+        var panel = new StackPanel { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCertificateItemSpacing) };
+        panel.Children.Add(new Viewbox
+        {
+            Child = drawing,
+            Stretch = Stretch.Uniform,
+            StretchDirection = StretchDirection.DownOnly,
+            MaxWidth = 360,
+            HorizontalAlignment = HorizontalAlignment.Left
+        });
+        panel.Children.Add(Label(caption));
+        return new Border
+        {
+            Style = UiResources.Get<Style>(UiResourceKeys.CardBorderStyle),
+            Padding = new Thickness(12),
+            Child = panel
+        };
+    }
+
+    private static Canvas TpmAh52CpuDiagram()
+    {
+        double width = 2 * SocketInset + 85 * SocketColumnPitch;
+        double height = 2 * SocketInset + 57 * SocketRowPitch;
+        var canvas = new Canvas { Width = width, Height = height };
+        AutomationProperties.SetAccessibilityView(canvas, AccessibilityView.Raw);
+        var outline = new Rectangle
+        {
+            Width = width,
+            Height = height,
+            RadiusX = 8,
+            RadiusY = 8,
+            Style = UiResources.Get<Style>("TpmSocketOutlineStyle")
+        };
+        canvas.Children.Add(outline);
+        canvas.Children.Add(new Polygon
+        {
+            Points = new PointCollection
+            {
+                new Windows.Foundation.Point(9, 9),
+                new Windows.Foundation.Point(9, 31),
+                new Windows.Foundation.Point(31, 9)
+            },
+            Style = UiResources.Get<Style>("TpmSocketMarkerStyle")
+        });
+
+        static Point CpuCenter(SocketContact contact) => new(
+            SocketInset + contact.Column * SocketColumnPitch,
+            SocketInset + (57 - contact.Row) * SocketRowPitch);
+
+        SocketContact[] contacts = SocketContacts.Value;
+        DrawSocketContacts(canvas, contacts, CpuCenter, 1.8);
+        SocketContact target = contacts.Single(contact => contact.Name == "AH52");
+        Point point = CpuCenter(target);
+        var accent = new Ellipse
+        {
+            Width = 10,
+            Height = 10,
+            Style = UiResources.Get<Style>("TpmDiagramPadSelectedStyle")
+        };
+        Canvas.SetLeft(accent, point.X - accent.Width / 2);
+        Canvas.SetTop(accent, point.Y - accent.Height / 2);
+        canvas.Children.Add(accent);
+        var ring = new Ellipse
+        {
+            Width = 18,
+            Height = 18,
+            Style = UiResources.Get<Style>("TpmSocketSelectionStyle"),
+            StrokeThickness = 2
+        };
+        Canvas.SetLeft(ring, point.X - ring.Width / 2);
+        Canvas.SetTop(ring, point.Y - ring.Height / 2);
+        canvas.Children.Add(ring);
+        AddDiagramNumber(canvas, "7", 1, point.Y - 9);
+        AddDiagramNumber(canvas, "14", point.X - 7, point.Y - 25);
+        return canvas;
+    }
+
+    private static Canvas TpmAh52RowDiagram(string padLabel)
+    {
+        SocketContact[] row = SocketContacts.Value
+            .Where(contact => 57 - contact.Row == 51)
+            .OrderBy(contact => contact.Column).ToArray();
+        int target = Array.FindIndex(row, contact => contact.Name == "AH52");
+        if (row.Length != 43 || target != 13)
+        {
+            throw new InvalidDataException("LGA2011-3 CPU underside pad 14 in row 7 is not AH52.");
+        }
+        var canvas = new Canvas { Width = 380, Height = 108 };
+        AutomationProperties.SetAccessibilityView(canvas, AccessibilityView.Raw);
+        var normal = UiResources.Get<Style>("TpmDiagramPadStyle");
+        var accent = UiResources.Get<Style>("TpmDiagramPadSelectedStyle");
+        double Step(int index) => 18 + index * 8.2;
+        for (int index = 0; index < row.Length; index++)
+        {
+            double x = Step(index);
+            var pad = new Ellipse
+            {
+                Width = index == target ? 9 : 5.5,
+                Height = index == target ? 9 : 5.5,
+                Style = index == target ? accent : normal
+            };
+            Canvas.SetLeft(pad, x - pad.Width / 2);
+            Canvas.SetTop(pad, 42 - pad.Height / 2);
+            canvas.Children.Add(pad);
+        }
+        double targetX = Step(target);
+        var ring = new Ellipse
+        {
+            Width = 18,
+            Height = 18,
+            Style = UiResources.Get<Style>("TpmSocketSelectionStyle"),
+            StrokeThickness = 2
+        };
+        Canvas.SetLeft(ring, targetX - ring.Width / 2);
+        Canvas.SetTop(ring, 42 - ring.Height / 2);
+        canvas.Children.Add(ring);
+        AddDiagramNumber(canvas, "1", 8, 17);
+        AddDiagramNumber(canvas, "14", targetX - 7, 17);
+        var label = new TextBlock
+        {
+            Text = padLabel,
+            Width = 132,
+            TextAlignment = TextAlignment.Center,
+            FontSize = 12
+        };
+        Canvas.SetLeft(label, targetX - 66);
+        Canvas.SetTop(label, 68);
+        canvas.Children.Add(label);
+        return canvas;
+    }
+
+    private static void AddDiagramNumber(Canvas canvas, string value, double x, double y)
+    {
+        var label = new TextBlock { Text = value, FontSize = 12, Width = 22, TextAlignment = TextAlignment.Center };
+        Canvas.SetLeft(label, x);
+        Canvas.SetTop(label, y);
+        canvas.Children.Add(label);
+    }
+
+    private async Task RefreshTpmComputerStatusAsync(StackPanel card, StackPanel rows, int revision)
+    {
+        WindowsTpmReport tpmReport;
+        BitLockerProtectionStatus bitLocker;
+        try
+        {
+            (tpmReport, bitLocker) = await Task.Run(() =>
+                (windowsTpmStatusProvider(), bitLockerStatusProvider()));
+        }
+        catch (Exception error)
+        {
+            AppLog.Error(error);
+            tpmReport = new(WindowsTpmState.Unavailable);
+            bitLocker = BitLockerProtectionStatus.Unknown;
+        }
+
+        if (revision != tpmSystemStatusRevision || currentPage != WorkspacePage.Tpm ||
+            !TpmResults.Children.OfType<Border>().Any(border => ReferenceEquals(border.Child, card)))
+        {
+            return;
+        }
+
+        rows.Children.Clear();
+        AddRowWithHelp(rows, text["TpmWindowsStatus"], TpmWindowsStatusText(tpmReport), text["TpmWindowsStatusHelp"]);
+        AddRowWithHelp(rows, text["BitLockerStatusTitle"], BitLockerStatusText(bitLocker),
+            text["BitLockerProtectionHelp"]);
     }
 
     private string TpmFirmwareStatusText(TpmFirmwareSupportStatus status) => text["TpmFirmwareStatus" + status];
 
-    private void ShowIntelEngineRepairCard(StackPanel host)
+    private string TpmWindowsStatusText(WindowsTpmReport report)
     {
-        StackPanel card = Card(host, text["TpmBiosRepairTitle"]);
-        card.Children.Add(Notice(
-            text["TpmBiosRepairFullImageWarningTitle"],
-            text["TpmBiosRepairFullImageWarningMessage"],
-            InfoBarSeverity.Warning));
-
-        if (!HasUsableIntelEngineRegion())
+        string specification = (report.SpecificationVersion ?? string.Empty).Split(',')[0].Trim();
+        return report.State switch
         {
-            card.Children.Add(Notice(
-                text["TpmBiosRepairBlockedTitle"],
-                text["TpmBiosRepairEngineRegionUnavailable"],
-                InfoBarSeverity.Warning));
-            return;
-        }
-
-        var profileSelector = new ComboBox
-        {
-            Header = text["TpmBiosRepairEngineProfile"],
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            WindowsTpmState.UnsupportedHost => text["TpmWindowsUnsupportedHost"],
+            WindowsTpmState.Unavailable => text["TpmWindowsUnavailable"],
+            WindowsTpmState.NotFound => text["TpmWindowsNotFound"],
+            WindowsTpmState.Disabled => text["TpmWindowsDisabled"],
+            WindowsTpmState.NotReady => text["TpmWindowsNotReady"],
+            WindowsTpmState.Ready when specification.Length > 0 =>
+                string.Format(text.Culture, text["TpmWindowsReadyFormat"], specification),
+            WindowsTpmState.Ready => text["TpmWindowsReady"],
+            _ => text["TpmWindowsUnavailable"]
         };
-        profileSelector.Items.Add(new ComboBoxItem { Content = text["TpmBiosRepairProfileX10"] });
-        profileSelector.Items.Add(new ComboBoxItem { Content = text["TpmBiosRepairProfileMe9"] });
-        profileSelector.SelectedIndex = intelEngineRepairProfile == TpmBiosRepairEngineProfile.X10Sps31323 ? 0 : 1;
-        profileSelector.SelectionChanged += IntelEngineRepairProfileChanged;
-        AutomationProperties.SetName(profileSelector, text["TpmBiosRepairEngineProfile"]);
-        card.Children.Add(profileSelector);
-
-        if (intelEngineRepairProfile == TpmBiosRepairEngineProfile.HuananzhiF8dMe91401000)
-        {
-            AddRow(card, text["TpmBiosRepairMe9DonorFile"],
-                intelMe9RepairDonor?.SourceImagePath is string path
-                    ? Path.GetFileName(path)
-                    : text["TpmBiosRepairMe9DonorNotSelected"]);
-            var selectMe9 = new Button
-            {
-                Content = text["TpmBiosRepairSelectMe9Donor"],
-                HorizontalAlignment = HorizontalAlignment.Left
-            };
-            selectMe9.Click += SelectIntelMe9RepairDonor;
-            AutomationProperties.SetName(selectMe9, text["TpmBiosRepairSelectMe9Donor"]);
-            card.Children.Add(selectMe9);
-            card.Children.Add(Label(text["TpmBiosRepairMe9RepositoryHint"]));
-        }
-
-        if (activeImage is not BiosImage image || string.IsNullOrWhiteSpace(image.FilePath) || !File.Exists(image.FilePath))
-        {
-            card.Children.Add(Label(text["TpmBiosRepairPlanUnavailable"]));
-            return;
-        }
-
-        TpmBiosRepairEngineDonor? donor = SelectedIntelEngineRepairDonor();
-        if (donor is null)
-        {
-            card.Children.Add(Notice(
-                text["TpmBiosRepairBlockedTitle"],
-                text["TpmBiosRepairMe9DonorRequired"],
-                InfoBarSeverity.Warning));
-            return;
-        }
-
-        try
-        {
-            byte[] bytes = File.ReadAllBytes(image.FilePath);
-            TpmBiosRepairPlan plan = TpmBiosRepairPlanner.Plan(bytes, image, donor);
-            AddRow(card, text["TpmBiosRepairDonor"], plan.DonorName);
-            AddRow(card, text["TpmBiosRepairCurrentEngine"], plan.SourceEngineVersion ?? text["NotAvailable"]);
-            AddRow(card, text["TpmBiosRepairTargetEngine"],
-                $"{EngineFamilyText(plan.DonorEngineFamily)} {plan.DonorEngineVersion}");
-            AddRow(card, text["TpmBiosRepairDonorEngineSha256"], plan.DonorEngineSha256);
-            AddRow(card, text["TpmBiosRepairEngineAction"],
-                text[plan.EngineReplacementRequired ? "TpmBiosRepairEngineReplace" : "TpmBiosRepairEngineKeep"]);
-            AddRow(card, text["TpmBiosRepairModules"],
-                $"{text["TpmBiosRepairModuleHealthy"]}: {plan.HealthyModuleCount}; " +
-                $"{text["TpmBiosRepairModuleReplacement"]}: {plan.ReplacementModuleCount}; " +
-                $"{text["TpmBiosRepairModuleProblem"]}: {plan.ProblemModuleCount}");
-
-            foreach (TpmBiosRepairModulePlan module in plan.Modules.Where(module =>
-                         module.Disposition != TpmBiosRepairModuleDisposition.Healthy))
-            {
-                AddRow(card, module.Name, text["TpmBiosRepairModuleDisposition" + module.Disposition]);
-            }
-
-            if (plan.Disposition == TpmBiosRepairDisposition.Current)
-            {
-                card.Children.Add(Notice(text["Completed"], text["TpmBiosRepairAlreadyCurrent"], InfoBarSeverity.Success));
-                card.Children.Add(Notice(
-                    text["TpmBiosRepairEngineFlashWarningTitle"],
-                    text["TpmBiosRepairEngineFlashWarningMessage"],
-                    InfoBarSeverity.Warning));
-
-                var flashEngine = new Button
-                {
-                    Content = text["TpmBiosRepairFlashEngine"],
-                    HorizontalAlignment = HorizontalAlignment.Left
-                };
-                flashEngine.Click += FlashIntelEngine;
-                AutomationProperties.SetName(
-                    flashEngine, text["TpmBiosRepairFlashEngine"]);
-                card.Children.Add(flashEngine);
-                return;
-            }
-            if (!plan.CanApply)
-            {
-                string reason = text.Keys.Contains(plan.Reason) ? text[plan.Reason] : text["TpmBiosRepairPlanUnavailable"];
-                card.Children.Add(Notice(text["TpmBiosRepairBlockedTitle"], reason, InfoBarSeverity.Warning));
-            }
-
-            var repair = new Button
-            {
-                Content = text["TpmBiosRepairPrepare"],
-                HorizontalAlignment = HorizontalAlignment.Left,
-                IsEnabled = plan.CanApply
-            };
-            repair.Click += PrepareIntelEngineRepairImage;
-            AutomationProperties.SetName(repair, text["TpmBiosRepairPrepare"]);
-            card.Children.Add(repair);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            AppLog.Error(error);
-            string message = text.Keys.Contains(error.Message) ? text[error.Message] : text["TpmBiosRepairPlanUnavailable"];
-            card.Children.Add(Notice(text["TpmBiosRepairBlockedTitle"], message, InfoBarSeverity.Warning));
-        }
     }
 
-    private TpmBiosRepairEngineDonor? SelectedIntelEngineRepairDonor() =>
-        intelEngineRepairProfile switch
-        {
-            TpmBiosRepairEngineProfile.X10Sps31323 => TpmBiosRepairEngineProfiles.GetX10(),
-            TpmBiosRepairEngineProfile.HuananzhiF8dMe91401000 => intelMe9RepairDonor,
-            _ => null
-        };
-
-    private void IntelEngineRepairProfileChanged(object sender, SelectionChangedEventArgs args)
+    private string BitLockerStatusText(BitLockerProtectionStatus status) => status switch
     {
-        _ = args;
-        if (sender is not ComboBox selector || selector.SelectedIndex < 0)
-        {
-            return;
-        }
-        TpmBiosRepairEngineProfile next = selector.SelectedIndex == 0
-            ? TpmBiosRepairEngineProfile.X10Sps31323
-            : TpmBiosRepairEngineProfile.HuananzhiF8dMe91401000;
-        if (next == intelEngineRepairProfile)
-        {
-            return;
-        }
-        intelEngineRepairProfile = next;
-        RenderActiveImageViews();
-    }
-
-    private async void SelectIntelMe9RepairDonor(object sender, RoutedEventArgs args)
-    {
-        _ = sender;
-        _ = args;
-        if (operation is not null)
-        {
-            return;
-        }
-        try
-        {
-            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            string? path = SystemFileOpenDialog.PickSingleFile(hwnd,
-            [
-                new SystemFileOpenDialog.Filter(
-                    text["TpmBiosRepairMe9DonorFile"],
-                    [".bin", ".rom", ".fd"])
-            ]);
-            if (path is null)
-            {
-                return;
-            }
-
-            await RunOperation(async token =>
-            {
-                TpmBiosRepairEngineDonor donor = await Task.Run(
-                    () => TpmBiosRepairEngineProfiles.LoadConfiguredMe9FullImageAsync(path, token), token);
-                intelMe9RepairDonor = donor;
-                RenderActiveImageViews();
-                SetNotice(
-                    TpmNoticeBar,
-                    text["Completed"],
-                    string.Format(text.Culture, text["TpmBiosRepairMe9DonorReadyMessage"], donor.Version, donor.Sha256),
-                    InfoBarSeverity.Success);
-            }, UiOperationKind.LoadingIntelEngineDonor);
-        }
-        catch (Exception error)
-        {
-            ShowOperationError(UiOperationKind.LoadingIntelEngineDonor, error);
-        }
-    }
-
-    private async void PrepareIntelEngineRepairImage(object sender, RoutedEventArgs args)
-    {
-        _ = sender;
-        _ = args;
-        if (operation is not null || !HasUsableIntelEngineRegion() || activeImage is not BiosImage sourceImage)
-        {
-            return;
-        }
-        // Donor selection and the operation start may fail before RunOperation is entered.
-        try
-        {
-            TpmBiosRepairEngineDonor? donor = SelectedIntelEngineRepairDonor();
-            if (donor is null)
-            {
-                SetNotice(TpmNoticeBar, text["TpmBiosRepairBlockedTitle"], text["TpmBiosRepairMe9DonorRequired"], InfoBarSeverity.Warning);
-                return;
-            }
-
-            await RunOperation(async token =>
-            {
-                byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(sourceImage, token);
-                TpmBiosRepairPlan plan = await Task.Run(() => TpmBiosRepairPlanner.Plan(bytes, sourceImage, donor, token), token);
-                if (!plan.CanApply)
-                {
-                    throw new InvalidDataException(plan.Reason);
-                }
-
-                string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TpmBiosRepair);
-                BiosImage updated = await TpmBiosRepairImageUpdater.ApplyFileAsync(sourceImage.FilePath, destination, plan, donor, token);
-                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Tpm);
-                SetNotice(TpmNoticeBar, text["Completed"], text["TpmBiosRepairCompletedMessage"], InfoBarSeverity.Success);
-            }, UiOperationKind.PreparingIntelEngineImage);
-        }
-        catch (Exception error)
-        {
-            ShowOperationError(UiOperationKind.PreparingIntelEngineImage, error);
-        }
-    }
-
-    private async void FlashIntelEngine(object sender, RoutedEventArgs args)
-    {
-        _ = sender;
-        _ = args;
-        if (operation is not null || !HasUsableIntelEngineRegion() || activeImage is not BiosImage image)
-        {
-            return;
-        }
-        WorkspacePage flashPage = currentPage;
-        TpmBiosRepairEngineDonor? donor;
-        ContentDialogResult choice = ContentDialogResult.None;
-        // Donor selection and the confirmation dialog may fail before RunOperation is entered.
-        try
-        {
-            donor = SelectedIntelEngineRepairDonor();
-            if (donor is not null)
-            {
-                var dialog = new ContentDialog
-                {
-                    Title = text["TpmBiosRepairEngineFlashConfirmTitle"],
-                    Content = new TextBlock
-                    {
-                        Text = text["TpmBiosRepairEngineFlashConfirmMessage"],
-                        TextWrapping = TextWrapping.Wrap,
-                        IsTextSelectionEnabled = true
-                    },
-                    PrimaryButtonText = text["TpmBiosRepairFlashEngine"],
-                    CloseButtonText = text["Cancel"],
-                    DefaultButton = ContentDialogButton.Close
-                };
-                choice = await ShowDialogAsync(dialog);
-                if (choice == ContentDialogResult.Primary &&
-                    (operation is not null || currentPage != flashPage || !ReferenceEquals(activeImage, image) ||
-                        !ReferenceEquals(SelectedIntelEngineRepairDonor(), donor)))
-                {
-                    return;
-                }
-            }
-        }
-        catch (Exception error)
-        {
-            ShowOperationError(UiOperationKind.FlashingIntelEngine, error);
-            return;
-        }
-        if (donor is null)
-        {
-            SetNotice(TpmNoticeBar, text["TpmBiosRepairBlockedTitle"], text["TpmBiosRepairMe9DonorRequired"], InfoBarSeverity.Warning);
-            return;
-        }
-        if (choice != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        await RunOperation(async token =>
-        {
-            byte[] target = await BiosImageLoader.ReadVerifiedBytesAsync(image, token);
-
-            TpmBiosRepairPlan plan = await Task.Run(
-                () => TpmBiosRepairPlanner.Plan(target, image, donor, token), token);
-            if (plan.Disposition != TpmBiosRepairDisposition.Current)
-            {
-                throw new InvalidDataException(TpmBiosRepairReason.DonorInvalid);
-            }
-
-            var reporter = new Progress<double>(
-                value => Progress.Value = value * UiDesign.ProgressPercentageScale);
-            FirmwareRegionFlashResult flash = await Task.Run(() =>
-            {
-                using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
-                if (!gate.WaitOne(0))
-                {
-                    throw new IOException(OperationError.SpiBusy);
-                }
-
-                try
-                {
-                    using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                    return new X99SpiFlasher(driver).FlashEngine(target, image, plan, donor, reporter, token);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            }, token);
-
-            SetNotice(
-                TpmNoticeBar,
-                text["Completed"],
-                string.Format(
-                    text.Culture,
-                    text["TpmBiosRepairEngineFlashCompletedMessage"],
-                    flash.ChangedSectors,
-                    flash.RegionSha256),
-                InfoBarSeverity.Success);
-        }, UiOperationKind.FlashingIntelEngine);
-    }
+        BitLockerProtectionStatus.Encrypted => text["BitLockerEncrypted"],
+        BitLockerProtectionStatus.NotEncrypted => text["BitLockerNotEncrypted"],
+        _ => text["BitLockerUnknown"]
+    };
 }

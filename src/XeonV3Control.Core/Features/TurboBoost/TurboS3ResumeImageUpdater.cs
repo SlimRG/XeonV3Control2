@@ -211,11 +211,21 @@ public static class TurboS3ResumeImageUpdater
         return result;
     }
 
-    // Existing installations track changes to the DXE profile. Never install implicitly.
-    internal static void Synchronize(BiosImage image, byte[] output, UndervoltProfile profile)
+    // Existing installations track changes to the DXE profile. With allowInstall, an available
+    // module is embedded automatically when the platform supports sleep and the profile has offsets.
+    internal static void Synchronize(BiosImage image, byte[] output, UndervoltProfile profile,
+        bool allowInstall = false, bool preferRelocated = false)
     {
         if (image.TurboS3Resume == TurboS3ResumeState.Installed)
-            Apply(output, image, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile);
+        {
+            Apply(output, image, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile,
+                preferRelocated);
+        }
+        else if (allowInstall && image.TurboS3Resume == TurboS3ResumeState.Available &&
+                 image.SleepSupport.State != PlatformSleepSupport.NotSupported && HasOffsets(profile))
+        {
+            Apply(output, image, null, profile, preferRelocated);
+        }
     }
 
     private static bool HasOffsets(UndervoltProfile profile)

@@ -46,7 +46,7 @@ public sealed partial class MainWindow
             profile.Entry(i).CoreMv == profile.P0.CoreMv && profile.Entry(i).CacheMv == profile.P0.CacheMv &&
             profile.Entry(i).SaMv == profile.P0.SaMv);
 
-    private void AddImageProfile(StackPanel panel, BiosImage image)
+    private void AddImageProfile(StackPanel panel, BiosImage image, bool showHelp = false)
     {
         UndervoltProfile? installed = TurboBoostUnlockImageUpdater.InstalledUndervolt(image);
         int installedCopies = TurboBoostUnlockImageUpdater.InstalledUnlockCopies(image);
@@ -56,14 +56,22 @@ public sealed partial class MainWindow
             { Enabled: false } => text["UndervoltImageNoOffsets"],
             _ => text[installedCopies == 0 ? "NotInstalled" : "UefiDriverStatusUnknown"]
         };
-        AddRow(panel, text["TurboOffsets"], imageOffsets);
         string bugFivrState = TurboBoostUnlockImageUpdater.InstalledBugFivrConfigured(image) switch
         {
             true => "Yes",
             false => "No",
             null => installedCopies == 0 ? "NotInstalled" : "UefiDriverStatusUnknown"
         };
-        AddRow(panel, text["UndervoltBugFivrInImage"], text[bugFivrState]);
+        if (showHelp)
+        {
+            AddRowWithHelp(panel, text["TurboOffsets"], imageOffsets, text["TurboBoostUndervoltHelp"]);
+            AddRowWithHelp(panel, text["UndervoltBugFivrInImage"], text[bugFivrState], text["TurboBoostFivrHelp"]);
+        }
+        else
+        {
+            AddRow(panel, text["TurboOffsets"], imageOffsets);
+            AddRow(panel, text["UndervoltBugFivrInImage"], text[bugFivrState]);
+        }
         if (TurboBoostUnlockImageUpdater.InstalledVccin(image).HasValue)
             panel.Children.Add(Label(text["UndervoltPowerCutWarning"]));
     }
@@ -108,7 +116,6 @@ public sealed partial class MainWindow
         else if (!TurboBoostSetupImageUpdater.IsPrepared(image))
             writeBlockedReason = TurboBoostUnlockImageUpdater.PreparationRequired;
         AddManualUndervolt(manual, image, writeBlockedReason, tuningStateReadable && pending is null);
-        AddS3ResumeSettings(image, writeBlockedReason is null);
         if (!tuningStateReadable) return;
 
         if (pending is not null)
@@ -227,7 +234,10 @@ public sealed partial class MainWindow
 
     private void AddManualUndervolt(StackPanel manualPanel, BiosImage image, string? writeBlockedReason, bool canTest)
     {
-        manualPanel.Children.Add(Label(text["UndervoltManualHint"]));
+        var settings = new Grid();
+        StackPanel offsets = Card(settings, text["UndervoltOffsetCardTitle"]);
+        offsets.Children.Add(Label(text["UndervoltManualHint"]));
+        SetHelpTooltip((TextBlock)offsets.Children[0], text["TurboBoostUndervoltHelp"]);
         NumberBox coreBox = ManualOffsetBox(text["UndervoltManualCore"], -120, manualCore);
         NumberBox cacheBox = ManualOffsetBox(text["UndervoltManualCache"], -150, manualCache);
         coreBox.ValueChanged += (_, e) =>
@@ -246,12 +256,14 @@ public sealed partial class MainWindow
             manualOffsetsChanged = true;
             manualSa = ManualValue(e.NewValue);
         };
-        Grid inputs = TurboActions();
+        var inputs = new Grid();
         inputs.Children.Add(coreBox);
-        Grid.SetColumn(cacheBox, 1);
         inputs.Children.Add(cacheBox);
-        manualPanel.Children.Add(inputs);
-        manualPanel.Children.Add(saBox);
+        inputs.Children.Add(saBox);
+        UseResponsiveCards(inputs, UiResources.Get<double>(UiResourceKeys.LayoutFormFieldMinWidth), maxColumns: 3);
+        offsets.Children.Add(inputs);
+
+        StackPanel inputPower = Card(settings, text["UndervoltInputPowerCardTitle"]);
         var bugFivr = new ToggleSwitch
         {
             Header = text["UndervoltPowerCut"],
@@ -260,8 +272,11 @@ public sealed partial class MainWindow
             IsOn = manualPowerCut
         };
         bugFivr.Toggled += (_, _) => manualPowerCut = bugFivr.IsOn;
-        manualPanel.Children.Add(bugFivr);
-        manualPanel.Children.Add(Label(text["UndervoltPowerCutWarning"]));
+        inputPower.Children.Add(bugFivr);
+        inputPower.Children.Add(Label(text["UndervoltPowerCutWarning"]));
+        SetHelpTooltip((TextBlock)inputPower.Children[0], text["TurboBoostFivrHelp"]);
+        UseResponsiveCards(settings, UiResources.Get<double>(UiResourceKeys.LayoutOverviewCardMinWidth), maxColumns: 2);
+        manualPanel.Children.Add(settings);
         manualPanel.Children.Add(Label(text["UndervoltBootOnly"]));
         var manualTest = new Button
         {

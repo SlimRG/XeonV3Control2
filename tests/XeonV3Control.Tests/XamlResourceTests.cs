@@ -17,7 +17,8 @@ public sealed class XamlResourceTests
         XDocument window = XDocument.Load(windowPath);
 
         Dictionary<string, string> resourceTypes = resources
-            .Descendants()
+            .Descendants(Presentation + "ResourceDictionary").First()
+            .Elements()
             .Where(element => element.Attribute(Xaml + "Key") is not null)
             .ToDictionary(
                 element => element.Attribute(Xaml + "Key")!.Value,
@@ -26,6 +27,17 @@ public sealed class XamlResourceTests
 
         AssertGridLengthResources(window.Descendants(Presentation + "RowDefinition"), "Height", resourceTypes);
         AssertGridLengthResources(window.Descendants(Presentation + "ColumnDefinition"), "Width", resourceTypes);
+    }
+
+    [TestMethod]
+    public void NativeTextFlyoutUsesAnOpaqueThemedSurface()
+    {
+        string windowPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
+        XElement titleBar = XDocument.Load(windowPath).Descendants(Presentation + "TitleBar").Single();
+        Assert.AreEqual("{ThemeResource SolidBackgroundFillColorBaseBrush}", titleBar.Attribute("Background")?.Value);
+        string source = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(source, "defaultMenu.Opened += OnTextContextMenuOpened;");
+        StringAssert.Contains(source, "bar.Background = AppTitleBar.Background;");
     }
 
 
@@ -71,6 +83,34 @@ public sealed class XamlResourceTests
     }
 
     [TestMethod]
+    public void AnalysisSummaryUsesItsOwnNeutralSurfaceAndThemeAwareStatusIcons()
+    {
+        string appPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "App.xaml");
+        XDocument resources = XDocument.Load(appPath);
+        XElement summary = ResourceElement(resources, "AnalysisSummaryInfoBarStyle");
+        Assert.AreEqual("controls:InfoBar", summary.Attribute("TargetType")?.Value);
+        XElement background = summary.Elements(Presentation + "Setter").Single();
+        Assert.AreEqual("Background", background.Attribute("Property")?.Value);
+        Assert.AreEqual("{ThemeResource SolidBackgroundFillColorTertiaryBrush}", background.Attribute("Value")?.Value);
+
+        (string Style, string Brush)[] icons =
+        [
+            ("AnalysisStatusSuccessIconStyle", "SystemFillColorSuccessBrush"),
+            ("AnalysisStatusWarningIconStyle", "SystemFillColorCautionBrush"),
+            ("AnalysisStatusErrorIconStyle", "SystemFillColorCriticalBrush"),
+            ("AnalysisStatusInformationIconStyle", "SystemFillColorAttentionBrush")
+        ];
+        foreach ((string style, string brush) in icons)
+        {
+            XElement icon = ResourceElement(resources, style);
+            Assert.AreEqual("FontIcon", icon.Attribute("TargetType")?.Value);
+            XElement foreground = icon.Elements(Presentation + "Setter").Single();
+            Assert.AreEqual("Foreground", foreground.Attribute("Property")?.Value);
+            Assert.AreEqual($"{{ThemeResource {brush}}}", foreground.Attribute("Value")?.Value);
+        }
+    }
+
+    [TestMethod]
     public void ShellUsesAdaptiveNavigationViewWithBuiltInSettings()
     {
         string windowPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
@@ -86,6 +126,50 @@ public sealed class XamlResourceTests
             "Do not reintroduce the legacy hand-built sidebar navigation.");
         Assert.IsFalse(navigation.Elements(Presentation + "NavigationView.PaneHeader").Any(),
             "Platform context belongs in the TitleBar subtitle, not in a custom NavigationView pane header.");
+    }
+
+    [TestMethod]
+    public void SelectedNavigationUsesThemeColorsWithoutReplacingTheTemplate()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml");
+        XElement navigation = XDocument.Load(path).Descendants(Presentation + "NavigationView").Single();
+        XElement themes = navigation
+            .Element(Presentation + "NavigationView.Resources")!
+            .Element(Presentation + "ResourceDictionary")!
+            .Element(Presentation + "ResourceDictionary.ThemeDictionaries")!;
+        string[] states = ["Selected", "SelectedPointerOver", "SelectedPressed", "SelectedDisabled"];
+        string[] keys = states.Select(state => "NavigationViewItemBackground" + state)
+            .Concat(states.Select(state => "NavigationViewItemForeground" + state)).ToArray();
+        string[] standard =
+        [
+            "SolidBackgroundFillColorTertiaryBrush",
+            "SolidBackgroundFillColorQuarternaryBrush",
+            "SolidBackgroundFillColorTertiaryBrush",
+            "SolidBackgroundFillColorTertiaryBrush",
+            "TextFillColorPrimaryBrush", "TextFillColorPrimaryBrush",
+            "TextFillColorPrimaryBrush", "TextFillColorDisabledBrush"
+        ];
+        string[] highContrast =
+        [
+            "SystemControlHighlightListLowRevealBackgroundBrush",
+            "SystemControlHighlightListLowRevealBackgroundBrush",
+            "SystemControlHighlightListMediumRevealBackgroundBrush",
+            "SystemControlTransparentRevealBackgroundBrush",
+            "SystemControlHighlightAltBaseHighBrush", "SystemControlHighlightAltBaseHighBrush",
+            "SystemControlHighlightAltBaseHighBrush", "SystemControlDisabledBaseMediumLowBrush"
+        ];
+        CollectionAssert.AreEquivalent(new[] { "Default", "Light", "HighContrast" },
+            themes.Elements().Select(element => (string)element.Attribute(Xaml + "Key")!).ToArray());
+        foreach (XElement dictionary in themes.Elements())
+        {
+            string theme = (string)dictionary.Attribute(Xaml + "Key")!;
+            var aliases = dictionary.Elements().ToDictionary(
+                element => (string)element.Attribute(Xaml + "Key")!,
+                element => (string)element.Attribute("ResourceKey")!);
+            CollectionAssert.AreEquivalent(keys, aliases.Keys.ToArray(), theme);
+            CollectionAssert.AreEqual(theme == "HighContrast" ? highContrast : standard,
+                keys.Select(key => aliases[key]).ToArray(), theme);
+        }
     }
 
 
@@ -159,7 +243,8 @@ public sealed class XamlResourceTests
         Assert.AreEqual("Disabled", scroller.Attribute("HorizontalScrollMode")?.Value);
         Assert.IsNull(contentPanel.Attribute("Width"), "Viewport width must be assigned from the SizeChanged handler, not a stale ActualWidth binding.");
         Assert.IsNull(statusHost.Attribute("Width"), "Status width must follow the same viewport sizing path as page content.");
-        Assert.AreEqual("{StaticResource LayoutContentMaxWidth}", contentPanel.Attribute("MaxWidth")?.Value);
+        Assert.AreEqual("{StaticResource LayoutContentMaxWidth}", contentPanel.Attribute("MaxWidth")?.Value,
+            "Keep the safe default cap until the current page and viewport are known.");
         Assert.IsFalse(window.Descendants(Presentation + "AdaptiveTrigger").Any(),
             "Internal page layout must not use outer-window AdaptiveTrigger breakpoints.");
     }

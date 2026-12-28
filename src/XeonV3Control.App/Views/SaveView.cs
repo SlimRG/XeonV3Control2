@@ -37,11 +37,13 @@ public sealed partial class MainWindow
         save.Children.Add(saveButton);
 
         StackPanel flash = Card(SaveResults, text["FlashImage"]);
-        flash.Children.Add(Notice(text["FlashWarningTitle"], text["FlashWarningMessage"], InfoBarSeverity.Warning));
-        AddRow(flash, text["BitLockerStatusTitle"], BitLockerStatusText(BitLockerReader.Check()));
+        bool engineChanged = EngineRegionChanged(image);
+        flash.Children.Add(Notice(string.Empty, text["FlashPowerLossWarning"], InfoBarSeverity.Warning));
+        flash.Children.Add(Notice(text["BitLockerWarningTitle"], text["BitLockerWarningMessage"], InfoBarSeverity.Warning));
+        AddChangedEngineNotice(flash, image);
         var flashButton = new Button
         {
-            Content = text["FlashImageButton"],
+            Content = text[engineChanged ? "FlashImageAndEngineButton" : "FlashImageButton"],
             HorizontalAlignment = HorizontalAlignment.Left,
             Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle)
         };
@@ -127,7 +129,6 @@ public sealed partial class MainWindow
         WorkspacePage flashPage = currentPage;
         byte[] target;
         BiosImage targetImage;
-        BitLockerProtectionStatus bitLocker = BitLockerProtectionStatus.Unknown;
         try
         {
             // Re-read and re-analyze the exact bytes that will be handed to the flasher.
@@ -142,8 +143,6 @@ public sealed partial class MainWindow
             {
                 throw new InvalidDataException(OperationError.TurboCheckDriverUnsafeVersion);
             }
-
-            bitLocker = await Task.Run(() => BitLockerReader.Check());
         }
         catch (Exception error)
         {
@@ -156,10 +155,12 @@ public sealed partial class MainWindow
             return;
         }
 
+        bool engineChanged = EngineRegionChanged(targetImage);
+
         var content = new StackPanel { Spacing = UiDesign.DialogContentSpacing };
         content.Children.Add(new TextBlock
         {
-            Text = text["FlashConfirmMessage"],
+            Text = text[engineChanged ? "FlashBothConfirmMessage" : "FlashConfirmMessage"],
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true
         });
@@ -168,17 +169,14 @@ public sealed partial class MainWindow
         {
             AddRow(content, text["TurboBoostUnlockInstalledVariant"], unlockVersion);
         }
-        AddRow(content, text["BitLockerStatusTitle"], BitLockerStatusText(bitLocker));
-        if (bitLocker == BitLockerProtectionStatus.Encrypted)
-        {
-            content.Children.Add(Notice(text["BitLockerWarningTitle"], text["BitLockerWarningMessage"], InfoBarSeverity.Warning));
-        }
+        AddChangedEngineNotice(content, targetImage);
+        content.Children.Add(Notice(text["BitLockerWarningTitle"], text["BitLockerWarningMessage"], InfoBarSeverity.Warning));
 
         var dialog = new ContentDialog
         {
             Title = text["FlashConfirmTitle"],
             Content = content,
-            PrimaryButtonText = text["FlashImageButton"],
+            PrimaryButtonText = text[engineChanged ? "FlashImageAndEngineButton" : "FlashImageButton"],
             CloseButtonText = text["Cancel"],
             DefaultButton = ContentDialogButton.Close
         };
@@ -188,30 +186,116 @@ public sealed partial class MainWindow
             return;
         }
 
+        string? engineBackupPath = null;
+        if (engineChanged)
+        {
+            try
+            {
+                nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                engineBackupPath = SystemFileSaveDialog.PickFile(hwnd,
+                    $"spi-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bin",
+                    text["BiosImageFilter"], ".bin");
+            }
+            catch (Exception error)
+            {
+                ShowError(error);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(engineBackupPath) || operation is not null ||
+                !ReferenceEquals(activeImage, image) || currentPage != flashPage)
+            {
+                return;
+            }
+        }
+
         await RunOperation(async token =>
         {
-            var reporter = new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
-            FirmwareFlashResult result = await Task.Run(() =>
+            IProgress<double> biosReporter = engineChanged
+                ? new Progress<double>(value => Progress.Value = (0.6 + 0.4 * value) * UiDesign.ProgressPercentageScale)
+                : new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
+            IProgress<double> engineReporter = new Progress<double>(value =>
+                Progress.Value = (0.2 + 0.4 * value) * UiDesign.ProgressPercentageScale);
+            IProgress<double> backupReporter = new Progress<double>(value =>
+                Progress.Value = 0.2 * value * UiDesign.ProgressPercentageScale);
+            var result = await Task.Run(async () =>
             {
                 using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
                 if (!gate.WaitOne(0)) throw new IOException(OperationError.SpiBusy);
                 try
                 {
                     using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                    return new X99SpiFlasher(driver).FlashBios(target, targetImage, reporter, token);
+                    var flasher = new X99SpiFlasher(driver);
+                    FirmwareRegionFlashResult? engineResult = null;
+                    string? backupPath = null;
+                    if (engineChanged)
+                    {
+                        if (string.IsNullOrWhiteSpace(engineBackupPath))
+                        {
+                            throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+                        }
+                        VerifiedFirmwareDump backup = await VerifiedDump.CreateAsync(
+                            new X99SpiReader(driver), engineBackupPath, backupReporter, token,
+                            requiredScope: FirmwareReadScope.FullSpi);
+                        using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
+                        await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                        FlashRegion? engineRegion = targetImage.Regions.SingleOrDefault(region =>
+                            region.Kind == FlashRegionKind.ME && region.WithinImage &&
+                            region.Offset >= 0 && region.Length > 0 &&
+                            region.Offset + region.Length <= target.LongLength);
+                        if (engineRegion is null)
+                        {
+                            throw new InvalidDataException(OperationError.IntelMeRegionInvalid);
+                        }
+                        byte[] targetEngine = target.AsSpan(
+                            checked((int)engineRegion.Offset), checked((int)engineRegion.Length)).ToArray();
+                        engineResult = flasher.FlashEngineRegion(target, targetImage, targetEngine,
+                            engineReporter, token);
+                        backupPath = backup.Image.FilePath;
+                        token.ThrowIfCancellationRequested();
+                    }
+                    FirmwareFlashResult biosResult = flasher.FlashBios(target, targetImage, biosReporter, token);
+                    return (Bios: biosResult, Engine: engineResult, BackupPath: backupPath);
                 }
                 finally { gate.Release(); }
             }, token);
+            string completion = string.Format(text.Culture, text["FlashCompletedMessage"],
+                result.Bios.ChangedSectors, result.Bios.BiosSha256);
+            if (result.Engine is { } engine)
+            {
+                completion += Environment.NewLine + string.Format(text.Culture,
+                    text["FlashEngineCompletedMessage"], engine.ChangedSectors, engine.RegionSha256);
+            }
+            if (result.BackupPath is { Length: > 0 } backupPath)
+            {
+                completion += Environment.NewLine + string.Format(text.Culture,
+                    text["FlashEngineBackupSavedMessage"], backupPath);
+            }
             ShowOperationNotice(UiOperationKind.FlashingImage, text["FlashCompletedTitle"],
-                string.Format(text.Culture, text["FlashCompletedMessage"], result.ChangedSectors, result.BiosSha256),
-                InfoBarSeverity.Success);
+                completion, InfoBarSeverity.Success);
         }, UiOperationKind.FlashingImage);
     }
 
-    private string BitLockerStatusText(BitLockerProtectionStatus status) => status switch
+    private bool EngineRegionChanged(BiosImage image)
     {
-        BitLockerProtectionStatus.Encrypted => text["BitLockerEncrypted"],
-        BitLockerProtectionStatus.NotEncrypted => text["BitLockerNotEncrypted"],
-        _ => text["BitLockerUnknown"]
-    };
+        IntelEngineFirmwareReport target = image.IntelEngineFirmware;
+        return originalEngineReport is { RegionPresent: true, RegionSha256: string originalHash } original &&
+            target is { RegionPresent: true, RegionSha256: string targetHash } &&
+            !string.Equals(targetHash, originalHash, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool AddChangedEngineNotice(StackPanel host, BiosImage image)
+    {
+        IntelEngineFirmwareReport target = image.IntelEngineFirmware;
+        if (!EngineRegionChanged(image) ||
+            originalEngineReport is not { } original)
+        {
+            return false;
+        }
+
+        string details = string.Format(text.Culture, text["FlashEngineChangedMessage"],
+            $"{EngineFamilyText(original.Family)} {original.Version ?? text["NotAvailable"]}",
+            $"{EngineFamilyText(target.Family)} {target.Version ?? text["NotAvailable"]}");
+        host.Children.Add(Notice(text["FlashEngineChangedTitle"], details, InfoBarSeverity.Warning));
+        return true;
+    }
 }

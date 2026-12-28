@@ -34,6 +34,22 @@ public sealed class ResponsiveLayoutTests
     }
 
     [TestMethod]
+    [DataRow(600, true, false)]
+    [DataRow(1280, false, true)]
+    [DataRow(1600, false, true)]
+    [DataRow(2400, false, true)]
+    public void FullViewportLayoutRetainsPaddingBreakpointsWithoutTheContentCap(
+        double viewportWidth, bool expectedNarrowPadding, bool expectedTwoColumns)
+    {
+        ResponsiveLayoutState result = ResponsiveLayout.Calculate(
+            viewportWidth, MaxContentWidth, MediumBreakpoint, TwoColumnActionsBreakpoint, useFullViewport: true);
+
+        Assert.AreEqual(viewportWidth, result.ContentWidth);
+        Assert.AreEqual(expectedNarrowPadding, result.UseNarrowPadding);
+        Assert.AreEqual(expectedTwoColumns, result.UseTwoColumnActions);
+    }
+
+    [TestMethod]
     public void InvalidViewportIsRejected()
     {
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => ResponsiveLayout.Calculate(
@@ -41,5 +57,17 @@ public sealed class ResponsiveLayoutTests
             MaxContentWidth,
             MediumBreakpoint,
             TwoColumnActionsBreakpoint));
+    }
+
+    [TestMethod]
+    [DataRow(300, 1)]
+    [DataRow(671, 1)]
+    [DataRow(672, 2)]
+    [DataRow(1015, 2)]
+    [DataRow(1016, 3)]
+    [DataRow(2300, 3)]
+    public void CardsWrapAtTheirMinimumWidthIncludingGaps(double actualWidth, int expectedColumns)
+    {
+        Assert.AreEqual(expectedColumns, ResponsiveLayout.CardColumns(actualWidth, 328, 16, 3));
     }
 }

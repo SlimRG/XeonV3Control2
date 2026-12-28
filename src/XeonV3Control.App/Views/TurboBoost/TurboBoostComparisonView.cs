@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using XeonV3Control.App.Hardware;
 using XeonV3Control.Core;
 
 namespace XeonV3Control.App;
@@ -12,6 +13,7 @@ public sealed partial class MainWindow
 {
     private const string TurboComparisonValue = "TurboBoostComparisonV1";
     private TurboBoostComparison? turboComparison;
+    private string? turboTelemetrySummary;
 
     private TurboBoostComparison ReadTurboComparison()
     {
@@ -82,6 +84,9 @@ public sealed partial class MainWindow
         panel.Children.Add(Label(text["TurboBenchmarkExtendedHint"]));
         if (comparison.Before is not null) AddRow(panel, text["TurboBefore"], BenchmarkDate(comparison.Before));
         if (comparison.After is not null) AddRow(panel, text["TurboAfter"], BenchmarkDate(comparison.After));
+        var telemetry = Label(turboTelemetrySummary ?? text["TurboTelemetryIdle"]);
+        telemetry.Name = "TurboTelemetry";
+        panel.Children.Add(telemetry);
         if (comparison.Before is not null && comparison.After is not null && !comparison.CanCompare)
             panel.Children.Add(Notice(text["TurboCompareTitle"], text["TurboCompareMismatch"], InfoBarSeverity.Warning));
         else if (!comparison.CanCompare)
@@ -98,13 +103,57 @@ public sealed partial class MainWindow
                 if (operation is not null) return;
                 await RunOperation(async token =>
                 {
-                    string hardware = BenchmarkHardwareKey();
-                    var progress = new Progress<double>(value =>
+                    using var sampleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    IProgress<string> sampleProgress = new Progress<string>(value =>
                     {
-                        if (!token.IsCancellationRequested && currentOperationKind == UiOperationKind.MeasuringTurboBoostComparison)
-                            Progress.Value = value * UiDesign.ProgressPercentageScale;
+                        if (!token.IsCancellationRequested) telemetry.Text = value;
                     });
-                    TurboBoostBenchmarkResult measured = await TurboBoostBenchmarkWindows.RunAsync(progress, token);
+                    Task<string?> sampler = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using ThrottleStopDriver driver = ThrottleStopDriver.Open(cancellationToken: sampleCts.Token);
+                            var reader = new CpuTelemetryReader(driver);
+                            string last = string.Empty;
+                            while (!sampleCts.IsCancellationRequested)
+                            {
+                                last = FormatTelemetry(reader.Read());
+                                sampleProgress.Report(last);
+                                await Task.Delay(750, sampleCts.Token);
+                            }
+                            return last;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return null;
+                        }
+                        catch (Exception error)
+                        {
+                            AppLog.Error(error);
+                            return null;
+                        }
+                    }, CancellationToken.None);
+                    TurboBoostBenchmarkResult measured;
+                    string hardware = BenchmarkHardwareKey();
+                    try
+                    {
+                        var progress = new Progress<double>(value =>
+                        {
+                            if (!token.IsCancellationRequested && currentOperationKind == UiOperationKind.MeasuringTurboBoostComparison)
+                                Progress.Value = value * UiDesign.ProgressPercentageScale;
+                        });
+                        measured = await TurboBoostBenchmarkWindows.RunAsync(progress, token);
+                    }
+                    finally
+                    {
+                        sampleCts.Cancel();
+                    }
+                    string? telemetryResult = await sampler;
+                    if (!string.IsNullOrWhiteSpace(telemetryResult))
+                    {
+                        turboTelemetrySummary = telemetryResult;
+                        telemetry.Text = telemetryResult;
+                    }
                     token.ThrowIfCancellationRequested();
                     string runtime = $"{RuntimeInformation.FrameworkDescription} | {RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture}";
                     var measurement = new TurboBoostMeasurement(hardware, runtime, measured);
@@ -119,6 +168,14 @@ public sealed partial class MainWindow
             actions.Children.Add(button);
         }
     }
+
+    private string FormatTelemetry(IReadOnlyList<CpuTelemetryPackage> samples) =>
+        string.Join(" · ", samples.Select(sample => string.Format(text.Culture, text["TurboTelemetryFormat"],
+            $"CPU{sample.PackageId}",
+            sample.TemperatureC?.ToString(text.Culture) ?? "—",
+            sample.PowerWatts?.ToString("0", text.Culture) ?? "—",
+            sample.Pl1Watts?.ToString("0", text.Culture) ?? "—",
+            sample.Pl2Watts?.ToString("0", text.Culture) ?? "—")));
 
     private string BenchmarkDate(TurboBoostMeasurement measurement)
     {

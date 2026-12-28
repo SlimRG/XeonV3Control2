@@ -17,16 +17,32 @@ public sealed class LocalizationCatalogTests
     }
 
     [TestMethod]
-    [DataRow("en-US", "System BIOS")]
-    [DataRow("ru-RU", "Системный BIOS")]
-    [DataRow("uk-UA", "Системний BIOS")]
-    [DataRow("zh-CN", "系统 BIOS")]
-    public void AnalysisAndIdentityTerminologyUsesAgreedUserFacingCopy(string culture, string sourceSystemName)
+    [DataRow("en-US", "System BIOS", "Model", "Copied")]
+    [DataRow("ru-RU", "Системный BIOS", "Модель", "Скопировано")]
+    [DataRow("uk-UA", "Системний BIOS", "Модель", "Скопійовано")]
+    [DataRow("zh-CN", "系统 BIOS", "型号", "已复制")]
+    public void AnalysisAndIdentityTerminologyUsesAgreedUserFacingCopy(
+        string culture, string sourceSystemName, string boardModel, string copied)
     {
         var catalog = new LocalizationCatalog(culture);
         Assert.AreEqual("Secure Boot", catalog["SecureBootSummary"], culture);
         Assert.AreEqual(sourceSystemName, catalog["SourceSystemName"], culture);
+        Assert.AreEqual(boardModel, catalog["BoardModel"], culture);
+        Assert.AreNotEqual(catalog["Name"], catalog["BoardModel"], culture);
+        Assert.AreEqual(copied, catalog["Sha256Copied"], culture);
         StringAssert.Contains(catalog["IdentityImageScope"], "BIOS", culture);
+    }
+
+    [TestMethod]
+    [DataRow("en-US", "April 7, 2025")]
+    [DataRow("ru-RU", "7 апреля 2025 г.")]
+    [DataRow("uk-UA", "7 квітня 2025 р.")]
+    [DataRow("zh-CN", "2025年4月7日")]
+    public void BiosReleaseDateUsesAnUnambiguousDateWithoutWeekday(string culture, string expected)
+    {
+        var catalog = new LocalizationCatalog(culture);
+        Assert.IsTrue(FirmwareImageIdentity.TryParseBiosReleaseDate("04/07/2025", out DateOnly date));
+        Assert.AreEqual(expected, date.ToString(catalog["BiosReleaseDateFormat"], catalog.Culture));
     }
 
     [TestMethod]
@@ -100,6 +116,19 @@ public sealed class LocalizationCatalogTests
             Assert.IsTrue(
                 terms.Any(term => value.Contains(term, StringComparison.OrdinalIgnoreCase)),
                 $"Terminology drift for {lang}:{key} = \"{value}\".");
+        }
+    }
+
+    [TestMethod]
+    public void CsmDisableWarningRequiresSwitchingDevicesFromLegacyToUefi()
+    {
+        foreach (string culture in LocalizationCatalog.SupportedCultures)
+        {
+            var catalog = new LocalizationCatalog(culture);
+            string warning = catalog["TurboCsmDisableWarning"];
+            StringAssert.Contains(warning, "Legacy", culture);
+            StringAssert.Contains(warning, "UEFI", culture);
+            StringAssert.Contains(warning, "Disabled", culture);
         }
     }
 

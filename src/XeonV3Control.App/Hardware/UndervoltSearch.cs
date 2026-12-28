@@ -103,26 +103,24 @@ internal static partial class UndervoltSearch
                     new InvalidDataException("Voltage readback mismatch."));
         }
     }
-    private static Snapshot Capture(ThrottleStopDriver driver, Package package, bool requireZero) => OnPackage(package, () =>
+    private static Snapshot Capture(ThrottleStopDriver driver, Package package) => OnPackage(package, () =>
     {
-        if ((driver.ReadVoltageMsr(0x194) & (1UL << 20)) != 0) throw new NotSupportedException(OperationError.VoltageOcLock);
         uint[] payloads = new uint[Domains.Length];
         for (int d = 0; d < payloads.Length; d++)
         {
             uint payload = Read(driver, Domains[d]);
             if ((payload & OverrideMode) != 0) throw new NotSupportedException(OperationError.VoltageNonAdaptive);
-            // Search from zero, not on top of a previously flashed experimental profile.
-            if (requireZero && (payload & UndervoltProfile.OffsetMask) != 0)
-                throw new NotSupportedException(OperationError.VoltageExistingOffsets);
             payloads[d] = payload;
         }
         return new Snapshot(package, payloads, ReadRatios(driver));
     });
 
     /// <summary>
-    /// Read-only preflight on every package before the first voltage transaction: OC Lock must
-    /// be clear, the mailbox must go idle and every domain must answer twice with stable offset
-    /// and mode bits. A rejected domain stops tuning before the first voltage write.
+    /// Read-only preflight on every package before the first voltage transaction: the mailbox
+    /// must go idle and every domain must answer twice with stable offset and mode bits. A
+    /// rejected domain stops tuning before the first voltage write. OC Lock is deliberately
+    /// not a blocker: TurboBoost Unlock sets it after programming ratios, while the OC Mailbox
+    /// remains available; the actual write path still fails closed on rejected reads/writes.
     /// </summary>
     private static void ProbeMailbox(ThrottleStopDriver driver, Package[] packages)
     {
@@ -130,8 +128,6 @@ internal static partial class UndervoltSearch
         {
             OnPackage(package, () =>
             {
-                if ((driver.ReadVoltageMsr(0x194) & (1UL << 20)) != 0)
-                    throw new NotSupportedException(OperationError.VoltageOcLock);
                 _ = Idle(driver);
                 foreach (uint domain in Domains)
                     _ = ReadStableAdaptiveOffset(driver, domain);
@@ -287,6 +283,7 @@ internal static partial class UndervoltSearch
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        var telemetry = new CpuTelemetryReader(driver);
         var workers = new List<Thread>();
         try
         {
@@ -347,7 +344,9 @@ internal static partial class UndervoltSearch
             DateTimeOffset since = DateTimeOffset.UtcNow;
             while (!stop.IsCancellationRequested && timer.Elapsed < duration)
             {
-                progress.Report($"{label} · {timer.Elapsed.ToString(@"mm\:ss", CultureInfo.InvariantCulture)} / {duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture)}");
+                string sample = Telemetry(telemetry);
+                progress.Report($"{label} · {timer.Elapsed.ToString(@"mm\:ss", CultureInfo.InvariantCulture)} / {duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture)}" +
+                    (sample.Length == 0 ? string.Empty : " · " + sample));
                 _ = stop.Token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(Math.Min(5000, Math.Max(1, (duration - timer.Elapsed).TotalMilliseconds))));
                 if (wheaTimer.Elapsed.TotalSeconds >= 30 && !stop.IsCancellationRequested) { CheckWhea(since); wheaTimer.Restart(); }
             }
@@ -356,10 +355,29 @@ internal static partial class UndervoltSearch
         if (failures.TryDequeue(out Exception? failure)) throw failure;
         token.ThrowIfCancellationRequested();
     }
+    private static string Telemetry(CpuTelemetryReader reader)
+    {
+        try
+        {
+            return string.Join(" · ", reader.Read().Select(item => string.Format(CultureInfo.InvariantCulture,
+                "CPU{0}: {1} °C, {2} W (PL1 {3} W, PL2 {4} W)", item.PackageId,
+                item.TemperatureC?.ToString(CultureInfo.InvariantCulture) ?? "—",
+                item.PowerWatts?.ToString("0", CultureInfo.InvariantCulture) ?? "—",
+                item.Pl1Watts?.ToString("0", CultureInfo.InvariantCulture) ?? "—",
+                item.Pl2Watts?.ToString("0", CultureInfo.InvariantCulture) ?? "—")));
+        }
+        catch (Exception error)
+        {
+            AppLog.Error(error);
+            return string.Empty;
+        }
+    }
+
     private static void Screen(ThrottleStopDriver driver, Snapshot[] snapshots, UndervoltProfile p,
         bool final, string label, IProgress<string> progress, CancellationToken token)
     {
         Cpu[] cpus = snapshots.SelectMany(s => s.Package.Processors).ToArray();
+        var telemetry = new CpuTelemetryReader(driver);
         DateTimeOffset since = DateTimeOffset.UtcNow;
         string[] names = ["Idle", "SSE2", "AVX2/FMA", "Cache/RAM", "Variable SSE2"];
         // Below -50 mV every intermediate candidate gets a longer screen; SA always does.
@@ -377,7 +395,9 @@ internal static partial class UndervoltSearch
                 var timer = Stopwatch.StartNew();
                 while (timer.Elapsed < duration)
                 {
-                    progress.Report($"{phase} · {timer.Elapsed.ToString(@"mm\:ss", CultureInfo.InvariantCulture)} / {duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture)}");
+                    string sample = Telemetry(telemetry);
+                    progress.Report($"{phase} · {timer.Elapsed.ToString(@"mm\:ss", CultureInfo.InvariantCulture)} / {duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture)}" +
+                        (sample.Length == 0 ? string.Empty : " · " + sample));
                     if (token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(Math.Min(5000, Math.Max(1, (duration - timer.Elapsed).TotalMilliseconds)))))
                         token.ThrowIfCancellationRequested();
                 }
@@ -462,7 +482,7 @@ internal static partial class UndervoltSearch
         Package[] packages = Topology();
         ProbeMailbox(driver, packages);
         if (!UndervoltCheckpoint.SamePackages(profile, Zero(packages))) throw new IOException("Profile package IDs do not match this PC.");
-        Snapshot[] snapshots = packages.Select(p => Capture(driver, p, requireZero: false)).ToArray();
+        Snapshot[] snapshots = packages.Select(p => Capture(driver, p)).ToArray();
         if (SetThreadExecutionState(0x80000001u) == 0) throw new IOException("Cannot prevent automatic sleep during validation.");
         try
         {
@@ -494,7 +514,7 @@ internal static partial class UndervoltSearch
         ProbeMailbox(driver, packages);
         UndervoltProfile target = UndervoltProfile.Create(
             packages.Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv, saMv)));
-        Snapshot[] snapshots = packages.Select(p => Capture(driver, p, requireZero: true)).ToArray();
+        Snapshot[] snapshots = packages.Select(p => Capture(driver, p)).ToArray();
         if (SetThreadExecutionState(0x80000001u) == 0) throw new IOException("Cannot prevent automatic sleep during tuning.");
         try
         {
@@ -533,7 +553,7 @@ internal static partial class UndervoltSearch
         string hardware = HardwareKey(key, packages);
         UndervoltProfile zero = Zero(packages);
         if (previous is not null && previous.HardwareKey != hardware) throw new IOException("CPU topology changed since checkpoint.");
-        Snapshot[] snapshots = packages.Select(p => Capture(driver, p, requireZero: true)).ToArray();
+        Snapshot[] snapshots = packages.Select(p => Capture(driver, p)).ToArray();
         (UndervoltProfile passed, int coordinate) = previous?.Resume(zero) ?? (zero, 0);
         int count = packages.Length * Domains.Length;
         UndervoltStage stage = UndervoltStage.Baseline;

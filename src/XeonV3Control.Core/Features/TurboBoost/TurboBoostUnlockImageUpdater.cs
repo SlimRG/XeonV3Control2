@@ -471,7 +471,7 @@ public static class TurboBoostUnlockImageUpdater
         }
         byte[] output = driver.Apply(source, plan, token);
         TurboS3ResumeImageUpdater.Synchronize(image, output,
-            requestedSettings?.Profile ?? default);
+            requestedSettings?.Profile ?? default, allowInstall: true);
         BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
         TurboBoostSetupImageUpdater.ValidatePreparationStage(source, image, output, result);
         return await EmbeddedTurboDriver.CommitAsync(destinationPath, output, token);

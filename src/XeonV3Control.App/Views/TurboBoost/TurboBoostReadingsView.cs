@@ -31,9 +31,10 @@ public sealed partial class MainWindow
         panel.Children.Add(Label(text["TurboBadgeS3"]));
     }
 
-    private void AddCpuStateReader(BiosImage image)
+    private void AddCpuStateReader(BiosImage image, Panel cardHost)
     {
-        StackPanel overview = Card(TurboBoostResults, text["TurboComputer"]);
+        StackPanel overview = Card(cardHost, text["TurboComputer"]);
+        overview.Children.Add(Label(text["TurboBoostLiveHelp"]));
         StackPanel sleep = Card(TurboPerformance, text["TurboSleep"]);
         var current = TurboSection();
         var comparison = TurboSection();

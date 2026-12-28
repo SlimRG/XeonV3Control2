@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XeonV3Control.Core;
 
@@ -76,6 +77,31 @@ public sealed class MemoryInventoryTests
         Assert.AreEqual(BoardMemoryAvailability.UnsupportedImage,
             MemoryBoardGate.Evaluate(nonX99, hostIsX99: false));
         Assert.IsFalse(MemoryBoardGate.CanShowBoardMemory(nonX99, hostIsX99: true));
+    }
+
+    [TestMethod]
+    public void LoaderReservedResourceMapParsesMemoryRangesAndRejectsTruncation()
+    {
+        byte[] raw = new byte[4 + 16 + 2 * 20];
+        BinaryPrimitives.WriteUInt32LittleEndian(raw, 1); // one segment
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(4 + 12), 2); // two descriptors
+        int first = 4 + 16;
+        raw[first] = 3; // CmResourceTypeMemory
+        BinaryPrimitives.WriteUInt64LittleEndian(raw.AsSpan(first + 4), 0x000A0000);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(first + 12), 0x00020000);
+        int second = first + 20;
+        raw[second] = 3;
+        BinaryPrimitives.WriteUInt64LittleEndian(raw.AsSpan(second + 4), 0xFED1C000);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(second + 12), 0x00028000);
+
+        Assert.IsTrue(MemoryResourceMapParser.TryParse(raw, out IReadOnlyList<MemoryMapRange> ranges));
+        Assert.AreEqual(2, ranges.Count);
+        Assert.AreEqual(0x000A0000UL, ranges[0].Start);
+        Assert.AreEqual(0x00020000UL, ranges[0].Length);
+        Assert.AreEqual(0xFED1C000UL, ranges[1].Start);
+        Assert.AreEqual(0xFED44000UL, ranges[1].EndExclusive);
+        Assert.IsFalse(MemoryResourceMapParser.TryParse(raw.AsSpan(0, raw.Length - 1), out _));
+        Assert.IsFalse(MemoryResourceMapParser.TryParse(new byte[] { 1, 0, 0, 0 }, out _));
     }
 
     private static SmbiosMemoryDevice Device(string locator, string bank) =>

@@ -27,7 +27,7 @@ internal static class SmbiosTableReader
     private static extern uint GetSystemFirmwareTable(uint provider, uint table, byte[]? buffer, uint size);
 }
 
-internal sealed record NumaNode(int Node, ulong ProcessorMask)
+internal sealed record NumaNode(int Node, ulong ProcessorMask, ulong? AvailableMemoryBytes = null)
 {
     public int ProcessorCount => System.Numerics.BitOperations.PopCount(ProcessorMask);
 }
@@ -42,7 +42,10 @@ internal static class NumaTopologyReader
         for (uint node = 0; node <= highest; ++node)
         {
             if (GetNumaNodeProcessorMaskEx((ushort)node, out GroupAffinity affinity))
-                nodes.Add(new((int)node, affinity.Mask));
+            {
+                ulong? available = GetNumaAvailableMemoryNodeEx((ushort)node, out ulong bytes) ? bytes : null;
+                nodes.Add(new((int)node, affinity.Mask, available));
+            }
         }
         return nodes;
     }
@@ -60,4 +63,7 @@ internal static class NumaTopologyReader
 
     [DllImport("kernel32.dll")]
     private static extern bool GetNumaNodeProcessorMaskEx(ushort node, out GroupAffinity mask);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetNumaAvailableMemoryNodeEx(ushort node, out ulong availableBytes);
 }

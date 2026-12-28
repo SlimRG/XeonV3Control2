@@ -68,6 +68,7 @@ public sealed partial class MainWindow
         }
 
         IntelEngineAvailability availability = GetIntelEngineAvailability();
+        SetHelpTooltip(IntelMeHeading, text["IntelMeFirmwareHelp"]);
         if (availability != IntelEngineAvailability.Available)
         {
             string reasonKey = availability switch
@@ -85,6 +86,7 @@ public sealed partial class MainWindow
         StackPanel summary = Card(IntelMeResults, text["IntelMeImageSummary"]);
         AddRow(summary, text["IntelMeFamily"], EngineFamilyText(image.IntelEngineFirmware.Family));
         AddRow(summary, text["IntelMeVersion"], image.IntelEngineFirmware.Version ?? text["NotAvailable"]);
+        AddRow(summary, text["IntelMeCatalogProfile"], IntelMeCatalogProfileText(image.IntelEngineFirmware));
         FlashRegion? engine = image.Regions.SingleOrDefault(region =>
             region.Kind == FlashRegionKind.ME && region.WithinImage && region.Offset >= 0 && region.Length > 0);
         if (engine is not null)
@@ -95,95 +97,83 @@ public sealed partial class MainWindow
         AddRow(summary, text["IntelMePartitions"], image.IntelEngineFirmware.PartitionCount.ToString("N0", text.Culture));
         AddRow(summary, text["IntelMeModules"], image.IntelEngineFirmware.ModuleCount.ToString("N0", text.Culture));
         ShowSpiProtection(summary);
+        ShowMeUpdates(summary, image);
         ShowMeCleanPlan(summary, image);
     }
+
+    private string IntelMeCatalogProfileText(IntelEngineFirmwareReport report)
+    {
+        string family = EngineFamilyText(report.Family);
+        IntelEngineCatalogEntry? entry = IntelEngineCatalog.PinnedEntries.FirstOrDefault(candidate =>
+            candidate.Family == family && candidate.Version == report.Version && candidate.Size == report.RegionLength &&
+            string.Equals(candidate.Sha256, report.RegionSha256, StringComparison.OrdinalIgnoreCase));
+        return entry is null ? text["IntelMeCatalogNoMatch"] : $"{entry.Family} {entry.Version}";
+    }
+
+    private readonly Dictionary<string, bool> intelMeCleanCache = new(StringComparer.OrdinalIgnoreCase);
 
     private void ShowMeCleanPlan(StackPanel parent, BiosImage image)
     {
         StackPanel card = Card(parent, text["IntelMeCleanTitle"]);
-        var values = new StackPanel { Spacing = 4 };
-        card.Children.Add(values);
-        byte[]? cleaned = null;
-        var export = new Button
+        card.Children.Add(Label(text["IntelMePrivacyScope"]));
+        bool cleaned = IsIntelMeAlreadyCleaned(image);
+        AddRow(card, text["Status"], text[cleaned ? "IntelMeCleanApplied" : "IntelMeCleanNotApplied"]);
+        var clean = new Button
         {
-            Content = text["IntelMeCleanExport"],
+            Content = text[cleaned ? "IntelMeCleanAlreadyApplied" : "IntelMeCleanFlash"],
             HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = false
+            IsEnabled = !cleaned
         };
-        var prepare = new Button
+        if (!cleaned) clean.Click += async (_, _) => await ApplyCleanedIntelMeAsync(image);
+        card.Children.Add(clean);
+
+        var links = new StackPanel
         {
-            Content = text["IntelMeCleanPrepare"],
-            HorizontalAlignment = HorizontalAlignment.Left
+            Spacing = 2,
+            Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity)
         };
-        var flash = new Button
+        links.Children.Add(new HyperlinkButton
         {
-            Content = text["IntelMeCleanFlash"],
-            HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = false
-        };
-        prepare.Click += (_, _) =>
+            Content = text["IntelMePrivacyReference"],
+            NavigateUri = new Uri("https://github.com/corna/me_cleaner")
+        });
+        links.Children.Add(new HyperlinkButton
         {
-            values.Children.Clear();
-            cleaned = null;
-            export.IsEnabled = false;
-            flash.IsEnabled = false;
-            try
-            {
-                FlashRegion? region = image.Regions.SingleOrDefault(item =>
-                    item.Kind == FlashRegionKind.ME && item.WithinImage && item.Offset >= 0 && item.Length > 0);
-                if (region is null || image.FilePath is not { Length: > 0 } path || !File.Exists(path))
-                {
-                    values.Children.Add(Label(text["IntelMeCleanNoRegion"]));
-                    return;
-                }
-                byte[] source = File.ReadAllBytes(path);
-                if (!string.Equals(Convert.ToHexString(SHA256.HashData(source)), image.Sha256, StringComparison.Ordinal))
-                {
-                    throw new IOException(OperationError.OutputVerification);
-                }
-                IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
-                    source.AsSpan((int)region.Offset, (int)region.Length));
-                AddRow(values, text["IntelMeCleanCanWrite"], plan.CanWrite.ToString(text.Culture));
-                foreach (string issue in plan.Issues) values.Children.Add(Label(issue));
-                cleaned = plan.CanWrite ? plan.Target : null;
-                export.IsEnabled = cleaned is not null;
-                flash.IsEnabled = cleaned is not null;
-            }
-            catch (Exception error)
-            {
-                values.Children.Add(Label(error.Message));
-            }
-        };
-        export.Click += (_, _) =>
+            Content = text["IntelMePrivacyArticle"],
+            NavigateUri = new Uri("https://habr.com/ru/companies/pt/articles/336242/?ysclid=my6ob0vod1251299788")
+        });
+        card.Children.Add(links);
+    }
+
+    private bool IsIntelMeAlreadyCleaned(BiosImage image)
+    {
+        string? sha = image.IntelEngineFirmware.RegionSha256;
+        if (string.IsNullOrWhiteSpace(sha)) return false;
+        if (intelMeCleanCache.TryGetValue(sha, out bool cached)) return cached;
+        bool cleaned = false;
+        try
         {
-            if (cleaned is null) return;
-            string name = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cleaned))[..16];
-            string path = Path.Combine(Path.GetTempPath(), $"me-cleaned-{name}.bin");
-            // Never overwrite a file with different content: a stale export must
-            // not be replaced silently.
-            if (File.Exists(path) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(cleaned))
-                path = Path.Combine(Path.GetTempPath(), $"me-cleaned-{DateTime.Now:yyyyMMddHHmmss}.bin");
-            File.WriteAllBytes(path, cleaned);
-            AddRow(values, text["IntelMeCleanSaved"], path);
-        };
-        flash.Click += async (_, _) =>
+            (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+            byte[] current = source.AsSpan((int)region.Offset, (int)region.Length).ToArray();
+            IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(current);
+            cleaned = plan.Issues.Count == 0 && plan.Target.AsSpan().SequenceEqual(current);
+        }
+        catch (Exception error)
         {
-            if (cleaned is not null)
-            {
-                await FlashCleanedIntelMeAsync(image, cleaned);
-            }
-        };
-        var update = new Button
+            AppLog.Error(error);
+        }
+        intelMeCleanCache[sha] = cleaned;
+        return cleaned;
+    }
+
+    private void ShowMeUpdates(StackPanel parent, BiosImage image)
+    {
+        StackPanel card = Card(parent, text["IntelMeUpdateTitle"]);
+        EngineUpdateChoices choices = EngineUpdateLibrary.UpgradesFor(image.IntelEngineFirmware);
+        if (choices.Sps.Count == 0 && choices.Me.Count == 0)
         {
-            Content = text["IntelMeUpdateFromFile"],
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        update.Click += async (_, _) => await UpdateIntelEngineFromFileAsync(image);
-        card.Children.Add(prepare);
-        card.Children.Add(export);
-        card.Children.Add(flash);
-        card.Children.Add(update);
-        EngineUpdateChoices choices = EngineUpdateLibrary.PackagesFor(image.IntelEngineFirmware.Family);
+            card.Children.Add(Label(text["IntelMeUpdateNoNewerEmbedded"]));
+        }
         foreach (EngineUpdatePackage package in choices.Sps)
         {
             var embedded = new Button
@@ -209,41 +199,94 @@ public sealed partial class MainWindow
     private async Task UpdateIntelEngineFromEmbeddedMeAsync(BiosImage image, MeUpdatePackage package)
     {
         if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
-        {
             return;
-        }
         try
         {
-            (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
-            byte[] target = EngineUpdateLibrary.BuildMeUpdate(
-                source.AsSpan((int)region.Offset, (int)region.Length), package);
-            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
-                "IntelMeUpdateCompleted");
+            await RunOperation(async token =>
+            {
+                (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+                byte[] target = await Task.Run(() => EngineUpdateLibrary.BuildMeUpdate(
+                    source.AsSpan((int)region.Offset, (int)region.Length), package, token), token);
+                await ApplyEngineToWorkingImageAsync(image, target, TemporaryBiosArtifact.IntelEngineUpdate,
+                    "IntelMeUpdateAppliedMessage", token);
+            }, UiOperationKind.PreparingIntelEngineImage);
         }
         catch (Exception error)
         {
-            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+            ShowOperationError(UiOperationKind.PreparingIntelEngineImage, error);
         }
     }
 
     private async Task UpdateIntelEngineFromEmbeddedAsync(BiosImage image, EngineUpdatePackage package)
     {
         if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
-        {
             return;
-        }
         try
         {
-            (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
-            byte[] target = EngineUpdateLibrary.BuildSpsUpdate(
-                source.AsSpan((int)region.Offset, (int)region.Length), package);
-            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
-                "IntelMeUpdateCompleted");
+            await RunOperation(async token =>
+            {
+                (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+                byte[] target = await Task.Run(() => EngineUpdateLibrary.BuildSpsUpdate(
+                    source.AsSpan((int)region.Offset, (int)region.Length), package, token), token);
+                await ApplyEngineToWorkingImageAsync(image, target, TemporaryBiosArtifact.IntelEngineUpdate,
+                    "IntelMeUpdateAppliedMessage", token);
+            }, UiOperationKind.PreparingIntelEngineImage);
         }
         catch (Exception error)
         {
-            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
+            ShowOperationError(UiOperationKind.PreparingIntelEngineImage, error);
         }
+    }
+
+    private async Task ApplyCleanedIntelMeAsync(BiosImage image)
+    {
+        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
+            return;
+        try
+        {
+            await RunOperation(async token =>
+            {
+                (byte[] source, FlashRegion region) = ReadActiveEngineSource(image);
+                byte[] target;
+                try
+                {
+                    target = await Task.Run(() =>
+                    {
+                        IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
+                            source.AsSpan((int)region.Offset, (int)region.Length), token);
+                        if (!plan.CanWrite)
+                        {
+                            throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
+                                new InvalidDataException(string.Join(Environment.NewLine, plan.Issues)));
+                        }
+                        return plan.Target;
+                    }, token);
+                }
+                catch (InvalidDataException error) when (error.InnerException is not null)
+                {
+                    throw error.InnerException;
+                }
+                await ApplyEngineToWorkingImageAsync(image, target, TemporaryBiosArtifact.IntelEngineClean,
+                    "IntelMeCleanAppliedMessage", token);
+            }, UiOperationKind.PreparingIntelEngineImage);
+        }
+        catch (Exception error)
+        {
+            ShowOperationError(UiOperationKind.PreparingIntelEngineImage, error);
+        }
+    }
+
+    private async Task ApplyEngineToWorkingImageAsync(BiosImage image, byte[] targetRegion,
+        TemporaryBiosArtifact artifact, string completedKey, CancellationToken token)
+    {
+        string destination = temporary.NewBiosPath(artifact);
+        BiosImage updated = await Task.Run(() => IntelEngineImageUpdater.ReplaceRegionFileAsync(
+            image.FilePath, destination, image, targetRegion, token), token);
+        if (artifact == TemporaryBiosArtifact.IntelEngineClean &&
+            updated.IntelEngineFirmware.RegionSha256 is { Length: > 0 } cleanedSha)
+            intelMeCleanCache[cleanedSha] = true;
+        ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.IntelMe);
+        SetNotice(IntelMeNoticeBar, text["Completed"], text[completedKey], InfoBarSeverity.Success);
     }
 
     private static (byte[] Source, FlashRegion Region) ReadActiveEngineSource(BiosImage image)
@@ -260,137 +303,6 @@ public sealed partial class MainWindow
             throw new IOException(OperationError.OutputVerification);
         }
         return (source, region);
-    }
-
-    private async Task UpdateIntelEngineFromFileAsync(BiosImage image)
-    {
-        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
-        {
-            return;
-        }
-        try
-        {
-            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            string? path = SystemFileOpenDialog.PickSingleFile(hwnd,
-                [new SystemFileOpenDialog.Filter(text["IntelMeUpdateFileFilter"], [".bin", ".rom", ".fd"])]);
-            if (path is null || operation is not null || !ReferenceEquals(activeImage, image))
-            {
-                return;
-            }
-            FlashRegion? region = image.Regions.SingleOrDefault(item =>
-                item.Kind == FlashRegionKind.ME && item.WithinImage && item.Offset >= 0 && item.Length > 0);
-            if (region is null)
-            {
-                return;
-            }
-            byte[] target = IntelEngineUpdateSource.Resolve(File.ReadAllBytes(path), (int)region.Length);
-            await FlashIntelEngineAsync(image, target, "IntelMeUpdateFromFile", "IntelMeUpdateConfirm",
-                "IntelMeUpdateCompleted");
-        }
-        catch (Exception error)
-        {
-            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
-        }
-    }
-
-    private async Task FlashCleanedIntelMeAsync(BiosImage image, byte[] cleaned) =>
-        await FlashIntelEngineAsync(image, cleaned, "IntelMeCleanFlash", "IntelMeCleanFlashConfirm",
-            "IntelMeCleanFlashCompleted");
-
-    private async Task FlashIntelEngineAsync(BiosImage image, byte[] target, string titleKey, string confirmKey,
-        string completedKey)
-    {
-        if (operation is not null || !ReferenceEquals(activeImage, image) || !HasUsableIntelEngineRegion())
-        {
-            return;
-        }
-        try
-        {
-            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            string? destination = SystemFileSaveDialog.PickFile(hwnd,
-                $"spi-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bin", text["BiosImageFilter"], ".bin");
-            if (string.IsNullOrWhiteSpace(destination) || operation is not null || !ReferenceEquals(activeImage, image))
-            {
-                return;
-            }
-            await RunOperation(async token =>
-            {
-                IntelMeNoticeBar.IsOpen = false;
-                byte[] source = await BiosImageLoader.ReadVerifiedBytesAsync(image, token);
-                FlashRegion sourceRegion = image.Regions.Single(region => region.Kind == FlashRegionKind.ME);
-                IntelEngineWritePlan plan = IntelEngineWritePlanner.Plan(
-                    source.AsSpan((int)sourceRegion.Offset, (int)sourceRegion.Length), target, token);
-                if (!plan.CanWrite)
-                {
-                    throw new InvalidDataException(OperationError.IntelMeRegionInvalid,
-                        new InvalidDataException(string.Join(Environment.NewLine, plan.Issues)));
-                }
-                var reporter = new Progress<double>(value => Progress.Value = value * UiDesign.ProgressPercentageScale);
-                using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
-                if (!gate.WaitOne(0))
-                {
-                    throw new IOException(OperationError.SpiBusy);
-                }
-                try
-                {
-                    VerifiedFirmwareDump backup = await Task.Run(async () =>
-                    {
-                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                        return await VerifiedDump.CreateAsync(new X99SpiReader(driver), destination, reporter, token,
-                            requiredScope: FirmwareReadScope.FullSpi);
-                    }, token);
-                    // Keep the verified recovery file available throughout confirmation and flashing.
-                    using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
-                    byte[] backupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
-                    FlashRegion backupRegion = backup.Image.Regions.Single(region => region.Kind == FlashRegionKind.ME);
-                    if (sourceRegion.Offset != backupRegion.Offset || sourceRegion.Length != backupRegion.Length ||
-                        !source.AsSpan((int)sourceRegion.Offset, (int)sourceRegion.Length).SequenceEqual(
-                            backupBytes.AsSpan((int)backupRegion.Offset, (int)backupRegion.Length)))
-                    {
-                        throw new IOException(OperationError.FlashSourceChanged);
-                    }
-                    string backupPath = backup.Image.FilePath;
-                    SetNotice(IntelMeNoticeBar, text["IntelMeCleanSaved"], backupPath, InfoBarSeverity.Success);
-                    var dialog = new ContentDialog
-                    {
-                        Title = text[titleKey],
-                        Content = new TextBlock
-                        {
-                            Text = string.Format(text.Culture, text[confirmKey], backupPath),
-                            TextWrapping = TextWrapping.Wrap,
-                            IsTextSelectionEnabled = true
-                        },
-                        PrimaryButtonText = text[titleKey],
-                        CloseButtonText = text["Cancel"],
-                        DefaultButton = ContentDialogButton.Close
-                    };
-                    if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary)
-                    {
-                        return;
-                    }
-                    token.ThrowIfCancellationRequested();
-                    // Verify that the persisted recovery image still exists and matches the verified dump.
-                    await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
-                    Progress.Value = 0;
-                    FirmwareRegionFlashResult result = await Task.Run(() =>
-                    {
-                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
-                        return new X99SpiFlasher(driver).FlashEngineRegion(source, image, plan.Target, reporter, token);
-                    }, token);
-                    SetNotice(IntelMeNoticeBar, text["Completed"],
-                        string.Format(text.Culture, text[completedKey], result.ChangedSectors,
-                            result.RegionSha256, backupPath), InfoBarSeverity.Success);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            }, UiOperationKind.FlashingCleanedIntelMe);
-        }
-        catch (Exception error)
-        {
-            ShowOperationError(UiOperationKind.FlashingCleanedIntelMe, error);
-        }
     }
 
     private void ShowSpiProtection(StackPanel parent)
@@ -414,10 +326,20 @@ public sealed partial class MainWindow
                     using ThrottleStopDriver driver = ThrottleStopDriver.Open(cancellationToken: CancellationToken.None);
                     return new X99SpiFlasher(driver).ReadProtectionSnapshot();
                 });
-                AddRow(values, "FRAP", $"0x{snapshot.Permissions:X8}");
+                AddProtectionDetail(values, "FRAP", FormatFrap(snapshot.Permissions),
+                    text["IntelMeSpiFrapExplanation"]);
                 for (int index = 0; index < snapshot.ProtectedRanges.Length; ++index)
-                    AddRow(values, $"PR{index}", $"0x{snapshot.ProtectedRanges[index]:X8}");
-                AddRow(values, "BIOS_CNTL", $"0x{snapshot.BiosControl:X2}");
+                {
+                    uint range = snapshot.ProtectedRanges[index];
+                    bool active = (range & X99Platform.Spi.ProtectedRangeWriteProtection) != 0;
+                    string explanation = active && RangeBoundsValid(range)
+                        ? text["IntelMeSpiProtectedRangeOnExplanation"]
+                        : active ? text["IntelMeSpiProtectedRangeInvalidExplanation"]
+                        : text["IntelMeSpiProtectedRangeOffExplanation"];
+                    AddProtectionDetail(values, $"PR{index}", FormatProtectedRange(range), explanation);
+                }
+                AddProtectionDetail(values, "BIOS_CNTL", FormatBiosControl(snapshot.BiosControl),
+                    FormatBiosControlExplanation(snapshot.BiosControl));
             }
             catch (Exception error)
             {
@@ -429,6 +351,124 @@ public sealed partial class MainWindow
             }
         };
         card.Children.Add(read);
+    }
+
+    private static void AddProtectionDetail(StackPanel values, string name, string summary, string explanation)
+    {
+        AddRow(values, name, summary + Environment.NewLine + explanation);
+    }
+
+    private static bool RangeBoundsValid(uint value)
+    {
+        uint start = (value & X99Platform.Spi.ProtectedRangeFieldMask) << X99Platform.Spi.RegionAddressShift;
+        uint end = ((value >> 16) & X99Platform.Spi.ProtectedRangeFieldMask) << X99Platform.Spi.RegionAddressShift |
+            X99Platform.Spi.RegionTailMask;
+        return start <= end;
+    }
+
+    private string FormatFrap(uint permissions)
+    {
+        string YesNo(uint bit) => text[((permissions & bit) != 0) ? "IntelMeSpiAllowed" : "IntelMeSpiDenied"];
+        return string.Format(text.Culture, text["IntelMeSpiFrapFormat"], permissions,
+            YesNo(X99Platform.Spi.BiosRegionReadAccess),
+            YesNo(X99Platform.Spi.BiosRegionReadAccess << 8),
+            YesNo(X99Platform.Spi.ManagementEngineRegionReadAccess),
+            YesNo(X99Platform.Spi.ManagementEngineRegionReadAccess << 8));
+    }
+
+    private string FormatProtectedRange(uint value)
+    {
+        if ((value & X99Platform.Spi.ProtectedRangeWriteProtection) == 0)
+            return string.Format(text.Culture, text["IntelMeSpiProtectedRangeOff"], value);
+        uint start = (value & X99Platform.Spi.ProtectedRangeFieldMask) << X99Platform.Spi.RegionAddressShift;
+        uint end = ((value >> 16) & X99Platform.Spi.ProtectedRangeFieldMask) << X99Platform.Spi.RegionAddressShift |
+            X99Platform.Spi.RegionTailMask;
+        return start <= end
+            ? string.Format(text.Culture, text["IntelMeSpiProtectedRangeOn"], value, start, end)
+            : string.Format(text.Culture, text["IntelMeSpiProtectedRangeInvalid"], value);
+    }
+
+    private string FormatBiosControl(byte control)
+    {
+        bool biosWe = (control & X99Platform.BiosWriteEnable) != 0;
+        bool ble = (control & X99Platform.BiosLockEnable) != 0;
+        bool smmBwp = (control & X99Platform.SmmBiosWriteProtection) != 0;
+        string state(bool set) => text[set ? "IntelMeSpiBitOn" : "IntelMeSpiBitOff"];
+        string consequence = smmBwp ? text["IntelMeSpiSmmProtected"] :
+            text[biosWe ? "IntelMeSpiBiosWriteEnabled" : "IntelMeSpiBiosWriteDisabled"];
+        return string.Format(text.Culture, text["IntelMeSpiBiosControlFormat"], control,
+            state(biosWe), state(ble), state(smmBwp), consequence);
+    }
+
+    private string FormatBiosControlExplanation(byte control)
+    {
+        string explanation = text["IntelMeSpiBiosControlExplanation"];
+        byte other = (byte)(control & ~(X99Platform.BiosWriteEnable | X99Platform.BiosLockEnable |
+            X99Platform.SmmBiosWriteProtection));
+        if (other != 0)
+        {
+            explanation += Environment.NewLine + string.Format(text.Culture, text["IntelMeSpiOtherBitsFormat"], other);
+        }
+        return explanation;
+    }
+
+    private async Task VerifyIntelMeCleanupCardAsync(string smokeDirectory)
+    {
+        string? originalRegion = (activeImage as BiosImage)?.IntelEngineFirmware.RegionSha256;
+        Button? clean = FindIntelMeButton("IntelMeCleanFlash");
+        if (clean is not { IsEnabled: true })
+        {
+            throw new IOException("Intel ME cleanup must start from the not-applied state.");
+        }
+        await InvokeAnalysisControlAsync(clean);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+        while (operation is not null || activeImage is not BiosImage updated ||
+               string.Equals(updated.IntelEngineFirmware.RegionSha256, originalRegion, StringComparison.OrdinalIgnoreCase))
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new IOException("Intel ME cleanup did not finish.");
+            }
+            await Task.Delay(100);
+            Root.UpdateLayout();
+        }
+        Button? applied = FindIntelMeButton("IntelMeCleanAlreadyApplied");
+        if (applied is not { IsEnabled: false } ||
+            !IntelMeLabels().Contains(text["IntelMeCleanApplied"]))
+        {
+            throw new IOException("Intel ME cleanup card did not update after writing the cleaned region.");
+        }
+        await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+        Root.UpdateLayout();
+        string screenshot = Path.Combine(smokeDirectory, "intelme-cleaned.png");
+        File.WriteAllBytes(screenshot, []);
+        await UiSmoke.CaptureAsync(Root, screenshot);
+        return;
+
+        Button? FindIntelMeButton(string key)
+        {
+            string caption = text[key];
+            return IntelMeElements().OfType<Button>().SingleOrDefault(button => Equals(button.Content, caption));
+        }
+
+        HashSet<string> IntelMeLabels() => IntelMeElements().OfType<TextBlock>()
+            .Select(label => label.Text).ToHashSet();
+    }
+
+    private IEnumerable<FrameworkElement> IntelMeElements()
+    {
+        static IEnumerable<FrameworkElement> Visit(FrameworkElement element)
+        {
+            yield return element;
+            IEnumerable<FrameworkElement> children = element switch
+            {
+                Panel panel => panel.Children.OfType<FrameworkElement>(),
+                Border { Child: FrameworkElement child } => [child],
+                _ => []
+            };
+            foreach (FrameworkElement child in children.SelectMany(Visit)) yield return child;
+        }
+        return IntelMeResults.Children.OfType<FrameworkElement>().SelectMany(Visit);
     }
 
     private string EngineFamilyText(IntelEngineFirmwareFamily family) => family switch

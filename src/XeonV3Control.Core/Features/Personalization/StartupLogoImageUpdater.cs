@@ -53,13 +53,22 @@ public static class StartupLogoImageUpdater
         string destinationPath,
         BiosImage sourceImage,
         ReadOnlyMemory<byte> bmp,
-        CancellationToken token = default) => MutateAsync(sourcePath, destinationPath, sourceImage, bmp, token);
+        CancellationToken token = default) => MutateAsync(sourcePath, destinationPath, sourceImage, bmp, null, 0, 0, token);
+
+    public static Task<BiosImage> ReplacePixelsAsync(
+        string sourcePath,
+        string destinationPath,
+        BiosImage sourceImage,
+        ReadOnlyMemory<byte> bgra,
+        int width,
+        int height,
+        CancellationToken token = default) => MutateAsync(sourcePath, destinationPath, sourceImage, null, bgra, width, height, token);
 
     public static Task<BiosImage> RemoveAsync(
         string sourcePath,
         string destinationPath,
         BiosImage sourceImage,
-        CancellationToken token = default) => MutateAsync(sourcePath, destinationPath, sourceImage, null, token);
+        CancellationToken token = default) => MutateAsync(sourcePath, destinationPath, sourceImage, null, null, 0, 0, token);
 
     internal static StartupLogoInfo Inspect(ReadOnlySpan<byte> source, BiosImage image, CancellationToken token)
     {
@@ -72,6 +81,9 @@ public static class StartupLogoImageUpdater
         string destinationPath,
         BiosImage sourceImage,
         ReadOnlyMemory<byte>? bmp,
+        ReadOnlyMemory<byte>? bgra,
+        int width,
+        int height,
         CancellationToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
@@ -85,25 +97,61 @@ public static class StartupLogoImageUpdater
             throw new InvalidDataException(OperationError.PersonalizationUnsupported);
         }
 
-        // Only RemoveAsync can blank the logo. An empty or malformed import is an error.
-        if (bmp is { } input && input.Length != current.Length)
-            throw new InvalidDataException(OperationError.PersonalizationInvalidLogo);
-
-        byte[] replacement = bmp?.ToArray() ?? StartupLogoBitmap.Blank(current);
+        byte[] replacement;
+        if (bmp is { } input)
+        {
+            // Only RemoveAsync can blank the logo. An empty or malformed import is an error.
+            if (input.Length != current.Length)
+                throw new InvalidDataException(OperationError.PersonalizationInvalidLogo);
+            replacement = input.ToArray();
+        }
+        else if (bgra is { } pixels)
+        {
+            replacement = StartupLogoBitmap.Render(current, pixels.Span, width, height, token);
+        }
+        else
+        {
+            replacement = StartupLogoBitmap.Blank(current);
+        }
         if (!StartupLogoBitmap.TryRead(replacement, out StartupLogoInfo imported) || imported != info)
             throw new InvalidDataException(OperationError.PersonalizationInvalidLogo);
 
         // Fixed-size BMP replacement preserves all other sections and their original padding.
-        byte[] candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
-            source.AsSpan(located.File.Offset, located.File.Size), expanded =>
-            {
-                if (!TryReadRawLogo(expanded, out int offset, out int length) || length != replacement.Length)
-                    throw new InvalidDataException(OperationError.PersonalizationUnsupported);
-                replacement.CopyTo(expanded, offset);
-                return [expanded];
-            }, token, exhaustive: false);
+        // If the recompressed LZMA stream grows beyond the original slot, relocate only this
+        // non-fixed logo FFS into erased tail space of the same volume instead of failing.
+        byte[] candidate;
+        bool relocate = false;
+        try
+        {
+            candidate = AmiLzmaFfsEditor.RewriteExpandedSectionStreamCandidates(
+                source.AsSpan(located.File.Offset, located.File.Size), expanded =>
+                {
+                    if (!TryReadRawLogo(expanded, out int offset, out int length) || length != replacement.Length)
+                        throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+                    replacement.CopyTo(expanded, offset);
+                    return [expanded];
+                }, token, exhaustive: false);
+        }
+        catch (InvalidDataException error) when (error.Message == OperationError.PersonalizationSpace)
+        {
+            candidate = AmiLzmaFfsEditor.RepackExpandedSectionStreamForRelocation(
+                source.AsSpan(located.File.Offset, located.File.Size), expanded =>
+                {
+                    if (!TryReadRawLogo(expanded, out int offset, out int length) || length != replacement.Length)
+                        throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+                    replacement.CopyTo(expanded, offset);
+                    return expanded;
+                }, token);
+            relocate = true;
+        }
 
-        byte[] updated = ApplyReplacement(source, sourceImage, located, candidate, token);
+        byte[] updated = relocate
+            ? UefiFirmwareVolumeRebuilder.RelocateReplacement(
+                source, sourceImage,
+                new UefiDriverMutationTarget(located.File.Guid, located.Volume.Offset,
+                    located.File.Offset, located.Sha256),
+                candidate, token)
+            : ApplyReplacement(source, sourceImage, located, candidate, token);
         BiosImage inspected = BiosImageLoader.Analyze(updated, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(inspected);
         if (!TryReadLogo(updated, inspected, token, out _, out byte[] verified, out _) ||

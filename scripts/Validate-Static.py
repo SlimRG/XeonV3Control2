@@ -25,11 +25,20 @@ require(set(locales) == {"en-US", "ru-RU", "uk-UA", "zh-CN"}, "unexpected locali
 base_keys = set(locales["en-US"])
 for name, catalog in locales.items():
     require(set(catalog) == base_keys, f"localization keys differ for {name}")
-    for key in ("TpmAh52Title", "TpmAh52Prerequisite", "TpmAh52Instructions", "TpmBiosRepairTitle"):
+    require(catalog.get("TpmTitle") == "Trusted Platform Module" and catalog.get("NavTpm") == "TPM",
+            f"TPM title or short navigation label changed in {name}")
+    require(not any(key.startswith("TpmDiagnosis") for key in catalog), f"obsolete TPM instruction cards in {name}")
+    for key in ("TpmCurrentComputerTitle", "TpmCurrentComputerHelp", "TpmChecking", "TpmWindowsStatus",
+                "TpmWindowsStatusHelp", "TpmWindowsReady", "TpmWindowsReadyFormat", "TpmWindowsUnsupportedHost",
+                "TpmWindowsUnavailable", "TpmWindowsNotFound", "TpmWindowsDisabled", "TpmWindowsNotReady",
+                "BitLockerProtectionHelp", "TpmAh52Title", "TpmAh52Prerequisite", "TpmAh52Instructions",
+                "TpmAh52HardwareWarningTitle", "TpmAh52HardwareWarning", "TpmAh52CpuViewCaption",
+                "TpmAh52PadCloseupCaption", "TpmAh52PadLabel"):
         require(bool(catalog.get(key)), f"missing TPM information in {name}:{key}")
     for key in ("IntelMeUnavailableTitle", "IntelMeUnavailableMissingRegion",
-                "IntelMeUnavailableUnreadableRegion", "IntelMeUnavailablePlaceholder", "IntelMeUnavailableNotIntelSpi"):
-        require(bool(catalog.get(key)), f"missing Intel ME notice in {name}:{key}")
+                "IntelMeUnavailableUnreadableRegion", "IntelMeUnavailablePlaceholder", "IntelMeUnavailableNotIntelSpi",
+                "IntelMeCatalogProfile", "IntelMeCatalogNoMatch"):
+        require(bool(catalog.get(key)), f"missing Intel ME information in {name}:{key}")
 
 
 # Main XAML must remain structurally valid and expose the integrated page set.
@@ -151,7 +160,7 @@ for test_name in (
 ):
     require(test_name in spi_tests, f"PASS6 regression missing: {test_name}")
 
-# Intel ME summarizes usable Engine data; TPM owns the guarded firmware repair workflow.
+# Intel ME summarizes usable Engine data; TPM shows firmware evidence and read-only diagnostics.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
 intel_me_view = read("src/XeonV3Control.App/Views/IntelMeView.cs")
 tpm_view = read("src/XeonV3Control.App/Views/TpmView.cs")
@@ -183,39 +192,61 @@ require('x:Name="IntelMeNoticeBar" IsOpen="False" IsClosable="False"' in intel_m
 for reason in ("MissingRegion", "UnreadableRegion", "Placeholder", "NotIntelSpi"):
     require(f'IntelEngineAvailability.{reason} => "IntelMeUnavailable{reason}"' in intel_me_view,
             f"Intel ME notice reason missing: {reason}")
-for token in ("ShowIntelEngineRepairCard", "FlashEngine(", "LoadConfiguredMe9FullImage"):
-    require(token in tpm_view, f"TPM page lost Engine operation: {token}")
-    require(token not in intel_me_view, f"Intel ME page still owns Engine operation: {token}")
-require(".FlashEngineRegion(" in intel_me_view and "requiredScope: FirmwareReadScope.FullSpi" in intel_me_view and
-        intel_me_view.index("VerifiedDump.CreateAsync") < intel_me_view.index("ShowDialogAsync(dialog)") <
-        intel_me_view.index(".FlashEngineRegion("), "Cleaned ME requires full backup and confirmation before flashing")
+require("IntelMeCatalogProfileText(image.IntelEngineFirmware)" in intel_me_view and
+        "IntelEngineCatalog.PinnedEntries.FirstOrDefault" in intel_me_view and
+        "candidate.Family == family && candidate.Version == report.Version && candidate.Size == report.RegionLength" in intel_me_view and
+        "string.Equals(candidate.Sha256, report.RegionSha256, StringComparison.OrdinalIgnoreCase)" in intel_me_view,
+        "Intel ME profile must use an exact catalog match to the opened image")
+for token in ("ShowIntelEngineRepairCard", "TpmBiosRepairPlanner", "TpmBiosRepairImageUpdater",
+              "SelectIntelMe9RepairDonor", ".FlashEngine(", "LoadConfiguredMe9FullImage"):
+    require(token not in tpm_view and token not in intel_me_view, f"retired TPM repair UI returned: {token}")
+for token in ("TpmNoticeBar", "LoadingIntelEngineDonor", "FlashingIntelEngine"):
+    require(token not in main_window and token not in xaml, f"retired TPM repair routing returned: {token}")
+require("IntelEngineImageUpdater.ReplaceRegionFileAsync" in intel_me_view and
+        "IntelMeUpdateAppliedMessage" in intel_me_view and "IntelMeCleanAppliedMessage" in intel_me_view and
+        ".FlashEngineRegion(" not in intel_me_view and "FlashIntelEngineAsync" not in intel_me_view,
+        "Intel ME update and cleanup must modify the working image instead of flashing directly")
 require("SetNotice(IntelMeNoticeBar, title, message, severity);" in main_window,
-        "Cleaned ME operation notice routing missing")
-require("ShowIntelEngineRepairCard(TpmResults);" in tpm_view and
-        "if (!HasUsableIntelEngineRegion())" in tpm_view,
-        "TPM repair placement or Engine provenance gate missing")
-require("ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Tpm);" in tpm_view,
-        "Prepared repair image must open TPM page")
-for kind in ("LoadingIntelEngineDonor", "PreparingIntelEngineImage", "FlashingIntelEngine"):
-    require(f"UiOperationKind.{kind}" in tpm_view and
-            f"ShowOperationError(UiOperationKind.{kind}, error);" in tpm_view,
-            f"TPM operation routing incomplete: {kind}")
-require("SetNotice(TpmNoticeBar" in main_window and "IntelMeNoticeBar" not in tpm_view,
-        "TPM operation notice routing missing")
-tpm_page = xaml[xaml.index('x:Name="TpmPage"'):xaml.index('x:Name="SavePage"')]
-require('x:Name="TpmNoticeBar"' in tpm_page, "TPM page notice bar missing")
+        "Intel ME operation notice routing missing")
+require("TpmDiagnosis" not in tpm_view and
+        "windowsTpmStatusProvider = WindowsTpmReader.Check" in main_window and
+        "bitLockerStatusProvider = BitLockerReader.Check" in main_window and
+        "TpmWindowsStatusText(tpmReport)" in tpm_view and "BitLockerStatusText(bitLocker)" in tpm_view and
+        "TpmAh52Instructions" in tpm_view and "TpmAh52Pictures" in tpm_view,
+        "TPM must show automatic Windows TPM/BitLocker state and illustrated AH52 isolation")
+tpm_reader = read("src/XeonV3Control.App/Hardware/WindowsTpmReader.cs")
+require(tpm_reader.index("X99HostProbe.IsX99Host()") < tpm_reader.index("ManagementObjectSearcher") and
+        'InvokeMethod("IsReady"' in tpm_reader and "Win32_Tpm" in tpm_reader,
+        "Windows TPM check must be read-only and guarded by X99 host detection")
+require(re.search(r"_ = RefreshTpmComputerStatusAsync\(computer, rows, revision\);\s*"
+                  r"ShowTpmAh52Isolation\(TpmResults\);\s*ShowTpmSocketMap\(TpmResults\);", tpm_view),
+        "TPM isolation illustrations and socket map must follow the automatic computer status card")
+smoke = main_window[main_window.index("private async Task RunUiSmokeAsync("):
+                    main_window.index("private async Task VerifyAnalysisActionsAsync(")]
+require(0 <= smoke.find("NavigateTo(WorkspacePage.Tpm);") < smoke.find("await VerifyTpmSystemStatusAsync(smokeDirectory);") <
+        smoke.find("await VerifyTpmSocketMapAsync(smokeDirectory);"),
+        "main UI smoke must verify the TPM automatic status and map after normal TPM navigation")
+require("windowsTpmStatusProvider = static () => new WindowsTpmReport(WindowsTpmState.Ready, \"2.0\");" in smoke and
+        "bitLockerStatusProvider = static () => BitLockerProtectionStatus.NotEncrypted;" in smoke,
+        "UI smoke must not access real TPM or BitLocker services")
 render_start = main_window.index("private void RenderActiveImageViews()")
 render = main_window[render_start:]
-require("TpmNoticeBar.IsOpen = false;" in main_window[:render_start] and
-        "TpmNoticeBar.IsOpen = false;" in render and
-        "TpmResults.Children.Clear();" in render and
+require("TpmResults.Children.Clear();" in render and
         re.search(r"if \(currentPage == WorkspacePage\.Tpm\)\s*\{\s*ShowTpmDetails\(image\.TpmFirmware\);", render),
-        "TPM notice reset or active page refresh missing")
+        "TPM active page refresh missing")
 
 save_view = read("src/XeonV3Control.App/Views/SaveView.cs")
 require("BiosImageLoader.Analyze(target, image.FilePath)" in save_view and
         "FlashBios(target, targetImage" in save_view,
         "flasher is not using the exact re-analyzed target image")
+require("FlashEngineRegion(target, targetImage, targetEngine" in save_view and
+        "requiredScope: FirmwareReadScope.FullSpi" in save_view and
+        save_view.index("VerifiedDump.CreateAsync(") < save_view.index("FlashEngineRegion(target, targetImage, targetEngine"),
+        "combined flash requires a verified full SPI backup before Engine write")
+require("BitLockerStatusTitle" not in save_view and "BitLockerReader" not in save_view and
+        "BitLockerProtectionStatus" not in save_view and "BitLockerWarningMessage" in save_view and
+        "BitLockerWarningTitle" in save_view,
+        "Save must show only a static BitLocker recovery warning without reading protection state")
 require("TpmRouteFixPackage" not in save_view and "TpmRouteFixPackage" not in main_window,
         "TPM route-fix returned to the app")
 legacy_tpm_builder = read("tests/XeonV3Control.Tests/LegacyTpm/LegacyTpmPackageBuilder.cs")

@@ -15,6 +15,9 @@ public sealed partial class MainWindow
     private bool languageApplyQueued;
     private string pendingLanguageTag = UserPreferences.SystemCultureTag;
     private string? languageBeforePending;
+    private AppUpdateCheckResult? updateCheckResult;
+    private bool updateCheckRunning;
+    private bool updateCheckFailed;
 
     private void ApplySettingsLocalization()
     {
@@ -43,11 +46,102 @@ public sealed partial class MainWindow
             SetOptionContent(ThemeComboBox, ThemePreference.Dark.ToString(), text["ThemeDark"]);
             SelectTaggedItem(ThemeComboBox, preferences.Theme.ToString());
 
+            UpdatesTitle.Text = text["UpdatesTitle"];
+            UpdateCurrentVersionLabel.Text = text["UpdateCurrentVersion"];
+            UpdateCurrentVersionValue.Text = FormatVersion(CurrentAppVersion());
+            CheckUpdatesButton.Content = text["UpdateCheckButton"];
+            UpdateGitHubLink.Content = text["UpdateGitHubLink"];
+            UpdateReleaseLink.Content = text["UpdateOpenRelease"];
+            SupportProjectTitle.Text = text["SupportProjectTitle"];
+            SupportProjectDescription.Text = text["SupportProjectDescription"];
+            SupportGitHubLink.Content = text["SupportGitHubLink"];
+            SupportTelegramContactLink.Content = text["SupportTelegramContact"];
+            SupportDevelopmentTitle.Text = text["SupportDevelopmentTitle"];
+            SupportGitHubStarLink.Content = text["SupportGitHubStarFree"];
+            SupportTelegramPaidLink.Content = text["SupportTelegramPaid"];
+            RefreshUpdatesView();
+
             PopulateAboutDetails();
         }
         finally
         {
             settingsUiUpdate = false;
+        }
+    }
+
+    private static Version CurrentAppVersion() =>
+        Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
+
+    private static string FormatVersion(Version version) =>
+        version.Revision > 0 ? version.ToString(4) :
+        version.Build >= 0 ? version.ToString(3) :
+        version.ToString();
+
+    private void RefreshUpdatesView()
+    {
+        CheckUpdatesButton.IsEnabled = !updateCheckRunning;
+        UpdateReleaseLink.Visibility = Visibility.Collapsed;
+        if (updateCheckRunning)
+        {
+            UpdateStatusText.Text = text["UpdateChecking"];
+            return;
+        }
+        if (updateCheckFailed)
+        {
+            UpdateStatusText.Text = text["UpdateCheckFailed"];
+            return;
+        }
+        if (updateCheckResult is not { } result)
+        {
+            UpdateStatusText.Text = string.Empty;
+            return;
+        }
+
+        switch (result.Status)
+        {
+            case AppUpdateStatus.UpdateAvailable when result.LatestVersion is { } latest:
+                UpdateStatusText.Text = string.Format(text.Culture, text["UpdateAvailableFormat"],
+                    FormatVersion(latest), FormatVersion(result.CurrentVersion));
+                if (!string.IsNullOrWhiteSpace(result.ReleaseUrl) &&
+                    Uri.TryCreate(result.ReleaseUrl, UriKind.Absolute, out Uri? releaseUri))
+                {
+                    UpdateReleaseLink.NavigateUri = releaseUri;
+                    UpdateReleaseLink.Visibility = Visibility.Visible;
+                }
+                break;
+            case AppUpdateStatus.UpToDate:
+                UpdateStatusText.Text = string.Format(text.Culture, text["UpdateUpToDateFormat"],
+                    FormatVersion(result.CurrentVersion));
+                break;
+            default:
+                UpdateStatusText.Text = text["UpdateNoReleases"];
+                break;
+        }
+    }
+
+    private async void CheckUpdatesClicked(object sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (updateCheckRunning) return;
+        updateCheckRunning = true;
+        updateCheckFailed = false;
+        updateCheckResult = null;
+        RefreshUpdatesView();
+        try
+        {
+            Version current = CurrentAppVersion();
+            updateCheckResult = await Task.Run(() => AppUpdateChecker.CheckAsync(current));
+        }
+        catch (Exception error)
+        {
+            AppLog.Error(error);
+            updateCheckFailed = true;
+        }
+        finally
+        {
+            updateCheckRunning = false;
+            RefreshUpdatesView();
         }
     }
 
@@ -324,8 +418,7 @@ public sealed partial class MainWindow
     private void PopulateAboutDetails()
     {
         AboutDetails.Children.Clear();
-        Version? version = Assembly.GetExecutingAssembly().GetName().Version;
-        string versionText = version is null ? text["Unknown"] : version.ToString(3);
+        string versionText = FormatVersion(CurrentAppVersion());
 
         AddRow(AboutDetails, text["Version"], versionText);
         AddRow(AboutDetails, text["Runtime"], string.Format(text.Culture, text["RuntimeVersionFormat"], Environment.Version));

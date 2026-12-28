@@ -1008,8 +1008,12 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
                     default: out = Append(out, ActivationStatus(socket->Stage)); break;
                 }
             } else if (fivr == Applied) {
-                out = Append(out, "ok 0x");
+                /* The setpoint is a 1/1024 V value; report it in millivolts. */
+                out = Append(out, "set ");
+                out = AppendNumber(out, (uint32_t)((socket->UvVccin * 1000u + 512u) / 1024u));
+                out = Append(out, " mV (0x");
                 out = AppendHex(out, socket->UvVccin, 3);
+                out = Append(out, ")");
             } else {
                 out = AppendActivation(out, socket, fivr);
             }

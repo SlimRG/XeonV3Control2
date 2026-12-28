@@ -11,7 +11,7 @@
 
             <!-- WinUI's success InfoBar uses an olive success-background token in the dark theme.
                  Keep the neutral card surface and let the semantic success colour live on the
-                 severity icon (and on the compact status panels below). -->
+                  severity icon. -->
             <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="{ThemeResource CardBackgroundFillColorDefault}" />
 
             <!-- Layout tokens. Measurements follow the Windows 4-epx grid unless they are type-ramp values. -->
@@ -22,7 +22,11 @@
             <x:Double x:Key="LayoutWideBreakpoint">1008</x:Double>
             <!-- Internal content breakpoints are based on the NavigationView viewport, not the outer window. -->
             <x:Double x:Key="LayoutActionCardsTwoColumnMinWidth">1120</x:Double>
-            <x:Double x:Key="LayoutIdentityCardsTwoColumnMinWidth">900</x:Double>
+            <!-- This breakpoint is measured inside the InfoBar. -->
+            <x:Double x:Key="LayoutAnalysisStatusTwoColumnMinWidth">600</x:Double>
+            <x:Double x:Key="LayoutAnalysisStatusMaxWidth">880</x:Double>
+            <x:Double x:Key="LayoutOverviewCardMinWidth">328</x:Double>
+            <x:Double x:Key="LayoutFormFieldMinWidth">176</x:Double>
             <x:Double x:Key="LayoutPaneCaptionFontSize">12</x:Double>
             <x:Double x:Key="LayoutCardIconFontSize">28</x:Double>
             <x:Double x:Key="LayoutEmptyIconFontSize">40</x:Double>
@@ -40,9 +44,6 @@
             <x:Double x:Key="LayoutNoticeStackSpacing">8</x:Double>
             <x:Double x:Key="LayoutRowColumnSpacing">16</x:Double>
             <x:Double x:Key="LayoutRowLabelWidth">160</x:Double>
-            <x:Double x:Key="LayoutSummaryColumnSpacing">12</x:Double>
-            <Thickness x:Key="LayoutSummaryPadding">16,12</Thickness>
-            <FontFamily x:Key="LayoutMonospaceFontFamily">Cascadia Mono, Consolas</FontFamily>
             <x:Double x:Key="LayoutInlineIconSpacing">8</x:Double>
             <x:Double x:Key="LayoutInlineIconFontSize">16</x:Double>
             <x:Double x:Key="LayoutSecureBootMetricsColumnSpacing">28</x:Double>
@@ -98,46 +99,62 @@
                 <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="{StaticResource LayoutCardBorderThickness}" />
             </Style>
-            <Style x:Key="MonospaceTextBlockStyle" TargetType="TextBlock">
-                <Setter Property="FontFamily" Value="{StaticResource LayoutMonospaceFontFamily}" />
-                <Setter Property="TextWrapping" Value="Wrap" />
-                <Setter Property="IsTextSelectionEnabled" Value="True" />
+            <!-- Only the Analysis summary uses a neutral surface at every severity. -->
+            <Style x:Key="AnalysisSummaryInfoBarStyle" TargetType="controls:InfoBar">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorTertiaryBrush}" />
             </Style>
-            <!-- Compact status panels keep the theme surface neutral and use the system semantic
-                 colour on the border and icon instead of WinUI's olive success fill. -->
-            <Style x:Key="StatusSummaryBorderStyle" TargetType="Border">
-                <Setter Property="Padding" Value="{StaticResource LayoutSummaryPadding}" />
-                <Setter Property="CornerRadius" Value="{StaticResource LayoutCardCornerRadius}" />
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="{StaticResource LayoutCardBorderThickness}" />
+            <Style x:Key="TpmSocketOutlineStyle" TargetType="Rectangle">
+                <Setter Property="Stroke" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
-            <Style x:Key="StatusSummarySuccessBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
-                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+            <Style x:Key="TpmSocketMarkerStyle" TargetType="Polygon">
+                <Setter Property="Fill" Value="{ThemeResource TextFillColorPrimaryBrush}" />
             </Style>
-            <Style x:Key="StatusSummaryWarningBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
-                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            <Style x:Key="TpmSocketSelectionStyle" TargetType="Ellipse">
+                <Setter Property="Stroke" Value="{ThemeResource TextFillColorPrimaryBrush}" />
             </Style>
-            <Style x:Key="StatusSummaryErrorBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
-                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            <Style x:Key="TpmDiagramPadStyle" TargetType="Ellipse">
+                <Setter Property="Fill" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
-            <Style x:Key="StatusSummaryInformationalBorderStyle" TargetType="Border" BasedOn="{StaticResource StatusSummaryBorderStyle}">
-                <Setter Property="BorderBrush" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <Style x:Key="TpmDiagramPadSelectedStyle" TargetType="Ellipse">
+                <Setter Property="Fill" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
             </Style>
-            <Style x:Key="StatusSummarySuccessGlyphStyle" TargetType="TextBlock">
-                <Setter Property="FontFamily" Value="{ThemeResource SymbolThemeFontFamily}" />
-                <Setter Property="FontSize" Value="{StaticResource LayoutInlineIconFontSize}" />
+            <Style x:Key="AnalysisStatusTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="AnalysisStatusSuccessIconStyle" TargetType="FontIcon">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
-                <Setter Property="VerticalAlignment" Value="Top" />
-                <Setter Property="Margin" Value="0,1,0,0" />
             </Style>
-            <Style x:Key="StatusSummaryWarningGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
+            <Style x:Key="AnalysisStatusWarningIconStyle" TargetType="FontIcon">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
             </Style>
-            <Style x:Key="StatusSummaryErrorGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
+            <Style x:Key="AnalysisStatusErrorIconStyle" TargetType="FontIcon">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
             </Style>
-            <Style x:Key="StatusSummaryInformationalGlyphStyle" TargetType="TextBlock" BasedOn="{StaticResource StatusSummarySuccessGlyphStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <Style x:Key="AnalysisStatusInformationIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorAttentionBrush}" />
+            </Style>
+            <Style x:Key="DiagnosticOkTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+            </Style>
+            <Style x:Key="DiagnosticErrorTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <!-- Keep the certificate surface neutral at every severity. -->
+            <Style x:Key="CertificateBorderStyle" TargetType="Border">
+                <Setter Property="Padding" Value="{StaticResource LayoutCertificateItemPadding}" />
+                <Setter Property="CornerRadius" Value="{StaticResource LayoutCertificateItemCornerRadius}" />
+                <Setter Property="BorderThickness" Value="{StaticResource LayoutCertificateItemBorderThickness}" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            </Style>
+            <Style x:Key="CertificateWarningBorderStyle" TargetType="Border" BasedOn="{StaticResource CertificateBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="CertificateErrorBorderStyle" TargetType="Border" BasedOn="{StaticResource CertificateBorderStyle}">
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="CertificateErrorTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
             </Style>
             <!-- Driver cards keep ThemeResource references in XAML. Do not resolve these brushes in code:
                  a resolved Brush is a theme snapshot and does not follow RequestedTheme changes. -->

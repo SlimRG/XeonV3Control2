@@ -136,6 +136,75 @@ public static class UefiFirmwareVolumeRebuilder
         return output;
     }
 
+    /// <summary>
+    /// Relocates a non-fixed FFS file to erased free space after the last file in the same
+    /// firmware volume and replaces its old slot with a valid PAD file. No other file moves.
+    /// </summary>
+    internal static byte[] RelocateReplacement(
+        ReadOnlySpan<byte> source,
+        BiosImage image,
+        UefiDriverMutationTarget target,
+        ReadOnlySpan<byte> candidateFfs,
+        CancellationToken token)
+    {
+        if (!TryResolveContext(source, image, target, candidateFfs, token,
+                out ReplacementContext context, out _) ||
+            context.Target.Guid == VolumeTopFileGuid ||
+            AmiSecureBootSpecification.IsFixed(context.Target.Attributes) ||
+            IsPeiSensitive(context.Target.Type))
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+
+        int slotSize = context.Target.NextOffset - context.Target.Offset;
+        if (!CanRepresentGap(slotSize))
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+        int tailStart = context.Files[^1].NextOffset;
+        int destination = tailStart;
+        while (destination <= context.Layout.End - context.CandidateBytes.Length &&
+               !IsDataAlignmentValid(destination, context.Layout.Start,
+                   context.Target.HeaderSize, context.Target.Attributes))
+            destination = checked(destination + AmiSecureBootSpecification.FfsAlignmentBytes);
+        int gap = destination - tailStart;
+        if (gap != 0 && !CanRepresentGap(gap))
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+        int candidateEnd = UefiFfsVolumeScanner.Align(
+            context.Layout.Start,
+            checked(destination + context.CandidateBytes.Length),
+            AmiSecureBootSpecification.FfsAlignmentBytes);
+        if (destination < tailStart || candidateEnd > context.Layout.End)
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+
+        byte[] output = source.ToArray();
+        CreatePadFile(slotSize, context.Layout.EraseByte).CopyTo(output, context.Target.Offset);
+        if (gap > 0) CreatePadFile(gap, context.Layout.EraseByte).CopyTo(output, tailStart);
+        context.CandidateBytes.CopyTo(output, destination);
+        output.AsSpan(candidateEnd, context.Layout.End - candidateEnd).Fill(context.Layout.EraseByte);
+
+        if (!UefiFfsVolumeScanner.TryReadFiles(output, context.Volume, token,
+                out UefiFfsVolumeLayout layout, out IReadOnlyList<UefiFfsFileLocation> files) ||
+            layout != context.Layout || files.Any(file => file.State != FfsFileState.DataValid))
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+
+        UefiFfsFileLocation[] matches = files.Where(file =>
+            file.Type != UefiPiCode.FfsPad && file.Guid == context.Target.Guid).ToArray();
+        if (matches.Length != 1 || matches[0].Offset != destination ||
+            !output.AsSpan(matches[0].Offset, matches[0].Size).SequenceEqual(context.CandidateBytes))
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+
+        foreach (UefiFfsFileLocation file in context.Files)
+        {
+            if (file.Type == UefiPiCode.FfsPad || file == context.Target) continue;
+            if (!output.AsSpan(file.Offset, file.Size).SequenceEqual(source.Slice(file.Offset, file.Size)))
+                throw new InvalidDataException(OperationError.PersonalizationSpace);
+        }
+        if (!UefiFfsFileParser.TryRead(output, context.Target.Offset,
+                context.Target.Offset + slotSize, context.Layout.EraseByte,
+                out FfsFileHeaderInfo oldPad) ||
+            oldPad.Type != UefiPiCode.FfsPad || oldPad.Size != slotSize ||
+            oldPad.State != FfsFileState.DataValid)
+            throw new InvalidDataException(OperationError.PersonalizationSpace);
+        return output;
+    }
+
     private static bool TryResolveContext(
         ReadOnlySpan<byte> source,
         BiosImage image,

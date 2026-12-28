@@ -44,9 +44,9 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CancelButton, text["Cancel"]);
     }
 
-    private void ShowSecureBootOverview(SecureBootReport report)
+    private void ShowSecureBootOverview(SecureBootReport report, Panel host)
     {
-        StackPanel card = Card(Results, text["SecureBootSummary"]);
+        StackPanel card = Card(host, text["SecureBootSummary"]);
         var noticeHost = new StackPanel
         {
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutNoticeStackSpacing)
@@ -219,30 +219,6 @@ public sealed partial class MainWindow
 
     private sealed record SecureBootNoticeItem(string Title, string Message, InfoBarSeverity Severity);
 
-    private static Brush? SemanticBrush(InfoBarSeverity severity)
-    {
-        string resource = severity switch
-        {
-            InfoBarSeverity.Success => UiResourceKeys.SemanticSuccessBrush,
-            InfoBarSeverity.Warning => UiResourceKeys.SemanticWarningBrush,
-            InfoBarSeverity.Error => UiResourceKeys.SemanticErrorBrush,
-            _ => UiResourceKeys.SemanticInformationBrush
-        };
-        return Application.Current.Resources.TryGetValue(resource, out object? value) ? value as Brush : null;
-    }
-
-    private static Brush? SemanticBackgroundBrush(InfoBarSeverity severity)
-    {
-        string resource = severity switch
-        {
-            InfoBarSeverity.Success => UiResourceKeys.SemanticSuccessBackgroundBrush,
-            InfoBarSeverity.Warning => UiResourceKeys.SemanticWarningBackgroundBrush,
-            InfoBarSeverity.Error => UiResourceKeys.SemanticErrorBackgroundBrush,
-            _ => UiResourceKeys.SemanticInformationBackgroundBrush
-        };
-        return Application.Current.Resources.TryGetValue(resource, out object? value) ? value as Brush : null;
-    }
-
     private static Grid Metric(string name, string value)
     {
         var panel = new StackPanel { Spacing = UiResources.Get<double>(UiResourceKeys.LayoutMetricSpacing) };
@@ -336,7 +312,7 @@ public sealed partial class MainWindow
                 text.Culture,
                 text["CertInvalidCount"],
                 report.InvalidCertificateCount));
-            invalidCount.Foreground = SemanticBrush(InfoBarSeverity.Error);
+            invalidCount.Style = UiResources.Get<Style>(UiResourceKeys.CertificateErrorTextStyle);
             list.Children.Add(invalidCount);
         }
 
@@ -357,7 +333,6 @@ public sealed partial class MainWindow
         string keyInfo,
         DateTime now)
     {
-        InfoBarSeverity? severity = CertificateSeverity(certificate, now);
         var content = new StackPanel
         {
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutCertificateItemSpacing)
@@ -369,7 +344,7 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true
         });
-        content.Children.Add(Label(string.Format(
+        string details = string.Format(
             text.Culture,
             text["CertificateDetailsFormat"],
             dateState,
@@ -377,23 +352,23 @@ public sealed partial class MainWindow
             verification,
             keyInfo,
             certificate.Sha256,
-            certificate.Location)));
+            certificate.Location);
+        foreach (string line in details.Split('\n'))
+        {
+            content.Children.Add(Label(line));
+        }
 
-        var border = new Border
+        string style = CertificateSeverity(certificate, now) switch
+        {
+            InfoBarSeverity.Error => UiResourceKeys.CertificateErrorBorderStyle,
+            InfoBarSeverity.Warning => UiResourceKeys.CertificateWarningBorderStyle,
+            _ => UiResourceKeys.CertificateBorderStyle
+        };
+        return new Border
         {
             Child = content,
-            Padding = UiResources.Get<Thickness>(UiResourceKeys.LayoutCertificateItemPadding),
-            BorderThickness = UiResources.Get<Thickness>(UiResourceKeys.LayoutCertificateItemBorderThickness),
-            CornerRadius = UiResources.Get<CornerRadius>(UiResourceKeys.LayoutCertificateItemCornerRadius),
-            BorderBrush = UiResources.Get<Brush>(UiResourceKeys.CardStrokeBrush),
-            Background = UiResources.Get<Brush>(UiResourceKeys.ControlFillBrush)
+            Style = UiResources.Get<Style>(style)
         };
-        if (severity is InfoBarSeverity warningSeverity)
-        {
-            border.BorderBrush = SemanticBrush(warningSeverity);
-            border.Background = SemanticBackgroundBrush(warningSeverity);
-        }
-        return border;
     }
 
     private static InfoBarSeverity? CertificateSeverity(FirmwareCertificate certificate, DateTime now)
@@ -426,6 +401,110 @@ public sealed partial class MainWindow
             CertificateSignatureStatus.UnsupportedAlgorithm => text["CertSignatureUnsupported"],
             _ => text["CertIssuerUnavailable"]
         };
+    }
+
+    private async Task VerifyCertificateDetailsThemeAsync(string smokeDirectory)
+    {
+        if (SecureBootPage.Visibility != Visibility.Visible || activeImage is not BiosImage image)
+        {
+            throw new IOException("The Secure Boot page must be active for the certificate smoke check.");
+        }
+
+        Expander expander = SecureBootResults.Children.OfType<Border>()
+            .Select(item => item.Child).OfType<StackPanel>()
+            .SelectMany(item => item.Children.OfType<Expander>()).Single();
+        var list = (StackPanel)expander.Content;
+        Border[] cards = list.Children.OfType<Border>().ToArray();
+        IReadOnlyList<FirmwareCertificate> certificates = (image.ManagedSecureBoot ?? image.SecureBoot).Certificates;
+        if (cards.Length != certificates.Count)
+        {
+            throw new IOException("The certificate list does not match the Secure Boot report.");
+        }
+
+        // Reuse the driver's standard theme tokens as independent brush references in the same visual tree.
+        var probes = new Grid { Height = 0, Opacity = 0, IsHitTestVisible = false };
+        Border neutral = ThemeProbe(UiResourceKeys.UefiDriverBorderStyle);
+        Border warning = ThemeProbe(UiResourceKeys.UefiDriverWarningBorderStyle);
+        Border error = ThemeProbe(UiResourceKeys.UefiDriverErrorBorderStyle);
+        Border ThemeProbe(string style)
+        {
+            var probe = new Border { Style = UiResources.Get<Style>(style) };
+            probes.Children.Add(probe);
+            return probe;
+        }
+
+        ElementTheme previousTheme = Root.RequestedTheme;
+        bool wasExpanded = expander.IsExpanded;
+        double previousOffset = ContentScroller.VerticalOffset;
+        DateTime now = DateTime.UtcNow;
+        TextBlock? copyTarget = null;
+        try
+        {
+            expander.IsExpanded = true;
+            list.Children.Add(probes);
+            foreach (ElementTheme theme in new[] { ElementTheme.Dark, ElementTheme.Light })
+            {
+                Root.RequestedTheme = theme;
+                await Task.Delay(UiDesign.ThemeChangeSettleMilliseconds);
+                Root.UpdateLayout();
+                if (expander.ActualTheme != theme)
+                {
+                    throw new IOException($"Certificate details did not switch to {theme}.");
+                }
+
+                for (int index = 0; index < cards.Length; index++)
+                {
+                    Border card = cards[index];
+                    FirmwareCertificate certificate = certificates[index];
+                    Border reference = CertificateSeverity(certificate, now) switch
+                    {
+                        InfoBarSeverity.Error => error,
+                        InfoBarSeverity.Warning => warning,
+                        _ => neutral
+                    };
+                    if (!SameBrushColor(card.Background, neutral.Background) ||
+                        !SameBrushColor(card.BorderBrush, reference.BorderBrush))
+                    {
+                        throw new IOException($"Certificate background or severity border is incorrect in {theme}.");
+                    }
+
+                    TextBlock[] rows = ((StackPanel)card.Child).Children.OfType<TextBlock>().ToArray();
+                    if (rows.Length < 6 ||
+                        rows.Any(row => !row.IsTextSelectionEnabled || row.TextWrapping != TextWrapping.Wrap) ||
+                        !rows.Any(row => row.Text.Contains(certificate.Sha256, StringComparison.Ordinal)))
+                    {
+                        throw new IOException("Certificate rows are not separately selectable or the hash is missing.");
+                    }
+                    copyTarget ??= rows[1];
+                }
+                if (copyTarget is not null)
+                {
+                    copyTarget.StartBringIntoView();
+                    await Task.Delay(UiDesign.AdaptiveLayoutSettleMilliseconds);
+                    await VerifyCopyMenuAsync(copyTarget, smokeDirectory);
+                }
+            }
+
+            list.Children.Remove(probes);
+            Root.UpdateLayout();
+            double top = expander.TransformToVisual(ContentPanel).TransformPoint(new Windows.Foundation.Point()).Y;
+            ContentScroller.ChangeView(null, Math.Clamp(top, 0d, ContentScroller.ScrollableHeight), null, true);
+            string screenshot = Path.Combine(smokeDirectory, "certificates-light.png");
+            File.WriteAllBytes(screenshot, []);
+            await UiSmoke.CaptureAsync(Root, screenshot);
+        }
+        finally
+        {
+            list.Children.Remove(probes);
+            Root.RequestedTheme = previousTheme;
+            expander.IsExpanded = wasExpanded;
+            Root.UpdateLayout();
+            ContentScroller.ChangeView(null, previousOffset, null, true);
+        }
+
+        static bool SameBrushColor(Brush actual, Brush expected) =>
+            actual is SolidColorBrush actualColor && expected is SolidColorBrush expectedColor &&
+            actualColor.Color.Equals(expectedColor.Color) && actualColor.Opacity == expectedColor.Opacity;
     }
 
 

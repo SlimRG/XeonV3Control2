@@ -15,7 +15,8 @@ public static class MemoryTimingAnalyzer
     [
         "Memory Frequency", "Command Timing", "Memory Timings", "Timing Override",
         "CAS Latency", "Refresh Rate", "tCL", "tRFC", "tRAS", "tRP", "tRCD", "tWR", "tRRD",
-        "tFAW", "tWTR", "tRTP", "tREFI", "DRAM Timing"
+        "tFAW", "tWTR", "tRTP", "tREFI", "DRAM Timing", "tRC", "tCWL", "tCCD", "tRDRD", "tWRWR",
+        "DRAM Voltage", "Memory Voltage", "VCCSA", "VCCIO", "VDDQ"
     ];
 
     public static MemoryTimingReport Analyze(ReadOnlySpan<byte> image, CancellationToken token = default)

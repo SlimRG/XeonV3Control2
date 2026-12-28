@@ -36,10 +36,10 @@ public sealed partial class MainWindow
 
         ShowMemoryInventory(image);
         ShowMemoryTimings(source, image, report);
-        ShowNumaTopology(image);
+        ShowNumaTopology(source, image);
+        ShowMemoryMap();
         ShowMemoryUnlock(source, image, report);
         ShowMemoryStability();
-        ShowRamMore();
     }
 
     private void ShowMemoryInventory(BiosImage image)
@@ -73,6 +73,10 @@ public sealed partial class MainWindow
         SmbiosMemoryReport memory = SmbiosMemory.Parse(table);
         AddRow(inventory, text["RamTotalSize"], $"{memory.TotalSizeMb:N0} MB");
         AddRow(inventory, text["RamEccMode"], MemoryEccText(memory.ErrorCorrection));
+        string[] speeds = memory.Devices.Select(device => device.EffectiveSpeedMt)
+            .Where(speed => speed > 0).Distinct().Order().Select(speed => $"{speed} MT/s").ToArray();
+        AddRow(inventory, text["RamFrequency"], speeds.Length == 0
+            ? text["NotAvailable"] : string.Join(text["InlineListSeparator"], speeds));
         if (memory.Devices.Count == 0)
         {
             inventory.Children.Add(Label(text["RamNoSmbios"]));
@@ -113,10 +117,9 @@ public sealed partial class MainWindow
             speed += " " + string.Format(text.Culture, text["RamModuleMax"], device.SpeedMt);
         }
         string value = $"{device.SizeMb:N0} MB / {speed}";
-        if (device.EccCapable)
-        {
-            value += " / " + text["RamEccTag"];
-        }
+        string memoryType = MemoryTypeName(device.MemoryType);
+        if (memoryType.Length != 0) value += " / " + memoryType;
+        value += " / " + text[device.EccCapable ? "RamEccTag" : "RamNonEccTag"];
         string identity = $"{device.Manufacturer} {device.PartNumber}".Trim();
         if (identity.Length != 0)
         {
@@ -124,6 +127,15 @@ public sealed partial class MainWindow
         }
         return value;
     }
+
+    private string MemoryTypeName(byte memoryType) => memoryType switch
+    {
+        0x18 => "DDR3",
+        0x1A => "DDR4",
+        0x22 => "DDR5",
+        0 or 2 => string.Empty,
+        _ => string.Format(text.Culture, text["RamMemoryTypeFormat"], memoryType)
+    };
 
     private void ShowLiveSpdRead(StackPanel inventory, BiosImage image)
     {
@@ -249,11 +261,13 @@ public sealed partial class MainWindow
             AddRow(host, text["RamSpdAddress"], $"0x{smbusAddress:X2}");
         }
         AddRow(host, text["RamSpdStandard"], module.Standard);
+        AddRow(host, text["RamSpdModuleType"], module.ModuleType);
         AddRow(host, text["RamManufacturer"], module.Manufacturer);
         AddRow(host, text["RamDramManufacturer"], module.DramManufacturer);
         AddRow(host, text["RamPartNumber"], module.PartNumber);
         AddRow(host, text["RamDeviceSize"], $"{module.CapacityMb:N0} MB");
         AddRow(host, text["RamRanks"], module.Ranks.ToString(text.Culture));
+        AddRow(host, text["RamSpdEcc"], text[module.Ecc ? "RamSpdEccPresent" : "RamSpdEccAbsent"]);
         AddRow(host, text["RamSpdTimings"], module.TimingText);
     }
 
@@ -304,7 +318,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ShowNumaTopology(BiosImage image)
+    private void ShowNumaTopology(byte[] source, BiosImage image)
     {
         StackPanel card = Card(RamResults, text["RamNumaTitle"]);
         BoardMemoryAvailability availability = MemoryBoardGate.Evaluate(image, X99HostProbe.IsX99Host());
@@ -320,12 +334,51 @@ public sealed partial class MainWindow
         if (nodes.Count == 0)
         {
             card.Children.Add(Label(text["RamNumaNone"]));
-            return;
         }
         foreach (NumaNode node in nodes)
         {
-            AddRow(card, string.Format(text.Culture, text["RamNumaNode"], node.Node),
-                $"{text["RamNumaCpus"]}: {node.ProcessorCount} (0x{node.ProcessorMask:X})");
+            string processors = $"{text["RamNumaCpus"]}: {node.ProcessorCount} (0x{node.ProcessorMask:X})";
+            if (node.AvailableMemoryBytes is ulong available)
+            {
+                processors += $" / {text["RamNumaMemory"]}: {available / (1024.0 * 1024.0):N0} MB";
+            }
+            AddRow(card, string.Format(text.Culture, text["RamNumaNode"], node.Node), processors);
+        }
+        NumaTopologyReport? profile = null;
+        try
+        {
+            profile = NumaTopologyProfile.Inspect(source, image, 0);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException)
+        {
+            AppLog.Error(error);
+        }
+        if (profile is { StoredSettings: true })
+        {
+            card.Children.Add(Label(text["RamNumaProfileSection"]));
+            string absent = text["RamNumaProfileAbsent"];
+            AddRow(card, "NUMA", profile.Numa ?? absent);
+            AddRow(card, "Cluster-on-Die (COD)", profile.Cod ?? absent);
+            AddRow(card, "Early Snoop", profile.EarlySnoop ?? absent);
+            AddRow(card, "Home Snoop", profile.HomeSnoop ?? absent);
+        }
+    }
+
+    private void ShowMemoryMap()
+    {
+        StackPanel card = Card(RamResults, text["RamMemoryMapTitle"]);
+        card.Children.Add(Label(text["RamMemoryMapHint"]));
+        IReadOnlyList<MemoryMapRange> ranges = SystemMemoryMapReader.Read();
+        if (ranges.Count == 0)
+        {
+            card.Children.Add(Label(text["RamMemoryMapNone"]));
+            return;
+        }
+        card.Children.Add(Label(string.Format(text.Culture, text["RamMemoryMapCount"], ranges.Count)));
+        foreach (MemoryMapRange range in ranges.Take(64))
+        {
+            card.Children.Add(Label(string.Format(text.Culture, text["RamMemoryMapRangeFormat"],
+                range.Start, range.EndExclusive, range.Length / (1024.0 * 1024.0))));
         }
     }
 
@@ -392,6 +445,8 @@ public sealed partial class MainWindow
     private bool IsVerifiedRamSource(BiosImage image) =>
         ReferenceEquals(activeImage, image) && image.Kind == ImageKind.IntelSpiImage && image.Issues.Count == 0;
 
+    private readonly List<string> ramStabilityHistory = [];
+
     private void ShowMemoryStability()
     {
         StackPanel card = Card(RamResults, text["RamStabilityTitle"]);
@@ -402,6 +457,13 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Left
         };
         TextBlock status = Label(string.Empty);
+        var history = new StackPanel { Spacing = 2 };
+        foreach (string previous in ramStabilityHistory)
+        {
+            TextBlock line = Label(previous);
+            line.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
+            history.Children.Add(line);
+        }
         run.Click += async (_, _) =>
         {
             run.IsEnabled = false;
@@ -409,8 +471,19 @@ public sealed partial class MainWindow
             try
             {
                 MemoryTestResult result = await Task.Run(() => MemoryTester.Run(new byte[128 * 1024 * 1024]));
-                status.Text = string.Format(text.Culture, text["RamStabilityResult"],
+                string summary = string.Format(text.Culture, text["RamStabilityResult"],
                     result.Errors, result.Passes, result.MegabytesPerSecond);
+                status.Text = summary;
+                ramStabilityHistory.Insert(0,
+                    $"{DateTime.Now.ToString("g", text.Culture)} — {summary}");
+                if (ramStabilityHistory.Count > 5) ramStabilityHistory.RemoveRange(5, ramStabilityHistory.Count - 5);
+                history.Children.Clear();
+                foreach (string previous in ramStabilityHistory)
+                {
+                    TextBlock line = Label(previous);
+                    line.Opacity = UiResources.Get<double>(UiResourceKeys.LayoutSecondaryTextOpacity);
+                    history.Children.Add(line);
+                }
             }
             catch (OutOfMemoryException)
             {
@@ -423,14 +496,10 @@ public sealed partial class MainWindow
         };
         card.Children.Add(run);
         card.Children.Add(status);
-    }
-
-    private void ShowRamMore()
-    {
-        StackPanel more = Card(RamResults, text["RamMoreTitle"]);
-        foreach (string line in text["RamMoreList"].Split('\n'))
+        if (ramStabilityHistory.Count != 0)
         {
-            more.Children.Add(Label(line.TrimEnd('\r')));
+            card.Children.Add(Label(text["RamStabilityHistory"]));
+            card.Children.Add(history);
         }
     }
 }

@@ -17,25 +17,38 @@ internal static class AmiSetupEditor
 {
     private static readonly Guid NvarStoreFile = new("cef5b9a3-476d-497f-9fdc-e98143e0422c");
     private static readonly Guid AmiDefaultsGuid = new("4599d26f-1a11-49b8-b91f-858745cff824");
+    internal const string Above4GPrompt = "Above 4G Decoding";
+    internal const string CsmPrompt = "CSM Support";
 
-    private sealed record Target(string Prompt, byte Desired);
+    private sealed record Target(string Prompt, string[] DesiredLabels);
     private static readonly Target[] Targets =
     [
-        new("Above 4G Decoding", 1), // Enabled
-        new("CSM Support", 0)        // Disabled
+        new(Above4GPrompt, ["Enabled", "Enable"]),
+        new(CsmPrompt, ["Disabled", "Disable"])
     ];
 
-    private sealed record Plan(HiiSetupQuestion[] Questions, UefiFfsFileLocation File, int DataOffset);
+    private sealed record Plan(HiiSetupQuestion[] Questions, byte[] Desired, UefiFfsFileLocation File, int DataOffset);
 
     internal static IReadOnlyList<string> ManagedPrompts => Targets.Select(target => target.Prompt).ToArray();
 
-    internal static AmiSetupEditState Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token)
+    internal static AmiSetupEditState Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token) =>
+        Inspect(image, bios, token, out _);
+
+    internal static AmiSetupEditState Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
+        out bool csmEnabled)
     {
-        if (!TryRead(image, bios, token, out IReadOnlyList<(HiiSetupQuestion Question, byte Current)> values))
+        csmEnabled = false;
+        if (!TryLocate(image, bios, token, out Plan? plan))
             return AmiSetupEditState.Unsupported;
-        return values.Select((item, index) => item.Current == Targets[index].Desired).All(equal => equal)
-            ? AmiSetupEditState.Configured
-            : AmiSetupEditState.NeedsUpdate;
+        bool configured = true;
+        for (int index = 0; index < plan.Questions.Length; ++index)
+        {
+            byte current = image[plan.DataOffset + plan.Questions[index].Offset];
+            if (current != plan.Desired[index]) configured = false;
+            if (plan.Questions[index].Prompt.Equals(CsmPrompt, StringComparison.OrdinalIgnoreCase))
+                csmEnabled = current != plan.Desired[index];
+        }
+        return configured ? AmiSetupEditState.Configured : AmiSetupEditState.NeedsUpdate;
     }
 
     internal static bool TryRead(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
@@ -57,7 +70,7 @@ internal static class AmiSetupEditor
 
         byte[] output = image.ToArray();
         for (int index = 0; index < plan.Questions.Length; ++index)
-            output[plan.DataOffset + plan.Questions[index].Offset] = Targets[index].Desired;
+            output[plan.DataOffset + plan.Questions[index].Offset] = plan.Desired[index];
         if (!UefiFfsChecksum.TryRecalculate(output.AsSpan(plan.File.Offset, plan.File.Size), plan.File.HeaderSize))
             throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
 
@@ -86,6 +99,11 @@ internal static class AmiSetupEditor
                 item.StoreName != questions[0].StoreName || item.FileGuid != questions[0].FileGuid))
         {
             return false;
+        }
+        byte[] desired = new byte[questions.Length];
+        for (int index = 0; index < questions.Length; ++index)
+        {
+            if (!TryResolveDesired(questions[index], out desired[index])) return false;
         }
 
         UefiFfsFileLocation? store = null;
@@ -127,7 +145,26 @@ internal static class AmiSetupEditor
             byte current = image[dataOffset + question.Offset];
             if (!question.Options.Any(option => option.Value == current)) return false;
         }
-        plan = new Plan(questions, selected, dataOffset);
+        plan = new Plan(questions, desired, selected, dataOffset);
+        return true;
+    }
+
+    internal static bool TryResolveDesired(HiiSetupQuestion question, out byte desired)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        desired = 0;
+        Target? target = Targets.FirstOrDefault(item =>
+            item.Prompt.Equals(question.Prompt, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return false;
+        HiiSetupOption[] matches = question.Options
+            .Where(option => target.DesiredLabels.Contains(option.Label.Trim(), StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+        if (matches.Length != 1 ||
+            question.Options.Count(option => option.Value == matches[0].Value) != 1)
+        {
+            return false;
+        }
+        desired = matches[0].Value;
         return true;
     }
 }

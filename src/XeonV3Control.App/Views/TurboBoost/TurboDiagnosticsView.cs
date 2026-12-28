@@ -3,9 +3,15 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using QRCoder;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Storage;
 using Windows.Storage.Streams;
 using XeonV3Control.App.Hardware;
 using XeonV3Control.Core;
+using ZXing;
+using ZXing.Common;
 using Color = System.Drawing.Color;
 
 namespace XeonV3Control.App;
@@ -14,42 +20,116 @@ public sealed partial class MainWindow
 {
     private void RenderEngineDiagnostics(BiosImage image)
     {
+        _ = image;
         TurboDiagnostics.Children.Clear();
 
         BootDiagnostics? diagnostics = BootDiagnostics.Read();
-        StackPanel boot = Card(TurboDiagnostics, text["DiagnosticsBootTitle"]);
-        if (diagnostics is null)
+        StackPanel system = Card(TurboDiagnostics, text["DiagnosticsBootTitle"]);
+        system.Name = "DiagnosticsSystemCard";
+        if (diagnostics?.Text is not { Length: > 0 } bootText)
         {
-            boot.Children.Add(Label(text["DiagnosticsBootMissing"]));
+            system.Children.Add(Label(text["DiagnosticsBootMissing"]));
         }
         else
         {
-            boot.Children.Add(Label(text["DiagnosticsBootSaved"]));
-            Image? qr = QrImage(diagnostics.Text, out int dimension, out string? qrError);
-            if (qr is null)
+            if (QrImage(bootText, out int dimension, out string? qrError) is { } qr)
             {
-                boot.Children.Add(Label(text["DiagnosticsQrFailed"] + " " + qrError));
+                qr.HorizontalAlignment = HorizontalAlignment.Left;
+                system.Children.Add(qr);
+                system.Children.Add(Label(string.Format(text.Culture, text["DiagnosticsQrSize"], dimension)));
             }
             else
             {
-                qr.HorizontalAlignment = HorizontalAlignment.Left;
-                boot.Children.Add(qr);
-                boot.Children.Add(Label(string.Format(text.Culture, text["DiagnosticsQrSize"], dimension)));
+                system.Children.Add(Label(text["DiagnosticsQrFailed"] + " " + qrError));
             }
-            boot.Children.Add(new Expander
+            system.Children.Add(Label(text["DiagnosticsBootSaved"]));
+            system.Children.Add(DiagnosticTextBox(bootText));
+        }
+
+        StackPanel manual = Card(TurboDiagnostics, text["DiagnosticsManualTitle"]);
+        manual.Name = "DiagnosticsManualCard";
+        var drop = new Border
+        {
+            Name = "DiagnosticsQrDropTarget",
+            AllowDrop = true,
+            Style = UiResources.Get<Style>(UiResourceKeys.CardBorderStyle),
+            Padding = new Thickness(12),
+            Child = Label(text["DiagnosticsQrDropHint"])
+        };
+        drop.DragOver += (_, args) =>
+        {
+            if (args.DataView.Contains(StandardDataFormats.StorageItems))
             {
-                Header = text["DiagnosticsText"],
-                IsExpanded = false,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = new TextBlock
+                args.AcceptedOperation = DataPackageOperation.Copy;
+            }
+        };
+        drop.Drop += async (_, args) =>
+        {
+            DataPackageOperation operation = args.AcceptedOperation;
+            _ = operation;
+            var deferral = args.GetDeferral();
+            try
+            {
+                IReadOnlyList<IStorageItem> items = await args.DataView.GetStorageItemsAsync();
+                if (items.Count == 1 && items[0] is Windows.Storage.StorageFile file &&
+                    !string.IsNullOrWhiteSpace(file.Path))
                 {
-                    Text = diagnostics.Text,
-                    FontFamily = new FontFamily("Consolas"),
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true
+                    await LoadDiagnosticsQrFileAsync(file.Path);
                 }
-            });
+            }
+            catch (Exception error)
+            {
+                AppLog.Error(error);
+                ShowDiagnosticsQrError("DiagnosticsQrReadFailed");
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        manual.Children.Add(drop);
+        var paste = new Button
+        {
+            Content = text["DiagnosticsPasteImage"],
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        paste.Click += async (_, _) =>
+        {
+            try
+            {
+                DataPackageView content = Clipboard.GetContent();
+                if (!content.Contains(StandardDataFormats.Bitmap))
+                {
+                    ShowDiagnosticsQrError("DiagnosticsQrClipboardEmpty");
+                    return;
+                }
+                RandomAccessStreamReference reference = await content.GetBitmapAsync();
+                using IRandomAccessStreamWithContentType stream = await reference.OpenReadAsync();
+                await DecodeDiagnosticsQrAsync(stream);
+            }
+            catch (Exception error)
+            {
+                AppLog.Error(error);
+                ShowDiagnosticsQrError("DiagnosticsQrReadFailed");
+            }
+        };
+        manual.Children.Add(paste);
+        if (importedDiagnosticsText is not null)
+        {
+            var clear = new Button
+            {
+                Content = text["DiagnosticsRemoveImage"],
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            clear.Click += (_, _) =>
+            {
+                importedDiagnosticsText = null;
+                TurboBoostNoticeBar.IsOpen = false;
+                if (activeImage is BiosImage active) RenderEngineDiagnostics(active);
+            };
+            manual.Children.Add(clear);
+            manual.Children.Add(Label(text["DiagnosticsPhotoSaved"]));
+            manual.Children.Add(DiagnosticTextBox(importedDiagnosticsText));
         }
 
         StackPanel options = Card(TurboDiagnostics, text["DiagnosticsOptions"]);
@@ -61,6 +141,81 @@ public sealed partial class MainWindow
         AddRow(options, text["DiagnosticsUpdates"], updates.Length != 0 ? updates : text["NotAvailable"]);
         AddRow(options, text["DiagnosticsBootVariable"],
             diagnostics is null ? text["NotAvailable"] : "OK");
+    }
+
+    private Expander DiagnosticTextBox(string reportText) => new()
+    {
+        Header = text["DiagnosticsText"],
+        IsExpanded = true,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        Content = new TextBlock
+        {
+            Text = TurboDiagnosticsFormatter.FormatText(reportText),
+            FontFamily = new FontFamily("Consolas"),
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true
+        }
+    };
+
+    private void ShowDiagnosticsQrError(string messageKey)
+    {
+        SetNotice(TurboBoostNoticeBar, text["Error"], text[messageKey], InfoBarSeverity.Error);
+    }
+
+    private async Task LoadDiagnosticsQrFileAsync(string path)
+    {
+        try
+        {
+            using Stream file = File.OpenRead(path);
+            using var stream = file.AsRandomAccessStream();
+            await DecodeDiagnosticsQrAsync(stream);
+        }
+        catch (Exception error)
+        {
+            AppLog.Error(error);
+            ShowDiagnosticsQrError("DiagnosticsQrReadFailed");
+        }
+    }
+
+    private async Task DecodeDiagnosticsQrAsync(IRandomAccessStream stream)
+    {
+        BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
+        uint sourceWidth = decoder.PixelWidth;
+        uint sourceHeight = decoder.PixelHeight;
+        if (sourceWidth == 0 || sourceHeight == 0)
+        {
+            throw new InvalidDataException("Diagnostics QR image is empty.");
+        }
+        double scale = Math.Min(1d, 2048d / Math.Max(sourceWidth, sourceHeight));
+        uint width = (uint)Math.Max(1, Math.Round(sourceWidth * scale));
+        uint height = (uint)Math.Max(1, Math.Round(sourceHeight * scale));
+        var transform = new BitmapTransform { ScaledWidth = width, ScaledHeight = height };
+        PixelDataProvider pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.IgnoreExifOrientation,
+            ColorManagementMode.DoNotColorManage);
+        byte[] raw = pixels.DetachPixelData();
+        var source = new RGBLuminanceSource(raw, (int)width, (int)height, RGBLuminanceSource.BitmapFormat.BGRA32);
+        var reader = new BarcodeReaderGeneric
+        {
+            Options = new DecodingOptions
+            {
+                PossibleFormats = [BarcodeFormat.QR_CODE],
+                TryHarder = true,
+                TryInverted = true
+            }
+        };
+        Result? decoded = reader.Decode(source);
+        if (decoded?.Text is not { Length: > 0 } report)
+        {
+            throw new InvalidDataException("QR code was not found.");
+        }
+        importedDiagnosticsText = report;
+        TurboBoostNoticeBar.IsOpen = false;
+        if (activeImage is BiosImage active)
+        {
+            RenderEngineDiagnostics(active);
+        }
     }
 
     /// <summary>Renders the QR code as a PNG-backed image; null when generation fails.</summary>
@@ -78,8 +233,6 @@ public sealed partial class MainWindow
             Color background = dark ? Color.Black : Color.White;
             byte[] png = new PngByteQRCode(data).GetGraphic(6, modules, background);
             var stream = new InMemoryRandomAccessStream();
-            // The Stream wrapper owns no resources of its own, but disposing it
-            // also closes the underlying random-access stream, so it is not disposed.
             Stream output = stream.AsStreamForWrite();
             output.Write(png);
             output.Flush();

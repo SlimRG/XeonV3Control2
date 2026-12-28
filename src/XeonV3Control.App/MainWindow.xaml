@@ -16,6 +16,7 @@
 
         <TitleBar
             x:Name="AppTitleBar"
+            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
             IsPaneToggleButtonVisible="True"
             PaneToggleRequested="AppTitleBarPaneToggleRequested">
             <TitleBar.IconSource>
@@ -39,6 +40,44 @@
             SelectionChanged="ShellNavigationSelectionChanged"
             ItemInvoked="ShellNavigationItemInvoked"
             DisplayModeChanged="ShellNavigationDisplayModeChanged">
+
+            <NavigationView.Resources>
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <!-- Use an opaque system surface so selection remains readable over Mica. -->
+                        <ResourceDictionary x:Key="Default">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SolidBackgroundFillColorQuarternaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="TextFillColorDisabledBrush" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Light">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SolidBackgroundFillColorQuarternaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="TextFillColorPrimaryBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="TextFillColorDisabledBrush" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="HighContrast">
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="SystemControlHighlightListLowRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="SystemControlHighlightListLowRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="SystemControlHighlightListMediumRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemBackgroundSelectedDisabled" ResourceKey="SystemControlTransparentRevealBackgroundBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="SystemControlHighlightAltBaseHighBrush" />
+                            <StaticResource x:Key="NavigationViewItemForegroundSelectedDisabled" ResourceKey="SystemControlDisabledBaseMediumLowBrush" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
+            </NavigationView.Resources>
 
             <!-- Current-image status chip: an accent dot plus the file name, so a loaded
                  image is unmistakable at a glance. The dot and the label are shown/hidden
@@ -511,7 +550,6 @@
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         IsTextSelectionEnabled="True" />
                                 </StackPanel>
-                                <InfoBar x:Name="TpmNoticeBar" IsOpen="False" IsClosable="True" />
                                 <StackPanel x:Name="TpmResults" Spacing="{StaticResource LayoutResultsSpacing}" />
                             </StackPanel>
 
@@ -566,6 +604,65 @@
                                                 x:Name="ThemeComboBox"
                                                 HorizontalAlignment="Stretch"
                                                 SelectionChanged="ThemeSelectionChanged" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel Spacing="{StaticResource LayoutSectionSpacing}">
+                                        <TextBlock x:Name="UpdatesTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <TextBlock
+                                                x:Name="UpdateCurrentVersionLabel"
+                                                TextWrapping="Wrap"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                IsTextSelectionEnabled="True" />
+                                            <TextBlock
+                                                x:Name="UpdateCurrentVersionValue"
+                                                TextWrapping="Wrap"
+                                                IsTextSelectionEnabled="True" />
+                                        </StackPanel>
+                                        <StackPanel
+                                            Orientation="Horizontal"
+                                            Spacing="{StaticResource LayoutInlineIconSpacing}">
+                                            <Button x:Name="CheckUpdatesButton" Click="CheckUpdatesClicked" />
+                                            <HyperlinkButton
+                                                x:Name="UpdateGitHubLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                        </StackPanel>
+                                        <TextBlock
+                                            x:Name="UpdateStatusText"
+                                            TextWrapping="Wrap"
+                                            IsTextSelectionEnabled="True" />
+                                        <HyperlinkButton
+                                            x:Name="UpdateReleaseLink"
+                                            HorizontalAlignment="Left"
+                                            Visibility="Collapsed" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel Spacing="{StaticResource LayoutSectionSpacing}">
+                                        <TextBlock x:Name="SupportProjectTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <TextBlock
+                                            x:Name="SupportProjectDescription"
+                                            TextWrapping="Wrap"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            IsTextSelectionEnabled="True" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <HyperlinkButton
+                                                x:Name="SupportGitHubLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                            <HyperlinkButton
+                                                x:Name="SupportTelegramContactLink"
+                                                NavigateUri="https://t.me/SlimRG" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="SupportDevelopmentTitle" Style="{StaticResource SectionTitleTextStyle}" />
+                                        <StackPanel Spacing="{StaticResource LayoutHeaderStackSpacing}">
+                                            <HyperlinkButton
+                                                x:Name="SupportGitHubStarLink"
+                                                NavigateUri="https://github.com/SlimRG/XeonV3Control2" />
+                                            <HyperlinkButton
+                                                x:Name="SupportTelegramPaidLink"
+                                                NavigateUri="https://t.me/XeonV3Control2" />
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>

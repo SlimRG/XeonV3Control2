@@ -11,9 +11,9 @@ public sealed partial class MainWindow
     private UefiDriverReport? renderedDriverReport;
     private string driverSearchQuery = string.Empty;
 
-    private void ShowDriverOverview(UefiDriverReport report)
+    private void ShowDriverOverview(UefiDriverReport report, Panel host)
     {
-        StackPanel card = Card(Results, text["UefiDriversSummary"]);
+        StackPanel card = Card(host, text["UefiDriversSummary"]);
         var notices = new StackPanel
         {
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutNoticeStackSpacing)
@@ -396,10 +396,13 @@ public sealed partial class MainWindow
         }
         if (vulnerable == 0 && review == 0 && unknown == 0 && !report.Incomplete)
         {
-            host.Children.Add(Notice(
-                text["UefiDriverNoKnownIssuesNoticeTitle"],
-                text["UefiDriverNoKnownIssuesNotice"],
-                InfoBarSeverity.Success));
+            host.Children.Add(new InfoBar
+            {
+                Title = text["UefiDriverNoKnownIssuesNoticeTitle"],
+                IsOpen = true,
+                IsClosable = false,
+                Severity = InfoBarSeverity.Success
+            });
         }
     }
 

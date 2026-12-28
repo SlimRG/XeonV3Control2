@@ -8,17 +8,18 @@ namespace XeonV3Control.App;
 public sealed partial class MainWindow
 {
     private int iccMax = 2048;
-    private bool? tStatesDisabled;
-    private string? powerTechnology;
+    private bool? tStatesDisabled = true;
+    private string? powerTechnology = "Custom";
 
-    private void ShowTurboBoostOverview(BiosImage image)
+    private void ShowTurboBoostOverview(BiosImage image, Panel host)
     {
-        StackPanel card = Card(Results, text["TurboBoostOverview"]);
-        AddTurboBoostSummary(card, image);
+        StackPanel card = Card(host, text["TurboBoostOverview"]);
+        AddRowWithHelp(card, text["TurboBoostStatus"], TurboBoostStatusText(GetTurboBoostImageStatus(image)),
+            text["TurboBoostImageHelp"]);
 
         var detailsButton = new Button
         {
-            Content = IconText(UiGlyphs.Navigate, text["OpenTurboBoost"]),
+            Content = OverviewActionContent(text["OpenTurboBoost"]),
             HorizontalAlignment = HorizontalAlignment.Left
         };
         detailsButton.Click += ShowTurboBoostPage;
@@ -35,6 +36,8 @@ public sealed partial class MainWindow
         TurboSettings.Children.Clear();
         TurboPerformance.Children.Clear();
         TurboDiagnostics.Children.Clear();
+        importedDiagnosticsText = null;
+        turboTelemetrySummary = null;
         // Keep the user's tab across re-renders; the overview is the XAML default.
         if (TurboTabs.SelectedItem is null) TurboTabs.SelectedItem = TurboOverviewTab;
     }
@@ -59,11 +62,14 @@ public sealed partial class MainWindow
     {
         string? version = TurboBoostUnlockImageUpdater.InstalledDriverVersion(image);
         TurboBoostSubtitle.Text = string.IsNullOrWhiteSpace(version) ? text["TurboBoostSubtitle"] : $"DXE {version}";
-        ShowTurboImageCard(image);
+        var overview = new Grid();
+        TurboBoostResults.Children.Add(overview);
+        ShowTurboImageCard(image, overview);
         RenderEngineDiagnostics(image);
         ShowTurboBoostUndervolt();
         ShowTurboBoostComparison();
-        AddCpuStateReader(image);
+        AddCpuStateReader(image, overview);
+        UseResponsiveCards(overview, UiResources.Get<double>(UiResourceKeys.LayoutOverviewCardMinWidth), 2);
         ShowBootLegend(TurboDisclosure("TurboLegend"));
         StackPanel technical = TurboDisclosure("TurboTechnical");
         StackPanel summary = Card(technical, text["TurboBoostSummary"]);
@@ -94,11 +100,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private void AddTurboBoostSummary(StackPanel card, BiosImage image)
+    private static TurboBoostUnlockStatus GetTurboBoostImageStatus(BiosImage image)
     {
-        TurboBoostUnlockReport report = image.TurboBoostUnlock;
         TurboBoostUnlockReport? nested = image.NestedTurboBoostUnlock;
-        TurboBoostUnlockStatus status = report.Status;
+        TurboBoostUnlockStatus status = image.TurboBoostUnlock.Status;
         if (nested is not null && status != TurboBoostUnlockStatus.Detected &&
             (nested.Status == TurboBoostUnlockStatus.Detected ||
                 nested.Status == TurboBoostUnlockStatus.Possible ||
@@ -106,6 +111,14 @@ public sealed partial class MainWindow
         {
             status = nested.Status;
         }
+        return status;
+    }
+
+    private void AddTurboBoostSummary(StackPanel card, BiosImage image)
+    {
+        TurboBoostUnlockReport report = image.TurboBoostUnlock;
+        TurboBoostUnlockReport? nested = image.NestedTurboBoostUnlock;
+        TurboBoostUnlockStatus status = GetTurboBoostImageStatus(image);
         card.Children.Add(TurboBoostStatusNotice(status));
         AddRow(card, text["TurboBoostStatus"], TurboBoostStatusText(status));
         AddRow(card, text["TurboBoostCpuPatchRemovalStatus"], nested?.HasXeonE5V3CpuPatch == true
@@ -179,6 +192,19 @@ public sealed partial class MainWindow
         }
     }
 
+    private async Task<bool> ConfirmTurboCsmDisableAsync()
+    {
+        var dialog = new ContentDialog
+        {
+            Title = text["TurboCsmDisableTitle"],
+            Content = Label(text["TurboCsmDisableWarning"]),
+            PrimaryButtonText = text["TurboCsmDisableConfirm"],
+            CloseButtonText = text["Cancel"],
+            DefaultButton = ContentDialogButton.Close
+        };
+        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
+    }
+
     private void ShowTurboCheckDriver(StackPanel technical, BiosImage image)
     {
         int copies = TurboCheckDriverImageUpdater.InstalledCopies(image);
@@ -201,44 +227,6 @@ public sealed partial class MainWindow
             Spacing = UiResources.Get<double>(UiResourceKeys.LayoutInlineIconSpacing)
         };
         card.Children.Add(TurboBoostCStateRequirements(image.CStateDefaults, image.PackageCStateSkipped));
-        var iccBox = new NumberBox
-        {
-            Header = text["TurboBoostIccMax"],
-            Minimum = 0,
-            Maximum = 8191,
-            Value = iccMax,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
-        };
-        iccBox.ValueChanged += (_, e) => iccMax = double.IsNaN(e.NewValue) ? 2048 : (int)e.NewValue;
-        card.Children.Add(iccBox);
-        var tStatesBox = new ComboBox
-        {
-            Header = text["TurboBoostTStates"],
-            ItemsSource = new[] { text["TurboBoostAutomatic"], text["TurboBoostTStatesDisable"], text["TurboBoostTStatesEnable"] },
-            SelectedIndex = 0
-        };
-        tStatesBox.SelectionChanged += (_, _) => tStatesDisabled = tStatesBox.SelectedIndex switch
-        {
-            1 => true,
-            2 => false,
-            _ => null
-        };
-        card.Children.Add(tStatesBox);
-        var technologyBox = new ComboBox
-        {
-            Header = text["TurboBoostPowerTechnology"],
-            ItemsSource = new[] { text["TurboBoostAutomatic"], text["TurboBoostPowerDisable"],
-                text["TurboBoostPowerEnergyEfficient"], text["TurboBoostPowerCustom"] },
-            SelectedIndex = 0
-        };
-        technologyBox.SelectionChanged += (_, _) => powerTechnology = technologyBox.SelectedIndex switch
-        {
-            1 => "Disable",
-            2 => "Energy Efficient",
-            3 => "Custom",
-            _ => null
-        };
-        card.Children.Add(technologyBox);
         bool? supportsS3 = TurboBoostUnlockImageUpdater.InstalledDriverSupportsS3(image);
         if (supportsS3.HasValue)
             AddRow(card, text["TurboBoostUnlockInstalledVariant"], DescribeUnlockVariant(supportsS3.Value));
@@ -287,17 +275,19 @@ public sealed partial class MainWindow
         ShowNumaProfile(parent, image);
     }
 
-    private void ShowTurboImageCard(BiosImage image)
+    private void ShowTurboImageCard(BiosImage image, Panel host)
     {
-        StackPanel card = Card(TurboBoostResults, text["TurboImage"]);
+        StackPanel card = Card(host, text["TurboImage"]);
+        card.Children.Add(Label(text["TurboBoostImageHelp"]));
         bool prepared = TurboBoostSetupImageUpdater.IsPrepared(image);
         int copies = TurboBoostUnlockImageUpdater.InstalledUnlockCopies(image);
         string status = TurboBoostUnlockImageUpdater.IsInstalled(image) ? "Installed" :
             copies == 0 ? "NotInstalled" : TurboBoostUnlockImageUpdater.CanUpdate(image)
                 ? "TurboOutdated" : "UefiDriverStatusUnknown";
         AddRow(card, text["TurboPreparation"], text[prepared ? "TurboPrepared" : "TurboNotPrepared"]);
-        AddRow(card, text["TurboBoostOverview"], text[status]);
-        AddImageProfile(card, image);
+        AddRowWithHelp(card, text["TurboBoostOverview"], text[status], text["TurboBoostUnlockHelp"]);
+        AddImageProfile(card, image, showHelp: true);
+        AddTurboPolicyPreparation(card);
 
         if (image.UefiDrivers.Incomplete || image.TurboBoostUnlock.Incomplete ||
             image.NestedTurboBoostUnlock is { Incomplete: true })
@@ -315,6 +305,53 @@ public sealed partial class MainWindow
         RenderTurboBoostUnlockActions(card, image);
     }
 
+    private void AddTurboPolicyPreparation(StackPanel card)
+    {
+        var fields = new Grid();
+        var iccBox = new NumberBox
+        {
+            Header = text["TurboBoostIccMax"],
+            Minimum = 0,
+            Maximum = 8191,
+            Value = iccMax,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        iccBox.ValueChanged += (_, e) => iccMax = double.IsNaN(e.NewValue) ? 2048 : (int)e.NewValue;
+        fields.Children.Add(iccBox);
+        var tStatesBox = new ComboBox
+        {
+            Header = text["TurboBoostTStates"],
+            ItemsSource = new[] { text["TurboBoostTStatesDisable"], text["TurboBoostTStatesEnable"] },
+            SelectedIndex = tStatesDisabled == false ? 1 : 0
+        };
+        tStatesBox.SelectionChanged += (_, _) =>
+            tStatesDisabled = tStatesBox.SelectedIndex switch { 1 => false, _ => true };
+        fields.Children.Add(tStatesBox);
+        var technologyBox = new ComboBox
+        {
+            Header = text["TurboBoostPowerTechnology"],
+            ItemsSource = new[] { text["TurboBoostPowerDisable"],
+                text["TurboBoostPowerEnergyEfficient"], text["TurboBoostPowerCustom"] },
+            SelectedIndex = powerTechnology switch
+            {
+                "Disable" => 0,
+                "Energy Efficient" => 1,
+                _ => 2
+            }
+        };
+        technologyBox.SelectionChanged += (_, _) =>
+            powerTechnology = technologyBox.SelectedIndex switch
+            {
+                0 => "Disable",
+                1 => "Energy Efficient",
+                _ => "Custom"
+            };
+        fields.Children.Add(technologyBox);
+        UseResponsiveCards(fields, UiResources.Get<double>(UiResourceKeys.LayoutFormFieldMinWidth), maxColumns: 3);
+        card.Children.Add(fields);
+        card.Children.Add(Label(text["TurboPolicyDefaults"]));
+    }
+
     private Button PrepareTurboButton(BiosImage image)
     {
         bool removable = image.TurboBoostUnlock.XeonE5V3CpuPatches.Count == image.TurboBoostUnlock.RemovableXeonE5V3CpuPatchCount &&
@@ -328,6 +365,7 @@ public sealed partial class MainWindow
                 TurboCheckDriverImageUpdater.InstalledCopies(image) <= 1 && removable
         };
         button.Click += MutateTurboCheckDriver;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, text["TurboCheckInstallOrUpdate"]);
         if (!removable)
             TurboWarnings.Children.Add(Notice(text["TurboPreparation"], text["TurboCheckCpuPatchBlockedHint"], InfoBarSeverity.Warning));
         return button;
@@ -344,7 +382,10 @@ public sealed partial class MainWindow
             primary.Click += OpenFile;
         }
         else if (!TurboBoostSetupImageUpdater.IsPrepared(image))
+        {
+            panel.Children.Add(Label(text["TurboBoostPrepareImageHint"]));
             primary = PrepareTurboButton(image);
+        }
         else if (TurboBoostUnlockImageUpdater.IsInstalled(image))
         {
             primary = new Button { Content = text["TurboConfigure"] };
@@ -354,7 +395,8 @@ public sealed partial class MainWindow
             primary = InstallTurboButton(image);
 
         primary.Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle);
-        var actions = TurboActions();
+        primary.HorizontalAlignment = HorizontalAlignment.Left;
+        var actions = TurboSection();
         actions.Children.Add(primary);
         panel.Children.Add(actions);
         if (TurboBoostUnlockImageUpdater.CanRemove(image))
@@ -381,7 +423,6 @@ public sealed partial class MainWindow
                         InfoBarSeverity.Success);
                 }, UiOperationKind.InstallingTurboBoostUnlock);
             };
-            Grid.SetColumn(removeButton, 1);
             actions.Children.Add(removeButton);
         }
     }
@@ -459,7 +500,7 @@ public sealed partial class MainWindow
         AddRow(instructions, "CPU C6 report", "Disable");
         AddRow(instructions, "CPU C1E", "Unchanged");
         AddRow(instructions, "ACPI T-States", "Disabled");
-        AddRow(instructions, "Power Technology", "Traditional");
+        AddRow(instructions, "Power Technology", "Custom");
         return instructions;
     }
 
@@ -472,7 +513,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task MutateTurboCheckDriverAsync(TurboCheckDriverRequest request)
+    private async Task MutateTurboCheckDriverAsync(TurboCheckDriverRequest request, bool confirmCsmDisable = true)
     {
         if (operation is not null || activeImage is not BiosImage sourceImage)
         {
@@ -495,6 +536,10 @@ public sealed partial class MainWindow
                         return;
                     }
                     throw new InvalidDataException(setupPlan.Reason);
+                }
+                if (confirmCsmDisable && setupPlan.DisablesCsm && !await ConfirmTurboCsmDisableAsync())
+                {
+                    return;
                 }
 
                 TemporaryBiosArtifact setupArtifact = setupPlan.DriverPlan.Mutation switch

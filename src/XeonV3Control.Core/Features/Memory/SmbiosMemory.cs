@@ -9,7 +9,8 @@ public sealed record SmbiosMemoryArray(int Handle, byte ErrorCorrection, long Ma
 
 /// <summary>A SMBIOS type 17 memory device.</summary>
 public sealed record SmbiosMemoryDevice(int ArrayHandle, string Locator, string BankLocator, int SizeMb,
-    int SpeedMt, int ConfiguredSpeedMt, string Manufacturer, string PartNumber, int DataWidth, int TotalWidth)
+    int SpeedMt, int ConfiguredSpeedMt, string Manufacturer, string PartNumber, int DataWidth, int TotalWidth,
+    byte MemoryType = 0)
 {
     /// <summary>ECC needs extra data bits (for example 72 total bits over 64 data bits).</summary>
     public bool EccCapable => DataWidth != 0 && TotalWidth > DataWidth;
@@ -93,7 +94,8 @@ public static class SmbiosMemory
                     At(strings, structure[0x17]),
                     At(strings, structure[0x1A]),
                     BinaryPrimitives.ReadUInt16LittleEndian(structure[0x0A..]),
-                    BinaryPrimitives.ReadUInt16LittleEndian(structure[0x08..])));
+                    BinaryPrimitives.ReadUInt16LittleEndian(structure[0x08..]),
+                    structure[0x12]));
             }
 
             if (type == EndOfTable) break;

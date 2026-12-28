@@ -31,6 +31,32 @@ public sealed class AmiSetupPackageScannerTests
     }
 
     [TestMethod]
+    public void ResolvesSetupTargetsByOptionLabelInsteadOfNumericValue()
+    {
+        HiiSetupQuestion standard = SetupQuestion(AmiSetupEditor.CsmPrompt,
+            [new("Enabled", 1, 0, false), new("Disabled", 0, 0, false)]);
+        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(standard, out byte standardDisabled));
+        Assert.AreEqual((byte)0, standardDisabled);
+
+        HiiSetupQuestion reversed = SetupQuestion(AmiSetupEditor.CsmPrompt,
+            [new("Enabled", 0, 0, false), new("Disabled", 1, 0, false)]);
+        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(reversed, out byte reversedDisabled));
+        Assert.AreEqual((byte)1, reversedDisabled);
+
+        HiiSetupQuestion above4G = SetupQuestion(AmiSetupEditor.Above4GPrompt,
+            [new("Enabled", 7, 0, false), new("Disabled", 3, 0, false)]);
+        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(above4G, out byte enabled));
+        Assert.AreEqual((byte)7, enabled);
+
+        HiiSetupQuestion ambiguous = SetupQuestion(AmiSetupEditor.CsmPrompt,
+            [new("Disabled", 0, 0, false), new("Disabled", 1, 0, false)]);
+        Assert.IsFalse(AmiSetupEditor.TryResolveDesired(ambiguous, out _));
+    }
+
+    private static HiiSetupQuestion SetupQuestion(string prompt, IReadOnlyList<HiiSetupOption> options) =>
+        new(Guid.Empty, 0, 0, 0, 0, Guid.Empty, 2, "Setup", 0, 1, prompt, options, false);
+
+    [TestMethod]
     public void AppliesAbove4GAndCsmToTheSetupVariable()
     {
         byte[] data = File.ReadAllBytes(ReferenceBios);
@@ -53,10 +79,12 @@ public sealed class AmiSetupPackageScannerTests
         string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage image = BiosImageLoader.Analyze(source);
-        AmiSetupEditState expected = AmiSetupEditor.Inspect(source, image, default);
+        AmiSetupEditState expected = AmiSetupEditor.Inspect(source, image, default, out bool csmEnabled);
         TurboBoostSetupPlan plan = TurboBoostSetupImageUpdater.Plan(source, image, default);
         Assert.AreEqual(expected, plan.SetupState);
         Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate, plan.UpdatesSetup);
+        Assert.AreEqual(csmEnabled, plan.CsmCurrentlyEnabled);
+        Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate && csmEnabled, plan.DisablesCsm);
     }
 
     [TestMethod]
@@ -72,9 +100,12 @@ public sealed class AmiSetupPackageScannerTests
         };
         Assert.IsTrue(plan.UpdatesSetup);
         Assert.IsTrue(plan.CanExecute);
+        Assert.IsFalse(plan.DisablesCsm);
+        Assert.IsTrue((plan with { CsmCurrentlyEnabled = true }).DisablesCsm);
         TurboBoostSetupPlan configured = plan with { SetupState = AmiSetupEditState.Configured };
         Assert.IsFalse(configured.UpdatesSetup);
         Assert.IsFalse(configured.CanExecute);
+        Assert.IsFalse((configured with { CsmCurrentlyEnabled = true }).DisablesCsm);
     }
 
     [TestMethod]

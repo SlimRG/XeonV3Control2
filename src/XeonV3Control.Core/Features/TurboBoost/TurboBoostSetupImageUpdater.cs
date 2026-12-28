@@ -12,11 +12,13 @@ public sealed record TurboBoostSetupPlan(
 {
     public int IccMax { get; init; } = 2048;
     public AmiSetupEditState SetupState { get; init; } = AmiSetupEditState.Unsupported;
+    public bool CsmCurrentlyEnabled { get; init; }
     public bool? TStatesDisabled { get; init; }
     public string? PowerTechnology { get; init; }
     public bool RemovesCpuPatch => CpuPatchCount != 0;
     public bool UpdatesCStates => CStateDefaults == TurboBoostCStateDefaults.NeedsUpdate;
     public bool UpdatesSetup => SetupState == AmiSetupEditState.NeedsUpdate;
+    public bool DisablesCsm => UpdatesSetup && CsmCurrentlyEnabled;
 
     public bool CanExecute =>
         string.Equals(Reason, TurboCheckDriverReason.None, StringComparison.Ordinal) &&
@@ -43,8 +45,8 @@ public static class TurboBoostSetupImageUpdater
         BiosImage image,
         CancellationToken token = default,
         int iccMax = 2048,
-        bool? tStatesDisabled = null,
-        string? powerTechnology = null)
+        bool? tStatesDisabled = true,
+        string? powerTechnology = "Custom")
     {
         token.ThrowIfCancellationRequested();
         TurboCheckDriverPlan driverPlan = TurboCheckDriverImageUpdater.Plan(
@@ -83,7 +85,7 @@ public static class TurboBoostSetupImageUpdater
             return Blocked(image, patchCount, removablePatchCount, driverPlan, OperationError.TurboBoostCStateUnsupported);
         }
 
-        AmiSetupEditState setupState = AmiSetupEditor.Inspect(source, image, token);
+        AmiSetupEditState setupState = AmiSetupEditor.Inspect(source, image, token, out bool csmEnabled);
         string reason = patchCount == 0 && !driverPlan.CanExecute &&
             image.CStateDefaults == TurboBoostCStateDefaults.Configured &&
             setupState != AmiSetupEditState.NeedsUpdate
@@ -94,7 +96,8 @@ public static class TurboBoostSetupImageUpdater
             IccMax = iccMax,
             TStatesDisabled = tStatesDisabled,
             PowerTechnology = powerTechnology,
-            SetupState = setupState
+            SetupState = setupState,
+            CsmCurrentlyEnabled = csmEnabled
         };
     }
 
@@ -115,7 +118,8 @@ public static class TurboBoostSetupImageUpdater
         BiosImageLoader.EnsureValidBiosImage(sourceImage);
         if (!HasCompleteAnalysis(sourceImage))
             throw new InvalidDataException(TurboCheckDriverReason.Incomplete);
-        TurboBoostSetupPlan fresh = Plan(source, sourceImage, token);
+        TurboBoostSetupPlan fresh = Plan(source, sourceImage, token,
+            requestedPlan.IccMax, requestedPlan.TStatesDisabled, requestedPlan.PowerTechnology);
         if (!fresh.CanExecute || fresh != requestedPlan)
         {
             throw new InvalidDataException(

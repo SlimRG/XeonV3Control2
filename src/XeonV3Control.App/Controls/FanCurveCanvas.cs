@@ -16,6 +16,8 @@ namespace XeonV3Control.App;
 internal sealed class FanCurveCanvas : Canvas
 {
     private const double HandleRadius = 12;
+    internal static Windows.UI.Color CurveColor => Colors.SeaGreen;
+    internal static Windows.UI.Color CriticalColor => Colors.IndianRed;
     private readonly FanCurveEditor editor;
     private int? dragging;
 
@@ -47,7 +49,7 @@ internal sealed class FanCurveCanvas : Canvas
             Children.Add(new Line { X1 = 0, Y1 = y, X2 = width, Y2 = y, Stroke = grid, StrokeThickness = 1 });
         }
 
-        var line = new Polyline { Stroke = new SolidColorBrush(Colors.SeaGreen), StrokeThickness = 2.5 };
+        var line = new Polyline { Stroke = new SolidColorBrush(CurveColor), StrokeThickness = 2.5 };
         foreach (FanCurvePoint point in editor.Curve.Points)
         {
             (double x, double y) = editor.Plot(point, width, height);
@@ -59,7 +61,7 @@ internal sealed class FanCurveCanvas : Canvas
         {
             X1 = width * editor.Curve.CriticalTemperature / FanCurveEditor.MaximumTemperature,
             Y1 = 0, X2 = width * editor.Curve.CriticalTemperature / FanCurveEditor.MaximumTemperature, Y2 = height,
-            Stroke = new SolidColorBrush(Colors.IndianRed), StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 4, 3 }
+            Stroke = new SolidColorBrush(CriticalColor), StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 4, 3 }
         };
         Children.Add(critical);
 
@@ -68,12 +70,23 @@ internal sealed class FanCurveCanvas : Canvas
             (double x, double y) = editor.Plot(editor.Curve.Points[i], width, height);
             var handle = new Ellipse
             {
-                Width = 10, Height = 10, Fill = new SolidColorBrush(Colors.SeaGreen),
+                Width = 10, Height = 10, Fill = new SolidColorBrush(CurveColor),
                 Stroke = new SolidColorBrush(Colors.White), StrokeThickness = 1.5
             };
             SetLeft(handle, x - handle.Width / 2);
             SetTop(handle, y - handle.Height / 2);
             Children.Add(handle);
+
+            var number = new TextBlock
+            {
+                Text = (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                TextAlignment = TextAlignment.Center,
+                IsHitTestVisible = false,
+                Width = 20
+            };
+            SetLeft(number, Math.Clamp(x - number.Width / 2, 0, Math.Max(0, width - number.Width)));
+            SetTop(number, Math.Clamp(y < 26 ? y + 7 : y - 26, 0, Math.Max(0, height - 22)));
+            Children.Add(number);
         }
     }
 

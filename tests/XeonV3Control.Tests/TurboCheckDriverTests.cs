@@ -525,6 +525,9 @@ public sealed class TurboCheckDriverTests
         Assert.IsTrue(plan.CanExecute);
         Assert.IsTrue(plan.RemovesCpuPatch);
         Assert.IsTrue(plan.UpdatesCStates);
+        Assert.AreEqual(2048, plan.IccMax);
+        Assert.AreEqual(true, plan.TStatesDisabled);
+        Assert.AreEqual("Custom", plan.PowerTechnology);
         Assert.AreEqual(TurboCheckDriverMutation.Install, plan.DriverPlan.Mutation);
 
         byte[] updatedBytes = TurboBoostSetupImageUpdater.Apply(source, plan);

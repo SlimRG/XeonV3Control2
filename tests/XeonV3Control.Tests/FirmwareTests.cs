@@ -745,7 +745,7 @@ public sealed class FirmwareTests
         ddr4[3] = 0x02;
         ddr4[4] = 0x04;  // 4096 Mb per die
         ddr4[12] = 0x08; // 2 ranks, 8-bit device
-        ddr4[13] = 0x03; // 64-bit module bus
+        ddr4[13] = 0x0B; // 64-bit primary bus + 8-bit ECC/parity extension
         ddr4[18] = 10;   // tCK in MTB units
         ddr4[24] = 150;  // tAA -> CL15
         ddr4[25] = 150;
@@ -755,6 +755,10 @@ public sealed class FirmwareTests
         ddr4[29] = 0x80;
         ddr4[30] = 0x00;
         ddr4[31] = 0x01;
+        ddr4[36] = 0x01;
+        ddr4[37] = 0x40;
+        ddr4[41] = 0x00;
+        ddr4[42] = 120;
         ddr4[321] = 0xCE;
         ddr4[351] = 0xAD;
         "M386A8K40BM1-CPB"u8.CopyTo(ddr4.AsSpan(329));
@@ -773,6 +777,10 @@ public sealed class FirmwareTests
         Assert.AreEqual(58, module.Tras);
         Assert.AreEqual(90, module.Trc);
         Assert.AreEqual(26, module.Trfc);
+        Assert.AreEqual(12, module.Twr);
+        Assert.AreEqual(32, module.Tfaw);
+        Assert.IsTrue(module.Ecc);
+        Assert.AreEqual("UDIMM", module.ModuleType);
 
         byte[] ddr3 = new byte[256];
         ddr3[2] = 0x0B;
@@ -780,8 +788,10 @@ public sealed class FirmwareTests
         ddr3[4] = 0x02;  // 1024 Mb per die
         ddr3[7] = 0x08;  // 2 ranks, 8-bit device
         ddr3[8] = 0x03;  // 64-bit module bus
+        ddr3[11] = 0x02; // ECC
         ddr3[12] = 10;
         ddr3[16] = 130;
+        ddr3[17] = 100;
         ddr3[18] = 130;
         ddr3[20] = 130;
         ddr3[21] = 0x32;
@@ -789,6 +799,8 @@ public sealed class FirmwareTests
         ddr3[23] = 0x80;
         ddr3[24] = 0x00;
         ddr3[25] = 0x01;
+        ddr3[28] = 0x01;
+        ddr3[29] = 0x2C;
         ddr3[118] = 0xCE;
         ddr3[149] = 0xAD;
         "M393B2G70DB0-YK0"u8.CopyTo(ddr3.AsSpan(128));
@@ -801,6 +813,10 @@ public sealed class FirmwareTests
         Assert.AreEqual("M393B2G70DB0-YK0", legacy.PartNumber);
         Assert.AreEqual(13, legacy.CasLatency);
         Assert.AreEqual(26, legacy.Trfc);
+        Assert.AreEqual(10, legacy.Twr);
+        Assert.AreEqual(30, legacy.Tfaw);
+        Assert.IsTrue(legacy.Ecc);
+        Assert.AreEqual("UDIMM", legacy.ModuleType);
         Assert.IsNull(SpdParser.Parse(new byte[128]));
         ddr4[2] = 0xAA;
         Assert.IsNull(SpdParser.Parse(ddr4));
@@ -866,6 +882,7 @@ public sealed class FirmwareTests
         Assert.AreEqual(1866, device.EffectiveSpeedMt);
         Assert.AreEqual(64, device.DataWidth);
         Assert.AreEqual(72, device.TotalWidth);
+        Assert.AreEqual(0x1A, device.MemoryType); // DDR4
         Assert.IsTrue(device.EccCapable);
         Assert.AreEqual(16384, report.TotalSizeMb);
         Assert.AreEqual(6, report.ErrorCorrection);

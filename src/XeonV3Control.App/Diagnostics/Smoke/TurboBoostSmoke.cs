@@ -40,6 +40,24 @@ public sealed partial class MainWindow
         }
 
         await Capture(TurboOverviewTab, "turbo-overview");
+        ComboBox tStatesPolicy = TurboTabElements().OfType<ComboBox>()
+            .Single(combo => Equals(combo.Header, text["TurboBoostTStates"]));
+        ComboBox powerPolicy = TurboTabElements().OfType<ComboBox>()
+            .Single(combo => Equals(combo.Header, text["TurboBoostPowerTechnology"]));
+        NumberBox iccMaxPolicy = TurboTabElements().OfType<NumberBox>()
+            .Single(box => Equals(box.Header, text["TurboBoostIccMax"]));
+        if (tStatesPolicy.Items.Count != 2 ||
+            !Equals(tStatesPolicy.Items[0], text["TurboBoostTStatesDisable"]) ||
+            !Equals(tStatesPolicy.Items[1], text["TurboBoostTStatesEnable"]) ||
+            tStatesPolicy.SelectedIndex != 0 ||
+            powerPolicy.Items.Count != 3 ||
+            !Equals(powerPolicy.Items[0], text["TurboBoostPowerDisable"]) ||
+            !Equals(powerPolicy.Items[1], text["TurboBoostPowerEnergyEfficient"]) ||
+            !Equals(powerPolicy.Items[2], text["TurboBoostPowerCustom"]) ||
+            powerPolicy.SelectedIndex != 2 || iccMaxPolicy.Value != 2048)
+        {
+            throw new IOException("TurboBoost preparation policies do not show the concrete default values.");
+        }
         Expander legend = TurboBoostResults.Children.OfType<Expander>().First();
         legend.IsExpanded = true;
         Root.UpdateLayout();
@@ -67,7 +85,23 @@ public sealed partial class MainWindow
         }
         technical.IsExpanded = false;
         await Capture(TurboSettingsTab, "turbo-settings");
+        if (TurboTabElements().OfType<TextBlock>().Any(label => label.Text == text["TurboS3Title"]))
+        {
+            throw new IOException("The S3 Undervolt recovery card must not be rendered because S3 is embedded automatically.");
+        }
         await Capture(TurboDiagnosticsTab, "turbo-diagnostics");
+        if (TurboDiagnostics.Children.Count == 0 ||
+            TurboDiagnostics.Children[0] is not Border { Child: StackPanel system } ||
+            system.Name != "DiagnosticsSystemCard" ||
+            TurboDiagnostics.Children.Count < 2 ||
+            TurboDiagnostics.Children[1] is not Border { Child: StackPanel manual } ||
+            manual.Name != "DiagnosticsManualCard" ||
+            TurboTabElements().OfType<StackPanel>().Any(panel => panel.Name == "DiagnosticsFormatted") ||
+            !system.Children.OfType<Image>().Any() &&
+                !system.Children.OfType<TextBlock>().Any(label => label.Text == text["DiagnosticsBootMissing"]))
+        {
+            throw new IOException("Diagnostics must show system QR/diagnostics first and a separate manual QR card below.");
+        }
         await Capture(TurboPerformanceTab, "turbo-performance");
         var benchmarkLabels = TurboTabElements().OfType<TextBlock>().Select(label => label.Text).ToHashSet();
         string[] measurements = ["TurboBenchmarkL3Latency", "TurboBenchmarkRamBandwidth",

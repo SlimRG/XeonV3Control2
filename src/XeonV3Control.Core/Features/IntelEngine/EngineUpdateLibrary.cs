@@ -41,6 +41,30 @@ public static class EngineUpdateLibrary
         _ => new([], [])
     };
 
+    /// <summary>Offers the newest embedded update in the source firmware's version branch.</summary>
+    public static EngineUpdateChoices UpgradesFor(IntelEngineFirmwareReport source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (!source.RegionPresent || !Version.TryParse(source.Version, out Version? current) || current.Revision < 0)
+        {
+            return new([], []);
+        }
+
+        EngineUpdateChoices candidates = PackagesFor(source.Family);
+        return new(
+            Latest(candidates.Sps, item => item.Version),
+            Latest(candidates.Me, item => item.Version));
+
+        T[] Latest<T>(IReadOnlyList<T> packages, Func<T, string> version) => packages
+            .Select(package => (Package: package, Version: System.Version.Parse(version(package))))
+            .Where(item => item.Version.Major == current.Major && item.Version.Minor == current.Minor &&
+                item.Version > current)
+            .OrderByDescending(item => item.Version)
+            .Take(1)
+            .Select(item => item.Package)
+            .ToArray();
+    }
+
     public static byte[] Load(string resourceName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceName);

@@ -331,6 +331,41 @@ internal static class AmiLzmaFfsEditor
         throw new InvalidDataException(OperationError.PersonalizationSpace);
     }
 
+    /// <summary>
+    /// Repacks the guided section for relocation elsewhere in the same FFS volume.
+    /// Returns the smallest legal encoding instead of requiring the old file slot.
+    /// </summary>
+    internal static byte[] RepackExpandedSectionStreamForRelocation(
+        ReadOnlySpan<byte> ffs,
+        Func<byte[], byte[]> transform,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        if (!TryDecodeExpandedSectionStream(
+                ffs, token, out byte[] expanded, out int guidedSectionOffset,
+                out int guidedSectionSize, out int guidedDataOffset))
+            throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+        byte[] rewritten = transform(expanded);
+        if (rewritten.Length < AmiSecureBootSpecification.SectionHeaderBytes ||
+            rewritten.Length > UefiDriverInspectionPolicy.MaximumExpandedSectionBytes)
+            throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+
+        byte[]? best = null;
+        foreach (int numFastBytes in new[] { 64, 32, 128, 273, 16, 8, 5 })
+        {
+            token.ThrowIfCancellationRequested();
+            byte[] candidate = BuildRewrittenFfs(
+                ffs, guidedSectionOffset, guidedSectionSize, guidedDataOffset,
+                EncodeLzma(rewritten, numFastBytes, token));
+            if (best is null || candidate.Length < best.Length) best = candidate;
+        }
+        byte[] compact = BuildRewrittenFfs(
+            ffs, guidedSectionOffset, guidedSectionSize, guidedDataOffset,
+            EncodeCompactLzma(rewritten, token));
+        if (compact.Length < best!.Length) best = compact;
+        return best;
+    }
+
     private static bool TryFinalizeCandidateForOriginalSlot(
         ReadOnlySpan<byte> candidate,
         int originalAlignedSize,

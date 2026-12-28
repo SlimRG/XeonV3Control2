@@ -1934,7 +1934,7 @@ int main(void)
     cpus[1].RejectSvid = 1;
     Boot(1);
     ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35");
-    assert(row == 9 && strcmp(output[7], "Bug FIVR: CPU0 ok 0x74D / CPU1 0x13 -> 0x02") == 0);
+    assert(row == 9 && strcmp(output[7], "Bug FIVR: CPU0 set 1825 mV (0x74D) / CPU1 0x13 -> 0x02") == 0);
     // The rejected SVID setpoint is reported, but it must not lock the ratios one-way.
     assert(output[8][0] == 'R');
     for (size_t socket = 0; socket < 2; ++socket) assert((cpus[socket].FlexRatio & OC_LOCK) == 0);
