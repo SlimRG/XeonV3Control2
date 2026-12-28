@@ -1725,6 +1725,42 @@ public sealed class SpiTests
     }
 
     [TestMethod]
+    public async Task CombinedEngineAndBiosFlashUsesLiveSourceForEngineVerification()
+    {
+        byte[] source = await CreateSignedMeImageAsync();
+        BiosImage sourceImage = BiosImageLoader.Analyze(source);
+        BiosImageLoader.EnsureValidBiosImage(sourceImage);
+        IntelEngineWritePlan plan = IntelEngineWritePlanner.PlanCleaned(
+            source.AsSpan((int)WritableRegisters.EngineStart, WritableRegisters.EngineLength));
+        Assert.IsTrue(plan.CanWrite, string.Join(Environment.NewLine, plan.Issues));
+        byte[] target = source.ToArray();
+        plan.Target.CopyTo(target, (int)WritableRegisters.EngineStart);
+        int biosOffset = (int)WritableRegisters.BiosStart + 0x590000;
+        target[biosOffset] ^= 0x7E;
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        BiosImageLoader.EnsureValidBiosImage(targetImage);
+
+        var wrongRegisters = new WritableRegisters(source);
+        IOException wrongSource = Assert.Throws<IOException>(() =>
+            new X99SpiFlasher(wrongRegisters).FlashEngineRegion(target, targetImage, plan.Target));
+        Assert.AreEqual(OperationError.EngineSourceChanged, wrongSource.Message);
+        Assert.AreEqual(0, wrongRegisters.EraseCycles);
+        CollectionAssert.AreEqual(source, wrongRegisters.Flash);
+
+        var registers = new WritableRegisters(source) { BiosControl = 0x08 };
+        var flasher = new X99SpiFlasher(registers);
+        FirmwareRegionFlashResult engine = flasher.FlashEngineRegion(source, sourceImage, plan.Target);
+        FirmwareFlashResult bios = flasher.FlashBios(target, targetImage);
+
+        Assert.IsTrue(engine.ChangedSectors > 0);
+        Assert.IsTrue(bios.ChangedSectors > 0);
+        byte[] expected = source.ToArray();
+        plan.Target.CopyTo(expected, (int)WritableRegisters.EngineStart);
+        expected[biosOffset] ^= 0x7E;
+        CollectionAssert.AreEqual(expected, registers.Flash);
+    }
+
+    [TestMethod]
     [DataRow("signature")]
     [DataRow("length")]
     [DataRow("read")]
@@ -1768,7 +1804,7 @@ public sealed class SpiTests
         {
             "signature" => OperationError.IntelMeRegionInvalid,
             "length" => OperationError.FlashLayoutMismatch,
-            "stale" => OperationError.FlashSourceChanged,
+            "stale" => OperationError.EngineSourceChanged,
             _ => OperationError.WriteProtected
         };
         Exception error = failure is "signature" or "length"

@@ -1208,5 +1208,6 @@
   "SupportTelegramContact": "Связь со мной: Telegram @SlimRG",
   "SupportDevelopmentTitle": "Помощь в развитии",
   "SupportGitHubStarFree": "Поставить звезду на GitHub — бесплатно",
-  "SupportTelegramPaid": "Поддержать в Telegram — платно"
+  "SupportTelegramPaid": "Поддержать в Telegram — платно",
+  "EngineSourceChanged": "Регион Intel ME/SPS изменился после резервной копии/предварительной проверки и до стирания. Прошивка остановлена."
 }

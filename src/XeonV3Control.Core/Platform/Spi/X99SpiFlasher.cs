@@ -265,7 +265,11 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         return FlashEngineCore(targetImageBytes, targetImage, default, donor, progress, cancellationToken);
     }
 
-    /// <summary>Writes a verified ME payload prepared from the supplied source image.</summary>
+    /// <summary>
+    /// Writes a verified ME payload prepared from the supplied live/source image.
+    /// The first two arguments identify the live/source image whose Engine region must match hardware;
+    /// <paramref name="engineRegion"/> is the desired payload to write.
+    /// </summary>
     public FirmwareRegionFlashResult FlashEngineRegion(
         ReadOnlySpan<byte> targetImageBytes,
         BiosImage targetImage,
@@ -358,7 +362,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         {
             if (!currentEngine.AsSpan().SequenceEqual(sourceEngine))
             {
-                throw new IOException(OperationError.FlashSourceChanged);
+                throw new IOException(OperationError.EngineSourceChanged);
             }
             if (verifyEngineFirmware)
             {
@@ -423,7 +427,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             ReadRange(absolute, preflight, cancellationToken);
             if (!preflight.AsSpan().SequenceEqual(currentEngine.AsSpan(relativeOffset, SectorBytes)))
             {
-                throw new IOException(OperationError.FlashSourceChanged);
+                throw new IOException(OperationError.EngineSourceChanged);
             }
 
             // Engine writes never toggle BIOS_CNTL. Hardware sequencing is attempted only

@@ -38,6 +38,7 @@ public static class OperationError
     public const string FlashLayoutMismatch = nameof(FlashLayoutMismatch);
     public const string FlashIdentityMismatch = nameof(FlashIdentityMismatch);
     public const string FlashSourceChanged = nameof(FlashSourceChanged);
+    public const string EngineSourceChanged = nameof(EngineSourceChanged);
     public const string FlashVerifyFailed = nameof(FlashVerifyFailed);
     public const string TurboBoostBenchmarkInvalid = nameof(TurboBoostBenchmarkInvalid);
     public const string TurboCheckDriverUnsafeVersion = nameof(TurboCheckDriverUnsafeVersion);

@@ -1208,5 +1208,6 @@
   "SupportTelegramContact": "Contact me: Telegram @SlimRG",
   "SupportDevelopmentTitle": "Help development",
   "SupportGitHubStarFree": "Star on GitHub — free",
-  "SupportTelegramPaid": "Support via Telegram — paid"
+  "SupportTelegramPaid": "Support via Telegram — paid",
+  "EngineSourceChanged": "The Intel ME/SPS region changed after the backup/preflight and before erase. Flashing was stopped."
 }

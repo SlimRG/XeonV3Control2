@@ -1208,5 +1208,6 @@
   "SupportTelegramContact": "联系我：Telegram @SlimRG",
   "SupportDevelopmentTitle": "帮助项目发展",
   "SupportGitHubStarFree": "在 GitHub 点星（免费）",
-  "SupportTelegramPaid": "在 Telegram 付费支持"
+  "SupportTelegramPaid": "在 Telegram 付费支持",
+  "EngineSourceChanged": "Intel ME/SPS 区域在备份/预检后、擦除前发生变化。已停止刷写。"
 }
