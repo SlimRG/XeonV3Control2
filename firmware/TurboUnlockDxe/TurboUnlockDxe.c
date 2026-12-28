@@ -32,6 +32,8 @@ typedef struct {
     uint8_t UvChanged;
     uint8_t UvFailureDomain, UvCompletion, UvFailureCommand, FivrDetail;
     UV_COMMAND_STATUS UvFailure;
+    UV_COMMAND_STATUS FivrFailure;
+    uint8_t FivrFailureCommand, FivrCompletion;
     uint8_t UvBugFivr, SvidAttempted;
     STAGE FivrStage;
     uint8_t SvidResetRequested;
@@ -319,6 +321,9 @@ static void EFIAPI ApplySocket(void *context)
         socket->Stage = UvBugFivr(socket);
         if (socket->Stage == UvWriteFailed) socket->Stage = FivrWriteFailed;
         socket->FivrStage = socket->Stage;
+        socket->FivrFailure = socket->UvFailure;
+        socket->FivrFailureCommand = socket->UvFailureCommand;
+        socket->FivrCompletion = socket->UvCompletion;
         if (socket->Stage != Applied) {
             // Restore the FIVR domains. A rejected SVID setpoint must not drop the
             // overclock, but a definite "faults disabled" is a safety stop.
@@ -430,6 +435,9 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
             socket->Changed = 0;
             socket->UvChanged = 0;
             socket->UvFailure = UvCommandOk;
+            socket->FivrFailure = UvCommandOk;
+            socket->FivrFailureCommand = 0;
+            socket->FivrCompletion = 0;
             socket->FivrStage = NotRun;
             socket->FivrDetail = 0;
             socket->UvUncoreChanged = 0;
@@ -992,16 +1000,20 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
             out = AppendNumber(out, (uint32_t)i);
             *out++ = ' ';
             if (fivr == FivrWriteFailed || fivr == MailboxError) {
-                switch (socket->UvFailure) {
+                int inFivr = socket->FivrStage != NotRun;
+                UV_COMMAND_STATUS failure = inFivr ? socket->FivrFailure : socket->UvFailure;
+                uint8_t failureCommand = inFivr ? socket->FivrFailureCommand : socket->UvFailureCommand;
+                uint8_t completion = inFivr ? socket->FivrCompletion : socket->UvCompletion;
+                switch (failure) {
                     case UvCommandOk:
                         out = Append(out, "step 0x");
                         out = AppendHex(out, socket->FivrDetail, 2);
                         break;
                     case UvRejected:
                         out = Append(out, "0x");
-                        out = AppendHex(out, socket->UvFailureCommand, 2);
+                        out = AppendHex(out, failureCommand, 2);
                         out = Append(out, " -> 0x");
-                        out = AppendHex(out, socket->UvCompletion, 2);
+                        out = AppendHex(out, completion, 2);
                         break;
                     case UvBusyBefore: out = Append(out, "mailbox busy"); break;
                     case UvBusyAfter: out = Append(out, "timeout"); break;
