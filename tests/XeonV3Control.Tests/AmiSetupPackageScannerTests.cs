@@ -31,46 +31,58 @@ public sealed class AmiSetupPackageScannerTests
     }
 
     [TestMethod]
-    public void ResolvesSetupTargetsByOptionLabelInsteadOfNumericValue()
+    public void ResolvesAbove4GByOptionLabelInsteadOfNumericValue()
     {
-        HiiSetupQuestion standard = SetupQuestion(AmiSetupEditor.CsmPrompt,
-            [new("Enabled", 1, 0, false), new("Disabled", 0, 0, false)]);
-        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(standard, out byte standardDisabled));
-        Assert.AreEqual((byte)0, standardDisabled);
-
-        HiiSetupQuestion reversed = SetupQuestion(AmiSetupEditor.CsmPrompt,
-            [new("Enabled", 0, 0, false), new("Disabled", 1, 0, false)]);
-        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(reversed, out byte reversedDisabled));
-        Assert.AreEqual((byte)1, reversedDisabled);
-
         HiiSetupQuestion above4G = SetupQuestion(AmiSetupEditor.Above4GPrompt,
             [new("Enabled", 7, 0, false), new("Disabled", 3, 0, false)]);
-        Assert.IsTrue(AmiSetupEditor.TryResolveDesired(above4G, out byte enabled));
+        Assert.IsTrue(AmiSetupEditor.TryResolveAbove4GEnabled(above4G, out byte enabled));
         Assert.AreEqual((byte)7, enabled);
 
-        HiiSetupQuestion ambiguous = SetupQuestion(AmiSetupEditor.CsmPrompt,
-            [new("Disabled", 0, 0, false), new("Disabled", 1, 0, false)]);
-        Assert.IsFalse(AmiSetupEditor.TryResolveDesired(ambiguous, out _));
+        HiiSetupQuestion ambiguous = SetupQuestion(AmiSetupEditor.Above4GPrompt,
+            [new("Enabled", 0, 0, false), new("Enabled", 1, 0, false)]);
+        Assert.IsFalse(AmiSetupEditor.TryResolveAbove4GEnabled(ambiguous, out _));
     }
 
     private static HiiSetupQuestion SetupQuestion(string prompt, IReadOnlyList<HiiSetupOption> options) =>
         new(Guid.Empty, 0, 0, 0, 0, Guid.Empty, 2, "Setup", 0, 1, prompt, options, false);
 
     [TestMethod]
-    public void AppliesAbove4GAndCsmToTheSetupVariable()
+    [DataRow((byte)0)]
+    [DataRow((byte)1)]
+    public async Task TurboBoostPreparationAndUnlockPreserveCsm(byte csm)
     {
-        byte[] data = File.ReadAllBytes(ReferenceBios);
-        BiosImage image = BiosImageLoader.Analyze(data);
-        Assert.AreEqual(AmiSetupEditState.NeedsUpdate, AmiSetupEditor.Inspect(data, image, CancellationToken.None));
+        byte[] source = await File.ReadAllBytesAsync(ReferenceBios);
+        source = SetupQuestionAccess.Write(source, AmiSetupEditor.CsmPrompt, csm);
+        source = SetupQuestionAccess.Write(source, AmiSetupEditor.Above4GPrompt, 0);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        TurboBoostSetupPlan plan = TurboBoostSetupImageUpdater.Plan(source, image);
+        Assert.IsTrue(plan.CanExecute, plan.Reason);
+        Assert.IsTrue(plan.UpdatesSetup);
 
-        byte[] output = AmiSetupEditor.Apply(data, image, CancellationToken.None);
-        Assert.AreEqual(data.Length, output.Length);
-        BiosImage result = BiosImageLoader.Analyze(output);
-        Assert.AreEqual(AmiSetupEditState.Configured, AmiSetupEditor.Inspect(output, result, CancellationToken.None));
+        byte[] prepared = TurboBoostSetupImageUpdater.Apply(source, plan);
+        BiosImage preparedImage = BiosImageLoader.Analyze(prepared);
+        Assert.IsTrue(TurboBoostSetupImageUpdater.IsPrepared(preparedImage));
+        Assert.AreEqual(AmiSetupEditState.Configured, AmiSetupEditor.Inspect(prepared, preparedImage, default));
+        Assert.AreEqual(csm, SetupQuestionAccess.Read(prepared, AmiSetupEditor.CsmPrompt)?.Value);
+        Assert.AreEqual((byte)1, SetupQuestionAccess.Read(prepared, AmiSetupEditor.Above4GPrompt)?.Value);
+        Assert.IsFalse(TurboBoostSetupImageUpdater.Plan(prepared, preparedImage).CanExecute);
 
-        Assert.IsTrue(AmiSetupEditor.TryRead(output, result, CancellationToken.None, out var values));
-        Assert.IsTrue(values.Single(item => item.Question.Prompt == "Above 4G Decoding").Current == 1);
-        Assert.IsTrue(values.Single(item => item.Question.Prompt == "CSM Support").Current == 0);
+        string preparedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        string unlockedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        try
+        {
+            await File.WriteAllBytesAsync(preparedPath, prepared);
+            BiosImage unlocked = await TurboBoostUnlockImageUpdater.InstallFileAsync(
+                preparedPath, unlockedPath, preparedImage.Sha256);
+            Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(unlocked));
+            byte[] unlockedBytes = await File.ReadAllBytesAsync(unlockedPath);
+            Assert.AreEqual(csm, SetupQuestionAccess.Read(unlockedBytes, AmiSetupEditor.CsmPrompt)?.Value);
+        }
+        finally
+        {
+            File.Delete(preparedPath);
+            File.Delete(unlockedPath);
+        }
     }
 
     [TestMethod]
@@ -79,12 +91,10 @@ public sealed class AmiSetupPackageScannerTests
         string path = RepositoryTestFiles.Find("tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage image = BiosImageLoader.Analyze(source);
-        AmiSetupEditState expected = AmiSetupEditor.Inspect(source, image, default, out bool csmEnabled);
+        AmiSetupEditState expected = AmiSetupEditor.Inspect(source, image, default);
         TurboBoostSetupPlan plan = TurboBoostSetupImageUpdater.Plan(source, image, default);
         Assert.AreEqual(expected, plan.SetupState);
         Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate, plan.UpdatesSetup);
-        Assert.AreEqual(csmEnabled, plan.CsmCurrentlyEnabled);
-        Assert.AreEqual(expected == AmiSetupEditState.NeedsUpdate && csmEnabled, plan.DisablesCsm);
     }
 
     [TestMethod]
@@ -100,12 +110,9 @@ public sealed class AmiSetupPackageScannerTests
         };
         Assert.IsTrue(plan.UpdatesSetup);
         Assert.IsTrue(plan.CanExecute);
-        Assert.IsFalse(plan.DisablesCsm);
-        Assert.IsTrue((plan with { CsmCurrentlyEnabled = true }).DisablesCsm);
         TurboBoostSetupPlan configured = plan with { SetupState = AmiSetupEditState.Configured };
         Assert.IsFalse(configured.UpdatesSetup);
         Assert.IsFalse(configured.CanExecute);
-        Assert.IsFalse((configured with { CsmCurrentlyEnabled = true }).DisablesCsm);
     }
 
     [TestMethod]

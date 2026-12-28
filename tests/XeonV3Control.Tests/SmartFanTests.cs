@@ -60,12 +60,14 @@ public sealed class SmartFanTests
     }
 
     [TestMethod]
-    public async Task SavesAndReadsBackTheFanCurve()
+    public async Task SavedCurveCanBeReopenedEditedAndRemoved()
     {
         string source = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         BiosImage image = await BiosImageLoader.LoadValidatedAsync(source);
         string installedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
         string tunedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        string editedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        string restoredPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
         try
         {
             BiosImage installed = await SmartFanImageUpdater.SetInstalledAsync(source, installedPath, image.Sha256, true);
@@ -76,15 +78,69 @@ public sealed class SmartFanTests
                 [new(30, 20), new(45, 40), new(60, 60), new(75, 80), new(85, 90)], 95);
             BiosImage tuned = await SmartFanImageUpdater.SetCurveAsync(
                 installedPath, tunedPath, installed.Sha256, curve);
+            Assert.AreEqual(SmartFanStatus.Installed, tuned.Personalization.SmartFan);
             byte[] tunedBytes = await File.ReadAllBytesAsync(tunedPath);
-            Assert.IsTrue(SmartFanImageUpdater.TryReadCurve(tunedBytes, tuned, out FanCurve read));
+            BiosImage reopened = await BiosImageLoader.LoadValidatedAsync(tunedPath);
+            Assert.AreEqual(SmartFanStatus.Installed, reopened.Personalization.SmartFan);
+            Assert.IsTrue(SmartFanImageUpdater.TryReadCurve(tunedBytes, reopened, out FanCurve read));
             Assert.AreEqual(4, read.Points.Count);
             Assert.AreEqual(95, read.CriticalTemperature);
+
+            BiosImage unchanged = await SmartFanImageUpdater.SetCurveAsync(
+                tunedPath, editedPath, reopened.Sha256, read);
+            Assert.AreEqual(reopened.Sha256, unchanged.Sha256);
+            File.Delete(editedPath);
+
+            FanCurve revised = FanCurve.Create([new(30, 25), new(85, 95)], 98);
+            BiosImage edited = await SmartFanImageUpdater.SetCurveAsync(
+                tunedPath, editedPath, reopened.Sha256, revised);
+            Assert.AreEqual(SmartFanStatus.Installed, edited.Personalization.SmartFan);
+            Assert.IsTrue(SmartFanImageUpdater.TryReadCurve(await File.ReadAllBytesAsync(editedPath), edited,
+                out FanCurve updatedCurve));
+            Assert.AreEqual(98, updatedCurve.CriticalTemperature);
+            Assert.AreEqual(new FanCurvePoint(30, 25), updatedCurve.Points[0]);
+            Assert.AreEqual(new FanCurvePoint(85, 95), updatedCurve.Points[^1]);
+
+            BiosImage restored = await SmartFanImageUpdater.SetInstalledAsync(
+                editedPath, restoredPath, edited.Sha256, false);
+            Assert.AreEqual(SmartFanStatus.Available, restored.Personalization.SmartFan);
+            Assert.AreEqual(image.Sha256, restored.Sha256);
+
+            UefiDriverInfo driver = reopened.UefiDrivers.Drivers.Single(d => d.FileGuid == SmartFanImageUpdater.FileGuid);
+            int start = checked((int)driver.FileOffset);
+            ReadOnlySpan<byte> ffs = tunedBytes.AsSpan(start, driver.FileSize);
+
+            byte[] duplicate = tunedBytes.ToArray();
+            int nextFile = (start + driver.FileSize + 7) & ~7;
+            Assert.IsTrue(duplicate.AsSpan(nextFile, driver.FileSize).IndexOfAnyExcept(byte.MaxValue) < 0);
+            ffs.CopyTo(duplicate.AsSpan(nextFile));
+            BiosImage withDuplicate = BiosImageLoader.Analyze(duplicate);
+            Assert.AreEqual(2, withDuplicate.UefiDrivers.Drivers.Count(d => d.FileGuid == SmartFanImageUpdater.FileGuid));
+            Assert.AreEqual(SmartFanStatus.Conflict, withDuplicate.Personalization.SmartFan);
+            Assert.IsFalse(SmartFanImageUpdater.TryReadCurve(duplicate, withDuplicate, out _));
+
+            Assert.IsTrue(AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(
+                ffs, default, out byte[] expanded, out _, out _, out _));
+            Assert.IsTrue(AmiLzmaFfsEditor.TryReadSections(expanded, out var sections, default));
+            var executable = sections.Single(section => section.Type == UefiPiCode.SectionPe32);
+            // A reserved DOS header byte changes the executable but keeps it structurally valid.
+            expanded[executable.Offset + executable.HeaderSize + 0x1c] ^= 1;
+            byte[] foreignFfs = AmiLzmaFfsEditor.RepackFinalGuidedSection(ffs, expanded, default);
+            int extra = Math.Max(0, foreignFfs.Length - driver.FileSize);
+            Assert.IsTrue(tunedBytes.AsSpan(start + driver.FileSize, extra).IndexOfAnyExcept(byte.MaxValue) < 0);
+            tunedBytes.AsSpan(start, driver.FileSize).Fill(byte.MaxValue);
+            foreignFfs.CopyTo(tunedBytes.AsSpan(start));
+            BiosImage foreign = BiosImageLoader.Analyze(tunedBytes);
+            Assert.IsFalse(foreign.UefiDrivers.Incomplete);
+            Assert.AreEqual(SmartFanStatus.Conflict, foreign.Personalization.SmartFan);
+            Assert.IsFalse(SmartFanImageUpdater.TryReadCurve(tunedBytes, foreign, out _));
         }
         finally
         {
             File.Delete(installedPath);
             File.Delete(tunedPath);
+            File.Delete(editedPath);
+            File.Delete(restoredPath);
         }
     }
 

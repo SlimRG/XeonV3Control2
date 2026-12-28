@@ -1188,9 +1188,6 @@
   "BitLockerWarningTitle": "BitLocker і відновлення",
   "BitLockerWarningMessage": "Якщо захист BitLocker увімкнено, збережіть ключ відновлення: прошивка може спричинити відновлення BitLocker.",
   "FlashSectorWriteAccessLost": "Доступ на запис до поточного сектора SPI було відкликано після початку стирання. Сектор може бути стертий або частково записаний і не перевірений. Прошивку зупинено; перезавантажте систему та повторіть прошивку.",
-  "TurboCsmDisableTitle": "Перед вимкненням CSM",
-  "TurboCsmDisableWarning": "Підготовка перемкне CSM Support у Disabled. Перед цим переведіть усі завантажувальні пристрої з Legacy на UEFI, інакше після прошивки система може не завантажитися.",
-  "TurboCsmDisableConfirm": "Продовжити",
   "SmartFanS3NotInstalledWarning": "В образі є S3, але модуль XeonV3 SmartFan S3 не встановлено — криві вентиляторів можуть не відновитися після сну.",
   "UpdatesTitle": "Оновлення",
   "UpdateCurrentVersion": "Поточна версія",
@@ -1208,5 +1205,6 @@
   "SupportTelegramContact": "Зв'язок зі мною: Telegram @SlimRG",
   "SupportDevelopmentTitle": "Допомога в розвитку",
   "SupportGitHubStarFree": "Поставити зірку на GitHub — безкоштовно",
-  "SupportTelegramPaid": "Підтримати в Telegram — платно"
+  "SupportTelegramPaid": "Підтримати в Telegram — платно",
+  "EngineSourceChanged": "Регіон Intel ME/SPS змінився після резервної копії/перевірки і до стирання. Прошивання зупинено."
 }

@@ -28,9 +28,14 @@ public static class SmartFanImageUpdater
     {
         token.ThrowIfCancellationRequested();
         IReadOnlyList<UefiDriverInfo> drivers = image.UefiDrivers.Drivers;
-        if (drivers.Any(IsOtherFix)) return SmartFanStatus.Conflict;
-        if (Driver.InstalledCopies(image) != 0)
-            return !image.UefiDrivers.Incomplete && Driver.AnalysisHasCurrentInstallation(image)
+        IEnumerable<UefiDriverInfo> allDrivers = EmbeddedTurboDriver.AllDrivers(image);
+        if (allDrivers.Any(IsOtherFix)) return SmartFanStatus.Conflict;
+        UefiDriverInfo[] copies = allDrivers.Where(driver => driver.FileGuid == FileGuid).ToArray();
+        if (copies.Length != 0)
+            return !image.UefiDrivers.Incomplete && image.NestedTurboDxe is not { Incomplete: true } &&
+                copies is [var installed] && Driver.IsAtSupportedLocation(image, installed) &&
+                (Driver.MatchesTemplate(installed.FileGuid, installed.Sha256) ||
+                    IsCustomizedInstallation(source, image, installed, token))
                 ? SmartFanStatus.Installed : SmartFanStatus.Conflict;
         if (image.UefiDrivers.Incomplete || image.NestedTurboDxe is not null)
             return SmartFanStatus.Unsupported;
@@ -44,6 +49,35 @@ public static class SmartFanImageUpdater
             return SmartFanStatus.Unsupported;
 
         return SmartFanStatus.Available;
+    }
+
+    private static bool IsCustomizedInstallation(ReadOnlySpan<byte> source, BiosImage image,
+        UefiDriverInfo installed, CancellationToken token)
+    {
+        if (!image.UefiDrivers.Drivers.Contains(installed) ||
+            !AmiLzmaFfsEditor.TryLocateUniqueFile(source, image, FileGuid, token, out var located) ||
+            located.File.Offset != installed.FileOffset || located.File.Size != installed.FileSize ||
+            !UefiFfsVolumeScanner.TryGetLayout(source, located.Volume, out var layout))
+            return false;
+
+        ReadOnlySpan<byte> ffs = source.Slice(located.File.Offset, located.File.Size);
+        byte[] template = Driver.CreateTemplate(layout.EraseByte);
+        if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(template, token,
+                out byte[] expected, out _, out _, out _) ||
+            !AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(ffs, token,
+                out byte[] expanded, out _, out _, out _) ||
+            expected.Length != expanded.Length)
+            return false;
+
+        int blockOffset = FanProfileCodec.FindBlockOffset(expected);
+        if (blockOffset < 0)
+            return false;
+
+        // Reproduce the exact file the curve editor writes, preserving everything outside the profile.
+        int payloadOffset = blockOffset + FanProfileCodec.MagicLength;
+        expanded.AsSpan(payloadOffset, FanProfileCodec.PayloadSize).CopyTo(expected.AsSpan(payloadOffset));
+        return expanded.AsSpan().SequenceEqual(expected) && FanProfileCodec.TryDecode(expanded, out _) &&
+            ffs.SequenceEqual(AmiLzmaFfsEditor.RepackFinalGuidedSection(template, expected, token));
     }
 
     private static bool IsOtherFix(UefiDriverInfo driver) =>
@@ -107,7 +141,9 @@ public static class SmartFanImageUpdater
     {
         ArgumentNullException.ThrowIfNull(source);
         curve = null!;
-        if (image.UefiDrivers.Drivers.SingleOrDefault(d => d.FileGuid == FileGuid) is not { } installed)
+        if (image.Personalization.SmartFan != SmartFanStatus.Installed ||
+            image.UefiDrivers.Drivers.SingleOrDefault(d => d.FileGuid == FileGuid) is not { } installed ||
+            installed.FileOffset < 0 || installed.FileOffset > source.Length - installed.FileSize)
             return false;
         ReadOnlySpan<byte> ffs = source.AsSpan(checked((int)installed.FileOffset), installed.FileSize);
         return AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(ffs, CancellationToken.None,
@@ -129,20 +165,27 @@ public static class SmartFanImageUpdater
 
         ReadOnlySpan<byte> ffs = source.AsSpan(checked((int)installed.FileOffset), installed.FileSize);
         if (!AmiLzmaFfsEditor.TryDecodeExpandedSectionStream(ffs, token, out byte[] expanded, out _, out _, out _) ||
-            !FanProfileCodec.TryEncode(curve, expanded))
+            !FanProfileCodec.TryEncode(curve, expanded) ||
+            !FanProfileCodec.TryDecode(expanded, out FanCurve expectedCurve))
             throw new InvalidDataException(OperationError.PersonalizationUnsupported);
 
-        byte[] customized = AmiLzmaFfsEditor.RepackFinalGuidedSection(ffs.ToArray(), expanded, token);
-        var driver = new EmbeddedTurboDriver(FileGuid, customized, SioDxe);
-        TurboCheckDriverPlan plan = driver.Plan(source, image, TurboCheckDriverRequest.EnsureCurrent, token);
-        if (!plan.CanExecute || plan.Mutation is not (TurboCheckDriverMutation.Install or TurboCheckDriverMutation.Update))
-            throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+        byte[] customized = AmiLzmaFfsEditor.RepackFinalGuidedSection(ffs, expanded, token);
+        byte[] output = source;
+        if (!customized.AsSpan().SequenceEqual(ffs))
+        {
+            var driver = new EmbeddedTurboDriver(FileGuid, customized, SioDxe);
+            TurboCheckDriverPlan plan = driver.Plan(source, image, TurboCheckDriverRequest.EnsureCurrent, token,
+                preferNested: false);
+            if (!plan.CanExecute || plan.Mutation != TurboCheckDriverMutation.Update)
+                throw new InvalidDataException(OperationError.PersonalizationUnsupported);
+            output = driver.Apply(source, plan, token);
+        }
 
-        byte[] output = driver.Apply(source, plan, token);
         BiosImage updated = BiosImageLoader.Analyze(output, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(updated);
-        if (!TryReadCurve(output, updated, out FanCurve actual) || actual.Points.Count != 4 ||
-            actual.CriticalTemperature != curve.CriticalTemperature)
+        if (!TryReadCurve(output, updated, out FanCurve actual) ||
+            actual.CriticalTemperature != expectedCurve.CriticalTemperature ||
+            !actual.Points.SequenceEqual(expectedCurve.Points))
             throw new InvalidDataException(OperationError.PersonalizationOutputInvalid);
         await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destinationPath, output, token);
         return updated;
@@ -160,7 +203,8 @@ public static class SmartFanImageUpdater
             throw new InvalidDataException(OperationError.PersonalizationUnsupported);
 
         var request = install ? TurboCheckDriverRequest.EnsureCurrent : TurboCheckDriverRequest.Remove;
-        TurboCheckDriverPlan plan = Driver.Plan(source, image, request, token);
+        bool nested = image.NestedTurboDxe?.Drivers.Drivers.Any(driver => driver.FileGuid == FileGuid) == true;
+        TurboCheckDriverPlan plan = Driver.Plan(source, image, request, token, preferNested: nested);
         if (!plan.CanExecute || plan.Mutation != (install ? TurboCheckDriverMutation.Install : TurboCheckDriverMutation.Remove))
             throw new InvalidDataException(install ? OperationError.PersonalizationSpace : OperationError.PersonalizationUnsupported);
 

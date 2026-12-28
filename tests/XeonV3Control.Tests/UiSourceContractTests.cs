@@ -560,7 +560,6 @@ public sealed class UiSourceContractTests
         Assert.IsFalse(view.Contains("CpuPatchImageUpdater.RemoveFileAsync(", StringComparison.Ordinal));
         StringAssert.Contains(view, "TurboBoostNoticeBar");
         Assert.IsFalse(view.Contains("TurboBoostRemoveConfirmTitle", StringComparison.Ordinal));
-        StringAssert.Contains(view, "ConfirmTurboCsmDisableAsync");
         StringAssert.Contains(view, "Task.Run(");
     }
 
@@ -1212,10 +1211,13 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(save, "FlashBios(target, targetImage");
         StringAssert.Contains(save, "originalEngineReport");
         StringAssert.Contains(save, "AddChangedEngineNotice(content, targetImage);");
-        StringAssert.Contains(save, "FlashEngineRegion(target, targetImage, targetEngine");
+        StringAssert.Contains(save, "byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);");
+        StringAssert.Contains(save, "FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine");
         StringAssert.Contains(save, "requiredScope: FirmwareReadScope.FullSpi");
-        Assert.IsTrue(save.IndexOf("VerifiedDump.CreateAsync(", StringComparison.Ordinal) <
-            save.IndexOf("FlashEngineRegion(target, targetImage, targetEngine", StringComparison.Ordinal));
+        int backupDump = save.IndexOf("VerifiedDump.CreateAsync(", StringComparison.Ordinal);
+        int liveBackupRead = save.IndexOf("liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image", StringComparison.Ordinal);
+        int engineFlash = save.IndexOf("FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine", StringComparison.Ordinal);
+        Assert.IsTrue(backupDump >= 0 && liveBackupRead > backupDump && engineFlash > liveBackupRead);
     }
 
     [TestMethod]
@@ -1361,22 +1363,6 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void TurboBoostPreparationWarnsBeforeDisablingCsm()
-    {
-        string turbo = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostView.cs"));
-        StringAssert.Contains(turbo, "confirmCsmDisable && setupPlan.DisablesCsm");
-        StringAssert.Contains(turbo, "ConfirmTurboCsmDisableAsync");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableWarning\"]");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableTitle\"]");
-        StringAssert.Contains(turbo, "text[\"TurboCsmDisableConfirm\"]");
-
-        string main = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
-        StringAssert.Contains(main, "TurboCheckDriverRequest.EnsureCurrent, confirmCsmDisable: false");
-    }
-
-    [TestMethod]
     public void SettingsProvidesUpdateChecksCommunityLinksAndSupport()
     {
         string xaml = File.ReadAllText(RepositoryTestFiles.Find(
@@ -1424,6 +1410,19 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(smartFan, "image.SleepSupport.State == PlatformSleepSupport.Supported");
         StringAssert.Contains(smartFan, "SmartFanNeedsS3InstallWarning(image)");
         StringAssert.Contains(smartFan, "hasS3Warning != expectS3Warning");
+    }
+
+    [TestMethod]
+    public void ReleaseSingleFilePackagesXbfFilesForWindows10()
+    {
+        string project = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "XeonV3Control.App.csproj"));
+        StringAssert.Contains(project, "<TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>");
+        StringAssert.Contains(project, "<SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>");
+        StringAssert.Contains(project, "<DisableEmbeddedXbf>true</DisableEmbeddedXbf>");
+        StringAssert.Contains(project, "BeforeTargets=\"_ComputeFilesToBundle\"");
+        StringAssert.Contains(project, "Include=\"@(ProcessedXamlFiles)\"");
+        StringAssert.Contains(project, "Condition=\"'%(ProcessedXamlFiles.Extension)' == '.xbf'\"");
     }
 
     [TestMethod]

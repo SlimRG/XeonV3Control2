@@ -237,7 +237,7 @@ public sealed partial class MainWindow
                             new X99SpiReader(driver), engineBackupPath, backupReporter, token,
                             requiredScope: FirmwareReadScope.FullSpi);
                         using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
-                        await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                        byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
                         FlashRegion? engineRegion = targetImage.Regions.SingleOrDefault(region =>
                             region.Kind == FlashRegionKind.ME && region.WithinImage &&
                             region.Offset >= 0 && region.Length > 0 &&
@@ -248,7 +248,9 @@ public sealed partial class MainWindow
                         }
                         byte[] targetEngine = target.AsSpan(
                             checked((int)engineRegion.Offset), checked((int)engineRegion.Length)).ToArray();
-                        engineResult = flasher.FlashEngineRegion(target, targetImage, targetEngine,
+                        // FlashEngineRegion uses the first two arguments as the live/source image
+                        // whose Engine region must match hardware before the desired payload is written.
+                        engineResult = flasher.FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine,
                             engineReporter, token);
                         backupPath = backup.Image.FilePath;
                         token.ThrowIfCancellationRequested();

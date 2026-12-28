@@ -2,8 +2,8 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
-    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
-    <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWinUI>true</UseWinUI>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <WindowsPackageType>None</WindowsPackageType>
@@ -24,8 +24,23 @@
     <ReleaseMaximumExecutableMiB>384</ReleaseMaximumExecutableMiB>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Windows 10 cannot resolve XBF files embedded as MRT EmbeddedData in the PRI. -->
+    <DisableEmbeddedXbf>true</DisableEmbeddedXbf>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
+  <!-- Keep external XBF files inside the single-file bundle so Windows 10 can load them. -->
+  <Target Name="IncludeGeneratedXbfInPublish"
+          BeforeTargets="_ComputeFilesToBundle"
+          DependsOnTargets="ComputeProcessXamlFiles">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(ProcessedXamlFiles)"
+                             Condition="'%(ProcessedXamlFiles.Extension)' == '.xbf'">
+        <RelativePath>%(ProcessedXamlFiles.Filename)%(ProcessedXamlFiles.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
   <Target Name="RequireAdministratorInSelfContainedManifest"
           AfterTargets="CreateWinRTRegistration"
           BeforeTargets="CoreCompile"

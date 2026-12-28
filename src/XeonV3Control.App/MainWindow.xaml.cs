@@ -502,7 +502,7 @@ public sealed partial class MainWindow : Window
                             throw new IOException("Initial TurboBoost preparation action is invalid.");
                         }
 
-                        await MutateTurboCheckDriverAsync(TurboCheckDriverRequest.EnsureCurrent, confirmCsmDisable: false);
+                        await MutateTurboCheckDriverAsync(TurboCheckDriverRequest.EnsureCurrent);
                         if (activeImage is not BiosImage prepared ||
                             !TurboBoostSetupImageUpdater.IsPrepared(prepared) ||
                             FindTurboBoostAction("TurboCheckInstallOrUpdate") is not null)

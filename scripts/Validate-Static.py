@@ -239,10 +239,13 @@ save_view = read("src/XeonV3Control.App/Views/SaveView.cs")
 require("BiosImageLoader.Analyze(target, image.FilePath)" in save_view and
         "FlashBios(target, targetImage" in save_view,
         "flasher is not using the exact re-analyzed target image")
-require("FlashEngineRegion(target, targetImage, targetEngine" in save_view and
+require("byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);" in save_view and
+        "FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine" in save_view and
         "requiredScope: FirmwareReadScope.FullSpi" in save_view and
-        save_view.index("VerifiedDump.CreateAsync(") < save_view.index("FlashEngineRegion(target, targetImage, targetEngine"),
-        "combined flash requires a verified full SPI backup before Engine write")
+        save_view.index("VerifiedDump.CreateAsync(") <
+        save_view.index("byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);") <
+        save_view.index("FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine"),
+        "combined flash requires a verified full SPI backup before Engine write and must verify against the live source image")
 require("BitLockerStatusTitle" not in save_view and "BitLockerReader" not in save_view and
         "BitLockerProtectionStatus" not in save_view and "BitLockerWarningMessage" in save_view and
         "BitLockerWarningTitle" in save_view,
