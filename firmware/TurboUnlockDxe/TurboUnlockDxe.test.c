@@ -30,6 +30,7 @@ typedef struct {
     unsigned SvidWrites;
     int RejectSvid;
     int RejectSvidOnce;
+    uint8_t RejectSvidCode;
     int RejectFivrRestoreOnce;
     int RejectUv;
     int RejectUvZero;
@@ -268,7 +269,7 @@ static void WriteMsr(uint32_t index, uint64_t value)
             cpu->SvidPayload = (uint32_t)value;
             int reject = cpu->RejectSvid || cpu->RejectSvidOnce;
             if (cpu->RejectSvidOnce) --cpu->RejectSvidOnce;
-            cpu->Mailbox = reject ? (UINT64_C(0x02) << 32) : 0;
+            cpu->Mailbox = reject ? ((uint64_t)(cpu->RejectSvidCode ? cpu->RejectSvidCode : 0x02) << 32) : 0;
         }
         return;
     }
@@ -713,6 +714,7 @@ static void TestFailureSummary(void)
     BOOT_RESULT result = {&topology, NULL, "socket setup", 0};
     topology.Sockets[0].Stage = Ready;
     topology.Sockets[1].Stage = FivrWriteFailed;
+    topology.Sockets[1].FivrStage = FivrWriteFailed;
     static const struct {
         UV_COMMAND_STATUS Outcome;
         const char *Expected;
@@ -725,9 +727,9 @@ static void TestFailureSummary(void)
     mSetupBoot = mSetupDefaults;
     mSetupBoot.Values.Undervolt = UvAll;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        topology.Sockets[1].UvFailure = cases[i].Outcome;
-        topology.Sockets[1].UvFailureCommand = 0x13;
-        topology.Sockets[1].UvCompletion = 0x02;
+        topology.Sockets[1].FivrFailure = cases[i].Outcome;
+        topology.Sockets[1].FivrFailureCommand = 0x13;
+        topology.Sockets[1].FivrCompletion = 0x02;
         row = 0;
         DIAGNOSTIC_OUTPUT diagnostics = {.Console = &console};
         RenderDiagnostics(&result, &diagnostics);
@@ -736,6 +738,33 @@ static void TestFailureSummary(void)
         assert(strcmp(output[8], cases[i].Fivr) == 0);
     }
     mSetupBoot = mSetupDefaults;
+}
+
+static void TestFivrFailureSurvivesUvApply(void)
+{
+    Reset(2);
+    mUvConfig.Count = 0;
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
+    savedSettings = mSetupDefaults;
+    savedSettings.BugFivr = 1;
+    savedSettings.Vccin[0] = 0x4D;
+    savedSettings.Vccin[1] = 0x07;
+    savedSettings.Values.Undervolt = UvAll;
+    savedSettings.Values.All[0] = 60;
+    savedSettings.Values.All[1] = 60;
+    useVariables = variablePresent = 1;
+    cpus[0].RejectSvid = cpus[1].RejectSvid = 1;
+    cpus[0].RejectSvidCode = 0x02; /* later successful offset writes must preserve this failure */
+    cpus[1].RejectSvidCode = 0x07; /* previously reported only as step 0x08 */
+    Boot(1);
+    ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35");
+    const char *fivr = NULL;
+    for (size_t i = 0; i < row; ++i)
+        if (strncmp(output[i], "Bug FIVR: ", 10) == 0) fivr = output[i];
+    assert(fivr != NULL && strcmp(fivr, "Bug FIVR: CPU0 0x13 -> 0x02 / CPU1 0x13 -> 0x07") == 0);
+    assert(cpus[0].UvWrites[0] != 0 && cpus[1].UvWrites[0] != 0);
+    mUvConfig.Count = 0;
+    mUvConfig.Reserved[0] = mUvConfig.Reserved[1] = 0;
 }
 
 static void ChangeSettingsDuringBoot(void *context)
@@ -2483,6 +2512,7 @@ int main(void)
     TestBadgeColors();
     TestSetup();
     TestSetupVccinDisplay();
+    TestFivrFailureSurvivesUvApply();
     TestHiiForms();
     TestHiiPolicy();
     TestMaximumThreadsWithSparseApicIds();
