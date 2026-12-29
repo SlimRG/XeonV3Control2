@@ -6,6 +6,15 @@ namespace XeonV3Control.Tests;
 public sealed class ReleaseConfigurationTests
 {
     [TestMethod]
+    public void SingleFileReleaseUsesAResourceIndexIndependentOfExecutableName()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
+        XDocument project = XDocument.Load(path);
+
+        Assert.AreEqual("resources.pri", project.Descendants("ProjectPriFileName").Single().Value);
+    }
+
+    [TestMethod]
     public void PortableReleaseRemainsCompressedAndSizeGuarded()
     {
         string projectPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
