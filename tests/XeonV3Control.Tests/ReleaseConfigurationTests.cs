@@ -38,6 +38,16 @@ public sealed class ReleaseConfigurationTests
     }
 
     [TestMethod]
+    public void WindowsRuntimeMinimumIs1809()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
+        XDocument project = XDocument.Load(path);
+
+        Assert.AreEqual("10.0.17763.0", project.Descendants("TargetPlatformMinVersion").Single().Value);
+        Assert.AreEqual("10.0.17763.0", project.Descendants("SupportedOSPlatformVersion").Single().Value);
+    }
+
+    [TestMethod]
     public void SelfContainedManifestPreservesRequiredElevation()
     {
         string projectPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");

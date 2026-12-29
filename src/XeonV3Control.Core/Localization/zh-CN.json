@@ -36,7 +36,7 @@
   "IdentityNotSpecified": "映像中未提供",
   "IdentityReadError": "读取错误",
   "IdentityUnrecognizedValueFormat": "{0}（无法识别）",
-  "Support": "支持：LGA2011-3 / X99 主板，Windows 11。不保证与其他主板的兼容性。",
+  "Support": "LGA2011-3 / X99 主板，Windows 10 1809 或更高版本（x64）。不保证与其他主板的兼容性。",
   "File": "BIOS 文件 / 固件包",
   "FileHint": "选择 BIOS 映像、压缩包或厂商固件包。",
   "System": "系统 BIOS",
