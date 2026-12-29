@@ -36,7 +36,7 @@
   "IdentityNotSpecified": "Не вказано в образі",
   "IdentityReadError": "Помилка читання",
   "IdentityUnrecognizedValueFormat": "{0} (не розпізнано)",
-  "Support": "Підтримка: плати LGA2011-3 / X99, Windows 11. Сумісність з іншими платами не гарантується.",
+  "Support": "Плати LGA2011-3 / X99, Windows 10 1809 або новіша, x64. Сумісність з іншими платами не гарантується.",
   "File": "Файл / пакет BIOS",
   "FileHint": "Виберіть образ BIOS, архів або пакет виробника.",
   "System": "Системний BIOS",

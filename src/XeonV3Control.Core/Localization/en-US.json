@@ -36,7 +36,7 @@
   "IdentityNotSpecified": "Not specified in image",
   "IdentityReadError": "Read error",
   "IdentityUnrecognizedValueFormat": "{0} (unrecognized)",
-  "Support": "Supported: LGA2011-3 / X99 boards on Windows 11. Compatibility with other boards is not guaranteed.",
+  "Support": "LGA2011-3 / X99 boards on Windows 10 1809 or later, x64. Compatibility with other boards is not guaranteed.",
   "File": "BIOS file / package",
   "FileHint": "Choose a BIOS image, archive, or manufacturer package.",
   "System": "System BIOS",

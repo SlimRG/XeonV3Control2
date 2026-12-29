@@ -1,9 +1,8 @@
 # Windows compatibility matrix
 
-Which Windows 11 systems load the embedded ThrottleStop kernel driver and allow the
-hardware SPI path (read and flash). The app already distinguishes a driver-load block at
-runtime (`WindowsErrorCodes.IsDriverLoadBlocked`); this matrix is the expected behaviour
-per system configuration, with the verified point marked.
+The application targets Windows 10 1809 x64 (17763) and later. For build 17763,
+Windows 10 Enterprise LTSC 2019 is the edition supported by .NET 10 and Windows App SDK.
+The matrix describes the separate hardware SPI path and marks the verified point.
 
 ## The driver and how it is gated
 
@@ -38,7 +37,7 @@ per system configuration, with the verified point marked.
 | 2 | Win11, X99 | On | On | Off | Driver loads; **undervolt** needs MSR 0x150 → app shows the disable instructions. SPI read/flash still work. |
 | 3 | Win11, X99 | Off | Off | On (block rules / SAC) | ThrottleStop class may be blocked → `1275`/`4551`/`577`; app reports the block + Code Integrity event. |
 | 4 | Win11, X99 | On | On | On | Blocked **and** hypervisor: block detection first, then the MSR instructions once unblocked. |
-| 5 | Win10 x64 | — | — | — | Not a target (the app is Windows 11 x64); the driver may still load but is unverified. |
+| 5 | Windows 10 1809 or later, x64 | — | — | — | Application target. SPI and undervolt hardware paths are unverified in this matrix. |
 
 ### Reading the matrix
 
