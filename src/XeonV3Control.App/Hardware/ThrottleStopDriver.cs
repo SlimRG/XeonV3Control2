@@ -64,7 +64,10 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         }
         if (!X86Base.IsSupported)
         {
-            throw new NotSupportedException(OperationError.PlatformUnsupported);
+            throw new NotSupportedException(OperationError.PlatformUnsupported)
+            {
+                Data = { ["SPI host check"] = "CPUID unavailable" }
+            };
         }
 
         var vendor = X86Base.CpuId(X99Platform.CpuIdVendorLeaf, 0);
@@ -76,7 +79,15 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             vendor.Ecx != X99Platform.IntelVendorEcx || family != X99Platform.IntelCpuFamily ||
             !X99Platform.IsSupportedCpuModel(model))
         {
-            throw new NotSupportedException(OperationError.PlatformUnsupported);
+            throw new NotSupportedException(OperationError.PlatformUnsupported)
+            {
+                Data =
+                {
+                    ["SPI host check"] = "CPU",
+                    ["CPUID.0 EBX/EDX/ECX"] = $"{vendor.Ebx:X8}/{vendor.Edx:X8}/{vendor.Ecx:X8}",
+                    ["CPUID.1 EAX"] = $"0x{cpu.Eax:X8}"
+                }
+            };
         }
 
         var driver = new ThrottleStopDriver { trace = diagnostic };
@@ -90,7 +101,15 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             diagnostic?.Invoke($"PCI.LPC=0x{id:X8}");
             if (!X99Platform.IsSupportedLpcDeviceId(id))
             {
-                throw new NotSupportedException(OperationError.PlatformUnsupported);
+                throw new NotSupportedException(OperationError.PlatformUnsupported)
+                {
+                    Data =
+                    {
+                        ["SPI host check"] = "LPC",
+                        ["CPUID.1 EAX"] = $"0x{cpu.Eax:X8}",
+                        ["PCI 00:1F.0 vendor/device"] = $"{id & 0xFFFF:X4}:{id >> 16:X4}"
+                    }
+                };
             }
 
             uint rcba = driver.ReadLpc(X99Platform.LpcRcbaRegister);
