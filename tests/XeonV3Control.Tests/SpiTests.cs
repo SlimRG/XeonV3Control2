@@ -9,6 +9,27 @@ namespace XeonV3Control.Tests;
 public sealed class SpiTests
 {
     [TestMethod]
+    [DataRow(0x3F, true)]
+    [DataRow(0x4F, true)]
+    [DataRow(0x55, false)]
+    public void SpiHostCpuModelRecognizesHaswellAndBroadwell(int model, bool supported)
+    {
+        Assert.AreEqual(supported, X99Platform.IsSupportedCpuModel(model));
+    }
+
+    [TestMethod]
+    [DataRow(0x8D408086u, true)]
+    [DataRow(0x8D448086u, true)]
+    [DataRow(0x8D478086u, true)]
+    [DataRow(0x8CC48086u, false)]
+    [DataRow(0x8D401234u, false)]
+    [DataRow(uint.MaxValue, false)]
+    public void SpiHostLpcCheckRequiresExactWellsburgVendorAndDevice(uint id, bool supported)
+    {
+        Assert.AreEqual(supported, X99Platform.IsSupportedLpcDeviceId(id));
+    }
+
+    [TestMethod]
     public void ReadsCompleteSpiWhenAllMappedRegionsAreReadable()
     {
         var fake = new Registers();
