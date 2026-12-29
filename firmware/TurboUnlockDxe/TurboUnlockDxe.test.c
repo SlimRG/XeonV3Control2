@@ -537,6 +537,7 @@ static EFI_STATUS EFIAPI SetTestVariable(const CHAR16 *name, const EFI_GUID *gui
         memcpy(&savedSettings, data, size);
     } else assert(attributes == 0 && data == NULL);
     variablePresent = size != 0;
+    variableStoredSize = size;
     return EFI_SUCCESS;
 }
 
@@ -1079,6 +1080,99 @@ static void TestFirstBootUsesSavedPerSocketOffsets(void)
         assert(strcmp(output[7], cases[i].ExpectedDiagnostic) == 0);
         mUvConfig.Count = 0;
     }
+}
+
+static size_t browserPatchOffset;
+static uint8_t browserPatchValue;
+
+static EFI_STATUS EFIAPI TestPatchConfigToBlock(HII_ROUTING *routing, const CHAR16 *config, uint8_t *block,
+    size_t *size, const CHAR16 **progress)
+{
+    assert(routing == mRouting && browserPatchOffset < *size);
+    block[browserPatchOffset] = browserPatchValue;
+    while (*config != 0) ++config;
+    *progress = config;
+    return EFI_SUCCESS;
+}
+
+static void TestPartialSetupSaveNormalizesNvramRecord(void)
+{
+    static const uint8_t modes[] = {UvImage, UvOff, UvAll};
+    for (size_t i = 0; i <= sizeof(modes) / sizeof(modes[0]); ++i) {
+        Reset(1);
+        variablePresent = 1;
+        savedSettings.Count = 1;
+        savedSettings.PackageIds[0] = 2;
+        savedSettings.Values.Undervolt = UvPerSocket;
+        savedSettings.Values.Socket[0][0] = 50;
+        savedSettings.Values.Socket[0][1] = 60;
+
+        if (i == 0) {
+            savedSettings.Version = 1;
+            variableStoredSize = SETUP_V1_SIZE;
+            browserPatchOffset = offsetof(SETUP_SETTINGS, Values.Socket[0][0]);
+            browserPatchValue = 90;
+        } else {
+            browserPatchOffset = offsetof(SETUP_SETTINGS, Values.Undervolt);
+            browserPatchValue = modes[i - 1];
+        }
+
+        EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
+        EFI_SYSTEM_TABLE system = {.RuntimeServices = &runtime};
+        HII_ROUTING routing = {.ConfigToBlock = TestPatchConfigToBlock};
+        mSetupSystem = &system;
+        mRouting = &routing;
+        mSetupBootRead = 0;
+        mSetupCount = 1;
+        mSetupIds[0] = 2;
+        CHAR16 config[192];
+        CHAR16 *end = SetupHex(Append(SetupConfigHeader(config), "&OFFSET="), browserPatchOffset, 2);
+        *SetupHex(Append(end, "&WIDTH=01&VALUE="), browserPatchValue, 2) = 0;
+        const CHAR16 *progress;
+        assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS && variableWrites == 1);
+        assert(mSetupBoot.Values.Socket[0][0] == 50);
+
+        SETUP_SETTINGS record;
+        assert(SetupRead(&runtime, &record) == SetupNvram && record.Version == mSetupDefaults.Version);
+        if (i == 0) {
+            assert(record.Count == 1 && record.PackageIds[0] == 2);
+            assert(record.Values.Socket[0][0] == 90 && record.Values.Socket[0][1] == 60);
+        } else {
+            assert(record.Count == 0 && record.Values.Undervolt == modes[i - 1]);
+            for (size_t slot = 0; slot < SETUP_SOCKET_LIMIT; ++slot) assert(record.PackageIds[slot] == 0);
+        }
+        mRouting = NULL;
+        mSetupSystem = NULL;
+        mSetupCount = 0;
+    }
+}
+
+static void TestUndervoltQuestionsFlagResetRequired(void)
+{
+    const size_t firstOpcode = 24;
+    const size_t end = 20 + ((size_t)mSetupPackages[20] | (size_t)mSetupPackages[21] << 8 |
+        (size_t)mSetupPackages[22] << 16);
+    const size_t modeOffset = offsetof(SETUP_SETTINGS, Values.Undervolt);
+    const size_t reductionsOffset = offsetof(SETUP_SETTINGS, Values.Reserved);
+    const size_t reductionsEnd = offsetof(SETUP_SETTINGS, Reserved);
+    size_t resetQuestions = 0;
+    assert(end <= sizeof(mSetupPackages));
+    for (size_t pos = firstOpcode; pos < end;) {
+        const uint8_t *op = &mSetupPackages[pos];
+        assert(end - pos >= 2);
+        const size_t length = op[1] & 0x7F;
+        assert(length >= 2 && length <= end - pos);
+        if (op[0] == 0x05 || op[0] == 0x07) {
+            assert(length >= 13);
+            const size_t offset = (size_t)op[10] | (size_t)op[11] << 8;
+            const int expected = offset == modeOffset || (offset >= reductionsOffset && offset < reductionsEnd);
+            const int hasReset = (op[12] & 0x10) != 0;
+            assert(hasReset == expected);
+            resetQuestions += hasReset;
+        }
+        pos += length;
+    }
+    assert(resetQuestions == 1 + reductionsEnd - reductionsOffset);
 }
 
 static void BuildNativeS3Tables(void)
@@ -2561,6 +2655,8 @@ int main(void)
     TestBadgeColors();
     TestSetup();
     TestFirstBootUsesSavedPerSocketOffsets();
+    TestPartialSetupSaveNormalizesNvramRecord();
+    TestUndervoltQuestionsFlagResetRequired();
     TestSetupVccinDisplay();
     TestFivrFailureSurvivesUvApply();
     TestHiiForms();

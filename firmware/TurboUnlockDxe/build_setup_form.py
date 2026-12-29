@@ -45,16 +45,18 @@ def generate(output):
             strings.append(string)
         return strings.index(string) + 1
 
-    def question(offset, name, help_text):
-        return pack("HHHHHB", token(name), token(help_text), offset + 1, 1, offset, 0)
+    reset_required = 0x10  # EFI_IFR_FLAG_RESET_REQUIRED in the question header.
+
+    def question(offset, name, help_text, flags=0):
+        return pack("HHHHHB", token(name), token(help_text), offset + 1, 1, offset, flags)
 
     end = opcode(0x29)
 
     per_socket_condition = None
 
-    def one_of(offset, name, help_text, options, default, per_socket=None):
+    def one_of(offset, name, help_text, options, default, per_socket=None, flags=0):
         nonlocal per_socket_condition
-        data = opcode(0x05, question(offset, name, help_text) + pack("BBBB", 0x10, 0, max(v for v, _ in options), 0), True)
+        data = opcode(0x05, question(offset, name, help_text, flags) + pack("BBBB", 0x10, 0, max(v for v, _ in options), 0), True)
         for value, label in options:
             option = opcode(0x09, pack("HBBB", token(label), 0x10 if value == default else 0, 0, value))
             if value == per_socket:
@@ -84,14 +86,16 @@ def generate(output):
     def numeric2(offset, name, help_text, maximum, minimum=0):
         return opcode(0x07, question(offset, name, help_text) + pack("BHHH", 0x11, minimum, maximum, 1))
 
-    def reductions(offset, label):        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
-            "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.") +
+    def reductions(offset, label):
+        return b"".join(opcode(0x07, question(offset + i, f"{label} {domain} reduction (mV)",
+            "Enter a reduction in mV. 60 means -60 mV. Zero leaves the current offset unchanged.", reset_required) +
             pack("BBBB", 0x10, 0, limit, 1)) for i, (domain, limit) in enumerate(zip(("Core", "Cache"), limits)))
 
     def sa_row():
         limit = int(constants["SETUP_SA_LIMIT"])
         return opcode(0x07, question(6, "  System Agent reduction (mV)",
-            f"Enter a reduction in mV for the System Agent. {limit} means -{limit} mV, the maximum. Zero leaves it unchanged.") +
+            f"Enter a reduction in mV for the System Agent. {limit} means -{limit} mV, the maximum. Zero leaves it unchanged.",
+            reset_required) +
             pack("BBBB", 0x10, 0, limit, 1))
 
     title = token("TurboBoost Unlock")
@@ -121,7 +125,8 @@ def generate(output):
     forms += one_of(field["TurboBoostUnlock"], "TurboBoost Unlock", "Press F10 to save changes. Restart to apply them.", ((0, "Disabled"), (1, "Enabled")), 1)
     forms += show_if(field["TurboBoostUnlock"], 1)
     forms += one_of(field["Undervolt"], "Undervolt", "Use the BIOS image profile, disable offsets, or set Core and Cache for all CPUs or each CPU separately. Only the image profile can enable Bug FIVR.",
-                    ((0, "BIOS image profile"), (1, "Disabled"), (2, "All CPUs"), (3, "Per CPU")), 0, per_socket=3)
+                    ((0, "BIOS image profile"), (1, "Disabled"), (2, "All CPUs"), (3, "Per CPU")), 0,
+                    per_socket=3, flags=reset_required)
     forms += show_if(field["Undervolt"], 2) + reductions(field["AllReduction"], "  All CPUs") + sa_row() + end
     forms += show_if(field["Undervolt"], 3)
     slot_conditions = []
