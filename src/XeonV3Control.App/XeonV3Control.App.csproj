@@ -24,6 +24,8 @@
     <ReleaseMaximumExecutableMiB>384</ReleaseMaximumExecutableMiB>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- MRT must find the PRI even when the single-file executable is renamed. -->
+    <ProjectPriFileName>resources.pri</ProjectPriFileName>
     <!-- Windows 10 cannot resolve XBF files embedded as MRT EmbeddedData in the PRI. -->
     <DisableEmbeddedXbf>true</DisableEmbeddedXbf>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
