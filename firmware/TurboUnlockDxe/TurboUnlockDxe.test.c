@@ -1032,6 +1032,55 @@ static void TestSetup(void)
     mSetupSystem = NULL;
 }
 
+static void TestFirstBootUsesSavedPerSocketOffsets(void)
+{
+    static const struct {
+        uint8_t CacheReduction;
+        int ExpectedCache;
+        const char *ExpectedDiagnostic;
+    } cases[] = {
+        {90, -90, "Undervolt: 90/90"},
+        {0, -100, "Undervolt: 90/100"}
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        Reset(1);
+        EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
+        EFI_SYSTEM_TABLE system = {.RuntimeServices = &runtime};
+        HII_ROUTING routing = {.ConfigToBlock = TestConfigToBlock};
+        mSetupSystem = &system;
+        mRouting = &routing;
+        mSetupBootRead = 0;
+        mSetupCount = 1;
+        mSetupIds[0] = 0;
+        browserValues = mSetupDefaults;
+        browserValues.Values.Undervolt = UvPerSocket;
+        browserValues.Values.Socket[0][0] = 90;
+        browserValues.Values.Socket[0][1] = cases[i].CacheReduction;
+        CHAR16 config[192];
+        *Append(SetupConfigHeader(config), "&OFFSET=0&WIDTH=1&VALUE=00") = 0;
+        const CHAR16 *progress;
+        assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS);
+        assert(variablePresent && variableWrites == 1);
+        assert(savedSettings.Count == 1 && savedSettings.PackageIds[0] == 0);
+        SETUP_SETTINGS nvram = savedSettings;
+        mRouting = NULL;
+        mSetupSystem = NULL;
+        mSetupCount = 0;
+
+        Reset(1);
+        savedSettings = nvram;
+        useVariables = variablePresent = 1;
+        mUvConfig.Count = 1;
+        mUvConfig.Entries[0] = (UV_ENTRY){0, {-100, -100}, 0};
+        Boot(1);
+        assert(mSetupSource == SetupNvram && !mSetupSocketMismatch && variableReads == 1);
+        assert(cpus[0].Uv[0] == UvEncode(-90) && cpus[0].Uv[1] == UvEncode(cases[i].ExpectedCache));
+        assert(strcmp(output[7], cases[i].ExpectedDiagnostic) == 0);
+        mUvConfig.Count = 0;
+    }
+}
+
 static void BuildNativeS3Tables(void)
 {
     memset(nvs, 0, sizeof(*nvs));
@@ -2511,6 +2560,7 @@ int main(void)
     TestFailureSummary();
     TestBadgeColors();
     TestSetup();
+    TestFirstBootUsesSavedPerSocketOffsets();
     TestSetupVccinDisplay();
     TestFivrFailureSurvivesUvApply();
     TestHiiForms();
