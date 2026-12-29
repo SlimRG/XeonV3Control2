@@ -2,7 +2,7 @@
 #define TURBO_UNLOCK_SETUP_SETTINGS_H
 
 #include "SetupValues.h"
-#define TURBO_UNLOCK_VERSION "0.49"
+#define TURBO_UNLOCK_VERSION "0.50"
 #define TURBO_UNLOCK_BANNER "TurboBoost Unlock v" TURBO_UNLOCK_VERSION " by SlimRG"
 
 // Separate, versioned image defaults. Keep the existing NVRAM layout and precedence.

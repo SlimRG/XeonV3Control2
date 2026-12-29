@@ -273,4 +273,16 @@ public sealed class UndervoltProfileTests
         Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(ffs, CancellationToken.None, out _));
         Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(ffs, CancellationToken.None));
     }
+
+    [TestMethod]
+    public void Version49ImageRetainsItsProfileForUpgrade()
+    {
+        byte[] original = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "v049", "XeonV3TurboUnlock.v049.ffs"));
+        UndervoltProfile profile = UndervoltProfile.Create([new(0, -90, -90)]);
+        byte[] configured = UndervoltFfsProfile.Customize(original, profile, CancellationToken.None);
+
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(configured, CancellationToken.None, out var decoded));
+        Assert.AreEqual(profile, decoded);
+        Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(configured, CancellationToken.None));
+    }
 }
