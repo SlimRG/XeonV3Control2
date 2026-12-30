@@ -6,6 +6,15 @@ namespace XeonV3Control.Tests;
 public sealed class ReleaseConfigurationTests
 {
     [TestMethod]
+    public void SingleFileReleaseUsesAResourceIndexIndependentOfExecutableName()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
+        XDocument project = XDocument.Load(path);
+
+        Assert.AreEqual("resources.pri", project.Descendants("ProjectPriFileName").Single().Value);
+    }
+
+    [TestMethod]
     public void PortableReleaseRemainsCompressedAndSizeGuarded()
     {
         string projectPath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
@@ -35,6 +44,16 @@ public sealed class ReleaseConfigurationTests
         StringAssert.Contains(buildScript, "Release executable exceeds configured size limit");
         StringAssert.Contains(buildScript, "Release size:");
         StringAssert.Contains(buildScript, "Get-FileHash -LiteralPath $publishedExecutable -Algorithm SHA256");
+    }
+
+    [TestMethod]
+    public void WindowsRuntimeMinimumIs1809()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "XeonV3Control.App.csproj");
+        XDocument project = XDocument.Load(path);
+
+        Assert.AreEqual("10.0.17763.0", project.Descendants("TargetPlatformMinVersion").Single().Value);
+        Assert.AreEqual("10.0.17763.0", project.Descendants("SupportedOSPlatformVersion").Single().Value);
     }
 
     [TestMethod]

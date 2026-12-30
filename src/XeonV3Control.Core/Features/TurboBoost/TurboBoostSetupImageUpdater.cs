@@ -2,6 +2,14 @@ using System.Security.Cryptography;
 
 namespace XeonV3Control.Core;
 
+public readonly record struct TurboPowerLimits(int Pl1Watts, int Pl2Watts)
+{
+    public const int MaximumWatts = 4095;
+
+    public bool IsValid => Pl1Watts is >= 0 and <= MaximumWatts && Pl2Watts is >= 0 and <= MaximumWatts &&
+        (Pl1Watts == 0 || Pl2Watts == 0 || Pl1Watts <= Pl2Watts);
+}
+
 public sealed record TurboBoostSetupPlan(
     string SourceImageSha256,
     int CpuPatchCount,
@@ -29,6 +37,34 @@ public sealed record TurboBoostSetupPlan(
 /// </summary>
 public static class TurboBoostSetupImageUpdater
 {
+    /// <summary>Updates only the verified AMI power limits in a new BIOS image.</summary>
+    public static async Task<BiosImage> ApplyPowerLimitsFileAsync(
+        string sourcePath, string destinationPath, string expectedSourceSha256, TurboPowerLimits limits,
+        CancellationToken token = default)
+    {
+        string destination = Path.GetFullPath(destinationPath);
+        byte[] source = await FirmwareMutationFileIo.ReadImageAsync(sourcePath, token);
+        FirmwareMutationFileIo.VerifySha256(source, expectedSourceSha256, TurboCheckDriverReason.SourceChanged);
+        BiosImage image = BiosImageLoader.Analyze(source, cancellationToken: token);
+        BiosImageLoader.EnsureValidBiosImage(image);
+        if (!HasCompleteAnalysis(image)) throw new InvalidDataException(TurboCheckDriverReason.Incomplete);
+        if (image.CStateDefaults != TurboBoostCStateDefaults.Configured)
+            throw new InvalidDataException(TurboBoostUnlockImageUpdater.PreparationRequired);
+
+        TurboPowerLimits existing = image.SetupPowerLimits ?? throw new InvalidDataException(OperationError.TurboPowerLimitsUnsupported);
+        byte[] output = AmiCStateDefaultsEditor.ApplyPowerLimits(source, image, limits, token);
+        BiosImage verified = BiosImageLoader.Analyze(output, cancellationToken: token);
+        ValidatePreparationStage(source, image, output, verified);
+        var expected = new TurboPowerLimits(
+            limits.Pl1Watts == 0 ? existing.Pl1Watts : limits.Pl1Watts,
+            limits.Pl2Watts == 0 ? existing.Pl2Watts : limits.Pl2Watts);
+        if (verified.SetupPowerLimits != expected || verified.CStateDefaults != image.CStateDefaults)
+            throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
+
+        await FirmwareMutationFileIo.WriteNewVerifiedImageAsync(destination, output, token);
+        return verified with { FilePath = destination };
+    }
+
     public static bool IsPrepared(BiosImage image) => HasCompleteAnalysis(image) &&
         !image.TurboBoostUnlock.HasXeonE5V3CpuPatch &&
         image.NestedTurboDxe is not { Unlock.HasXeonE5V3CpuPatch: true } &&

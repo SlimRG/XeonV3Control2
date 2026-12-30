@@ -41,15 +41,26 @@ $cultures = @(Get-ChildItem -LiteralPath $localizationPath -Filter '*.json' -Fil
 if ($cultures.Count -eq 0) { throw 'No localization resources were found.' }
 
 [int]$timeoutMilliseconds = $TimeoutSeconds * 1000
+$cases = @($cultures | ForEach-Object { @{ Culture = $_; Rename = $false } })
+$cases += @{ Culture = $cultures[0]; Rename = $true }
 $index = 0
-foreach ($culture in $cultures) {
+foreach ($case in $cases) {
     $index++
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    Write-Host "[UI $index/$($cultures.Count)] START $culture | limit ${TimeoutSeconds}s"
+    $culture = $case.Culture
     $output = Join-Path $root ("artifacts\ui-$culture-" + [Guid]::NewGuid().ToString('N'))
-    $startInfo = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $candidate = $Executable
+    if ($case.Rename) {
+        $renamedDirectory = New-Item -ItemType Directory -Path (Join-Path $output 'renamed') -Force
+        $filename = [IO.Path]::GetFileNameWithoutExtension($Executable) + ' (1).exe'
+        $candidate = Join-Path $renamedDirectory.FullName $filename
+        Copy-Item -LiteralPath $Executable -Destination $candidate
+    }
+    $scenario = "$culture / $([IO.Path]::GetFileName($candidate))"
+    Write-Host "[UI $index/$($cases.Count)] START $scenario | limit ${TimeoutSeconds}s"
+    $startInfo = [Diagnostics.ProcessStartInfo]::new($candidate)
     $startInfo.UseShellExecute = $false
-    $startInfo.WorkingDirectory = Split-Path -Parent $Executable
+    $startInfo.WorkingDirectory = Split-Path -Parent $candidate
     $startInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     foreach ($argument in @($uiSmokeSwitch, $output, $culture, $Image)) {
         $startInfo.ArgumentList.Add($argument)
@@ -64,31 +75,32 @@ foreach ($culture in $cultures) {
         if ($null -ne $cause) {
             $code = $cause.NativeErrorCode
             if ($code -eq 740) { throw 'UI launch failed: Win32 740 (elevation required). Use the UAC-enabled updater.' }
-            throw "UI launch failed: culture=$culture; Win32=$code; executable=$Executable; message=$($cause.Message)"
+            throw "UI launch failed: culture=$culture; Win32=$code; executable=$candidate; message=$($cause.Message)"
         }
         throw
     }
-    if ($null -eq $process) { throw "UI process could not be started: $culture" }
+    if ($null -eq $process) { throw "UI process could not be started: $scenario" }
     try {
         while (-not $process.HasExited) {
             $remaining = [Math]::Max(0, $timeoutMilliseconds - $timer.ElapsedMilliseconds)
             if ($remaining -eq 0) {
                 if (-not $process.HasExited) { $process.Kill($true); [void]$process.WaitForExit(15000) }
-                throw "UI timeout: $culture after ${TimeoutSeconds}s"
+                throw "UI timeout: $scenario after ${TimeoutSeconds}s"
             }
             if (-not $process.WaitForExit([int][Math]::Min(10000, $remaining))) {
-                Write-Host ("[UI {0}/{1}] RUNNING {2} | elapsed {3:N0}s / {4}s | PID {5}" -f $index, $cultures.Count, $culture, $timer.Elapsed.TotalSeconds, $TimeoutSeconds, $process.Id)
+                Write-Host ("[UI {0}/{1}] RUNNING {2} | elapsed {3:N0}s / {4}s | PID {5}" -f $index, $cases.Count, $scenario, $timer.Elapsed.TotalSeconds, $TimeoutSeconds, $process.Id)
             }
         }
 
-        if ($process.ExitCode -ne 0) { throw "UI process failed: $culture, exit $($process.ExitCode)" }
+        if ($process.ExitCode -ne 0) { throw "UI process failed: $scenario, exit $($process.ExitCode)" }
         $result = Join-Path $output 'result.txt'
-        if (-not (Test-Path -LiteralPath $result)) { throw "UI startup failure: $culture, exit $($process.ExitCode)" }
+        if (-not (Test-Path -LiteralPath $result)) { throw "UI startup failure: $scenario, exit $($process.ExitCode)" }
         $content = Get-Content -LiteralPath $result -Raw
         if ($content -notlike 'PASS *') { throw $content }
-        Write-Host ("[UI {0}/{1}] {2} | elapsed {3:N1}s : {4}" -f $index, $cultures.Count, $content, $timer.Elapsed.TotalSeconds, $output)
+        Write-Host ("[UI {0}/{1}] {2} | elapsed {3:N1}s : {4}" -f $index, $cases.Count, $content, $timer.Elapsed.TotalSeconds, $output)
     }
     finally {
         $process.Dispose()
+        if ($case.Rename) { Remove-Item -LiteralPath $candidate -ErrorAction SilentlyContinue }
     }
 }

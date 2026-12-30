@@ -32,6 +32,7 @@ public static class X99Platform
     public const uint WellsburgLpcDeviceId8D40 = 0x8D408086u;
     public const uint WellsburgLpcDeviceId8D44 = 0x8D448086u;
     public const uint WellsburgLpcDeviceId8D47 = 0x8D478086u;
+    public const uint B85LpcDeviceId8C50 = 0x8C508086u;
     public const uint RcbaEnableFlag = 1u;
     public const uint RcbaAddressMask = 0xFFFFC000u;
     public const uint SpiBarOffsetFromRcba = 0x3800u;
@@ -42,6 +43,9 @@ public static class X99Platform
         WellsburgLpcDeviceId8D40 or
         WellsburgLpcDeviceId8D44 or
         WellsburgLpcDeviceId8D47;
+
+    public static bool IsSpiDumpLpcDeviceId(uint vendorDeviceId) =>
+        IsSupportedLpcDeviceId(vendorDeviceId) || vendorDeviceId == B85LpcDeviceId8C50;
 
     /// <summary>Wellsburg/C610 SMBus host controller (PCI 0:31.3) constants.</summary>
     public static class Smbus
@@ -126,6 +130,12 @@ public static class X99Platform
         // Direct flashing permits FCYCLE=3 only after HSFS.BERASE is preflighted as 4 KiB.
         public const uint ProgramCycleCommand = ((TransferBytes - 1u) << 8) | (2u << 1) | 1u;
         public const uint Erase4KCycleCommand = (3u << 1) | 1u;
+
+        public static bool AllowsReadCycleWrite(int offset, int width, uint value, bool hasPendingAddress) =>
+            (offset == HardwareStatusRegister && width == WordWidth && (value & ~CompletionStatusWriteOneToClear) == 0) ||
+            (offset == FlashAddressRegister && width == DwordWidth &&
+             value <= MaximumHardwareSequenceAddressExclusive - TransferBytes && value % TransferBytes == 0) ||
+            (offset == HardwareControlRegister && width == WordWidth && value == ReadCycleCommand && hasPendingAddress);
         public const int ProgressReportIntervalBytes = 64 * 1024;
         public static readonly TimeSpan ReadCycleTimeout = TimeSpan.FromSeconds(1);
 

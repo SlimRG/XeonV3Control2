@@ -47,6 +47,7 @@ public sealed record BiosImage(string FilePath, long Size, string Sha256, ImageK
     public TurboBoostUnlockReport? NestedTurboBoostUnlock => NestedTurboDxe?.Unlock;
 
     public TurboBoostCStateDefaults CStateDefaults { get; init; }
+    public TurboPowerLimits? SetupPowerLimits { get; init; }
 
     /// <summary>The board does not expose the C2 package C-state option, so that setting was skipped.</summary>
     public bool PackageCStateSkipped { get; init; }
@@ -380,11 +381,12 @@ public static class BiosImageLoader
 
         LzmaFirmwareVolume.TryOpen(data, image, cancellationToken, out var nestedVolume);
         TurboBoostCStateDefaults cstate = AmiCStateDefaultsEditor.Inspect(
-            data, image, cancellationToken, out bool packageCStateSkipped, nestedVolume);
+            data, image, cancellationToken, out bool packageCStateSkipped, out TurboPowerLimits? powerLimits, nestedVolume);
         image = image with
         {
             NestedTurboDxe = nestedVolume is null ? null : NestedTurboDxe.Inspect(nestedVolume, cancellationToken),
             CStateDefaults = cstate,
+            SetupPowerLimits = powerLimits,
             PackageCStateSkipped = packageCStateSkipped
         };
         image = image with

@@ -102,7 +102,7 @@ public sealed class TurboCheckDriverTests
                 driver.FileGuid == TurboBoostUnlockImageUpdater.FileGuid);
             Assert.AreEqual(UnlockResourceSha256("XeonV3TurboUnlock.ffs"), module.Sha256);
             Assert.AreEqual("SlimRG TurboBoost Unlock", module.Name);
-            Assert.AreEqual("0.49", module.Version);
+            Assert.AreEqual("0.51", module.Version);
             UefiDriverInfo check = unlocked.UefiDrivers.Drivers.Single(driver =>
                 driver.FileGuid == TurboCheckDriverImageUpdater.FileGuid);
             Assert.AreEqual(check.VolumeOffset, module.VolumeOffset);
@@ -624,6 +624,50 @@ public sealed class TurboCheckDriverTests
     private static readonly Guid NvarStoreFile = new("cef5b9a3-476d-497f-9fdc-e98143e0422c");
     private static readonly Guid AmiDefaults = new("4599d26f-1a11-49b8-b91f-858745cff824");
     private static readonly Guid IntelSetupGuid = new("EC87D643-EBA4-4BB5-A1E5-3F3E36B20DA9");
+
+    [TestMethod]
+    public async Task PowerLimitsEditPreparedImageAndPreserveTheOtherLimitAndFirmware()
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage image = BiosImageLoader.Analyze(source);
+        byte[] prepared = AmiCStateDefaultsEditor.Apply(source, image, default);
+        BiosImage preparedImage = BiosImageLoader.Analyze(prepared);
+        Assert.AreEqual(new TurboPowerLimits(250, 300), preparedImage.SetupPowerLimits);
+
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string input = Path.Combine(directory, "prepared.bin");
+            string output = Path.Combine(directory, "limits.bin");
+            await File.WriteAllBytesAsync(input, prepared);
+            var invalid = await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                TurboBoostSetupImageUpdater.ApplyPowerLimitsFileAsync(input, output, preparedImage.Sha256, new(320, 0)));
+            Assert.AreEqual(OperationError.TurboPowerLimitsInvalid, invalid.Message);
+            Assert.IsFalse(File.Exists(output));
+
+            BiosImage result = await TurboBoostSetupImageUpdater.ApplyPowerLimitsFileAsync(
+                input, output, preparedImage.Sha256, new(120, 0));
+            Assert.AreEqual(new TurboPowerLimits(120, 300), result.SetupPowerLimits);
+            Assert.AreEqual(preparedImage.CStateDefaults, result.CStateDefaults);
+            CollectionAssert.AreEqual(prepared, await File.ReadAllBytesAsync(input));
+            byte[] updated = await File.ReadAllBytesAsync(output);
+            Assert.AreEqual(prepared.Length, updated.Length);
+            var stores = IntelSetupRanges(prepared, preparedImage);
+            Assert.IsTrue(stores.Count > 0);
+            for (int offset = 0; offset < updated.Length; offset++)
+            {
+                if (prepared[offset] != updated[offset])
+                    Assert.IsTrue(stores.Any(store => offset >= store.Start && offset < store.Start + store.Length),
+                        $"Change outside IntelSetup at 0x{offset:X}.");
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 
     private static List<(int Start, int Length)> IntelSetupRanges(ReadOnlySpan<byte> image, BiosImage bios)
     {

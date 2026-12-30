@@ -100,6 +100,67 @@ public sealed partial class MainWindow
         }
     }
 
+    private void ShowTurboPowerLimits(BiosImage image)
+    {
+        StackPanel card = Card(TurboSettings, text["TurboPowerLimitsTitle"]);
+        if (image.SetupPowerLimits is not { } current)
+        {
+            card.Children.Add(Label(text[OperationError.TurboPowerLimitsUnsupported]));
+            return;
+        }
+        if (image.CStateDefaults != TurboBoostCStateDefaults.Configured)
+        {
+            card.Children.Add(Label(text["TurboPowerLimitsPrepare"]));
+            return;
+        }
+
+        card.Children.Add(Label(text["TurboPowerLimitsEditHelp"]));
+        var fields = new Grid();
+        NumberBox pl1 = PowerLimitBox(text["TurboPowerLimitPl1"], current.Pl1Watts);
+        NumberBox pl2 = PowerLimitBox(text["TurboPowerLimitPl2"], current.Pl2Watts);
+        fields.Children.Add(pl1);
+        fields.Children.Add(pl2);
+        UseResponsiveCards(fields, UiResources.Get<double>(UiResourceKeys.LayoutFormFieldMinWidth), maxColumns: 2);
+        card.Children.Add(fields);
+
+        var apply = new Button
+        {
+            Content = text["TurboPowerLimitsApply"], HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = false
+        };
+        TurboPowerLimits ReadLimits() => new(ReadPowerLimit(pl1), ReadPowerLimit(pl2));
+        bool CanApply(TurboPowerLimits limits) => limits.IsValid &&
+            (limits.Pl1Watts != 0 && limits.Pl1Watts != current.Pl1Watts ||
+             limits.Pl2Watts != 0 && limits.Pl2Watts != current.Pl2Watts) &&
+            new TurboPowerLimits(limits.Pl1Watts == 0 ? current.Pl1Watts : limits.Pl1Watts,
+                limits.Pl2Watts == 0 ? current.Pl2Watts : limits.Pl2Watts).IsValid;
+        pl1.ValueChanged += (_, _) => apply.IsEnabled = CanApply(ReadLimits());
+        pl2.ValueChanged += (_, _) => apply.IsEnabled = CanApply(ReadLimits());
+        apply.Click += async (_, _) =>
+        {
+            TurboPowerLimits limits = ReadLimits();
+            if (operation is not null || !ReferenceEquals(activeImage, image) || !CanApply(limits)) return;
+            await RunOperation(async token =>
+            {
+                string destination = temporary.NewBiosPath(TemporaryBiosArtifact.TurboBoostPrepared);
+                BiosImage updated = await Task.Run(() => TurboBoostSetupImageUpdater.ApplyPowerLimitsFileAsync(
+                    image.FilePath, destination, image.Sha256, limits, token), token);
+                ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+                TurboTabs.SelectedItem = TurboSettingsTab;
+                SetNotice(TurboBoostNoticeBar, text["Completed"], text["TurboPowerLimitsApplied"], InfoBarSeverity.Success);
+            }, UiOperationKind.PreparingTurboBoost);
+        };
+        card.Children.Add(apply);
+
+        static NumberBox PowerLimitBox(string label, int watts) => new()
+        {
+            Header = label, Minimum = 0, Maximum = TurboPowerLimits.MaximumWatts, Value = watts,
+            SmallChange = 1, LargeChange = 10, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+
+        static int ReadPowerLimit(NumberBox box) => box.Value is >= 0 and <= TurboPowerLimits.MaximumWatts &&
+            box.Value == Math.Truncate(box.Value) ? (int)box.Value : -1;
+    }
+
     private static TurboBoostUnlockStatus GetTurboBoostImageStatus(BiosImage image)
     {
         TurboBoostUnlockReport? nested = image.NestedTurboBoostUnlock;

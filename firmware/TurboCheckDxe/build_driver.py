@@ -66,15 +66,15 @@ class Driver:
 
 DRIVERS = {
     "smartfan": Driver("SmartFanDxe", "SmartFanEntry", uuid.UUID("42042da8-755b-4fb6-8f18-1202eb58f9ab"),
-                       "SmartFan/XeonV3SmartFan.ffs", "XeonV3 SmartFan S3", "1.1",
+                       "SmartFan/XeonV3SmartFan.ffs", "XeonV3 SmartFan S3", "1.2",
                        (uuid.UUID("e857caf6-c046-45dc-be3f-ee0765fba887"),), ("-Os",), outer_metadata=True),
     "check": Driver("TurboCheckDxe", "TurboCheckEntry", FILE_GUID, "TurboCheck/XeonV3TurboCheck.ffs",
-                    "XeonV3 Turbo Check", "1.0", (VARIABLE_ARCH_GUID, VARIABLE_WRITE_ARCH_GUID)),
+                    "XeonV3 Turbo Check", "1.1", (VARIABLE_ARCH_GUID, VARIABLE_WRITE_ARCH_GUID)),
     "unlock": Driver("TurboUnlockDxe", "TurboUnlockEntry", UNLOCK_GUID, "TurboUnlock/XeonV3TurboUnlock.ffs",
-                     "SlimRG TurboBoost Unlock", "0.49", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
+                     "SlimRG TurboBoost Unlock", "0.51", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
     # Debugging aid; its FFS stays outside the application resources.
     "postlog": Driver("PostCodeLog", "PostCodeLogEntry", uuid.UUID("7b3c2f10-5a4d-4e2b-8c1f-6d9a0e4b7c35"),
-                      None, "XeonV3 Post Code Log", "1.0", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),
+                      None, "XeonV3 Post Code Log", "1.1", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),
 }
 
 

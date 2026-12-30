@@ -154,9 +154,15 @@ internal static class AppLog
             .Append("Runtime: .NET ").AppendLine(Environment.Version.ToString())
             .Append("OS: ").AppendLine(RuntimeInformation.OSDescription)
             .Append("Architecture: ").AppendLine(RuntimeInformation.ProcessArchitecture.ToString())
-            .Append("Process ID: ").AppendLine(Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
-            .AppendLine()
-            .AppendLine(exception.ToString());
+            .Append("Process ID: ").AppendLine(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+
+        string? executableName = Path.GetFileName(Environment.ProcessPath);
+        if (!string.IsNullOrEmpty(executableName))
+        {
+            builder.Append("Executable: ").AppendLine(executableName);
+        }
+
+        builder.AppendLine().AppendLine(exception.ToString());
 
         AppendExceptionData(builder, exception);
         return builder.ToString();

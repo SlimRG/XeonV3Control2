@@ -30,6 +30,10 @@ Officially supported platform: **LGA2011-3 / X99** (Haswell-E/Broadwell-E, C610/
 
 ## Quick start
 
+The minimum OS build is Windows 10 1809 x64 (17763). For 1809, .NET 10 and Windows
+App SDK support applies to Windows 10 Enterprise LTSC 2019. Hardware driver compatibility
+depends on the Windows configuration and board. See the [Windows compatibility matrix](docs/WINDOWS-COMPATIBILITY.md).
+
 1. Get `publish\XeonV3Control2.exe` (or build it — see below).
 2. Run elevated: the SPI hardware path uses a kernel driver; file analysis alone does not.
 3. Open a BIOS image, manufacturer package or archive — or read the live SPI flash.

@@ -1417,8 +1417,6 @@ public sealed class UiSourceContractTests
     {
         string project = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "XeonV3Control.App.csproj"));
-        StringAssert.Contains(project, "<TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>");
-        StringAssert.Contains(project, "<SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>");
         StringAssert.Contains(project, "<DisableEmbeddedXbf>true</DisableEmbeddedXbf>");
         StringAssert.Contains(project, "BeforeTargets=\"_ComputeFilesToBundle\"");
         StringAssert.Contains(project, "Include=\"@(ProcessedXamlFiles)\"");

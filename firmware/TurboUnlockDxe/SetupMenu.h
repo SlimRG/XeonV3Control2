@@ -208,8 +208,8 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
     size_t size = sizeof(settings);
     EFI_STATUS status = mRouting->ConfigToBlock(mRouting, configuration, (uint8_t *)&settings, &size, progress);
     if (EFI_ERROR(status)) return status;
-    if (*progress == NULL || **progress != 0 || !SetupValuesValid(&settings.Values) ||
-        (settings.Values.Undervolt == UvPerSocket && mSetupCount == 0)) {
+    if (*progress == NULL || **progress != 0 ||
+        (settings.Values.Undervolt == UvPerSocket && (mSetupCount == 0 || mSetupCount > SETUP_SOCKET_LIMIT))) {
         *progress = suffix;
         return EFI_INVALID_PARAMETER;
     }
@@ -223,12 +223,20 @@ static EFI_STATUS EFIAPI SetupRoute(HII_ACCESS *access, const CHAR16 *configurat
         settings.Vccin[1] = (uint8_t)(setpoint >> 8);
     }
 
+    /* HII may update only the edited fields. Regenerate the metadata for the
+       current layout and mode instead of persisting metadata from the old record. */
+    settings.Version = mSetupDefaults.Version;
+    settings.Count = settings.Values.Undervolt == UvPerSocket ? (uint8_t)mSetupCount : 0;
+    for (size_t i = 0; i < sizeof(settings.Reserved); ++i) settings.Reserved[i] = 0;
+    for (size_t i = 0; i < SETUP_SOCKET_LIMIT; ++i)
+        settings.PackageIds[i] = i < settings.Count ? mSetupIds[i] : 0;
+    if (!SetupSettingsValid(&settings, sizeof(settings), SETUP_ATTRIBUTES)) {
+        *progress = suffix;
+        return EFI_INVALID_PARAMETER;
+    }
+
     SetupReadBoot(mSetupSystem);
     EFI_RUNTIME_SERVICES *runtime = mSetupSystem->RuntimeServices;
-    if (settings.Values.Undervolt == UvPerSocket) {
-        settings.Count = (uint8_t)mSetupCount;
-        for (size_t i = 0; i < mSetupCount; ++i) settings.PackageIds[i] = mSetupIds[i];
-    }
     status = runtime->SetVariable(mSetupName, &mSetupGuid, SETUP_ATTRIBUTES, sizeof(settings), &settings);
     if (EFI_ERROR(status)) *progress = configuration;
     else SetupReadMenu(&settings);

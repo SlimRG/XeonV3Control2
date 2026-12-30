@@ -30,6 +30,17 @@ public sealed class StartupContractTests
         StringAssert.Contains(source, "ApartmentState.STA");
     }
 
+    [TestMethod]
+    public void StartupReportIdentifiesTheExecutableByFileName()
+    {
+        string path = RepositoryTestFiles.Find("src", "XeonV3Control.App", "Diagnostics", "AppLog.cs");
+        string source = File.ReadAllText(path);
+
+        StringAssert.Contains(source, "string? executableName = Path.GetFileName(Environment.ProcessPath);");
+        StringAssert.Contains(source, "if (!string.IsNullOrEmpty(executableName))");
+        StringAssert.Contains(source, "builder.Append(\"Executable: \").AppendLine(executableName);");
+    }
+
     private static int CountOccurrences(string source, string value)
     {
         int count = 0;

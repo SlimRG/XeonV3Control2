@@ -43,6 +43,8 @@ public static class OperationError
     public const string TurboBoostBenchmarkInvalid = nameof(TurboBoostBenchmarkInvalid);
     public const string TurboCheckDriverUnsafeVersion = nameof(TurboCheckDriverUnsafeVersion);
     public const string TurboBoostCStateUnsupported = nameof(TurboBoostCStateUnsupported);
+    public const string TurboPowerLimitsUnsupported = nameof(TurboPowerLimitsUnsupported);
+    public const string TurboPowerLimitsInvalid = nameof(TurboPowerLimitsInvalid);
     public const string TurboBoostCStateOutputInvalid = nameof(TurboBoostCStateOutputInvalid);
     public const string PersonalizationUnsupported = nameof(PersonalizationUnsupported);
     public const string PersonalizationSourceChanged = nameof(PersonalizationSourceChanged);

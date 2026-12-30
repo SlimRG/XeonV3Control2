@@ -7,6 +7,17 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    private void CheckTurboPowerLimitControls(TurboPowerLimits limits)
+    {
+        NumberBox[] boxes = TurboTabElements().OfType<NumberBox>().ToArray();
+        NumberBox pl1 = boxes.Single(box => Equals(box.Header, text["TurboPowerLimitPl1"]));
+        NumberBox pl2 = boxes.Single(box => Equals(box.Header, text["TurboPowerLimitPl2"]));
+        Button apply = TurboTabElements().OfType<Button>()
+            .Single(button => Equals(button.Content, text["TurboPowerLimitsApply"]));
+        if (pl1.Value != limits.Pl1Watts || pl2.Value != limits.Pl2Watts || apply.IsEnabled)
+            throw new IOException("The PL1 and PL2 controls must show the opened image defaults.");
+    }
+
     private IEnumerable<FrameworkElement> TurboTabElements()
     {
         // Collapsed disclosures and inactive tabs are absent from the visual tree.
@@ -108,6 +119,9 @@ public sealed partial class MainWindow
             "TurboBenchmarkRamLatency", "TurboBenchmarkGame"];
         if (measurements.Any(key => !benchmarkLabels.Contains(text[key])))
             throw new IOException("TurboBoost benchmark rows are incomplete.");
+        if (!TurboTabElements().OfType<TextBlock>().Any(label =>
+                label.Name == "TurboTelemetry" && label.Text.Contains(text["TurboPowerLimitsHelp"], StringComparison.Ordinal)))
+            throw new IOException("TurboBoost telemetry must explain PL1 and PL2.");
         TurboTabs.SelectedItem = TurboOverviewTab;
     }
 }

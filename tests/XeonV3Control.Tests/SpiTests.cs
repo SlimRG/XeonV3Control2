@@ -9,6 +9,57 @@ namespace XeonV3Control.Tests;
 public sealed class SpiTests
 {
     [TestMethod]
+    [DataRow(0x3F, true)]
+    [DataRow(0x4F, true)]
+    [DataRow(0x55, false)]
+    public void SpiHostCpuModelRecognizesHaswellAndBroadwell(int model, bool supported)
+    {
+        Assert.AreEqual(supported, X99Platform.IsSupportedCpuModel(model));
+    }
+
+    [TestMethod]
+    [DataRow(0x8D408086u, true)]
+    [DataRow(0x8D448086u, true)]
+    [DataRow(0x8D478086u, true)]
+    [DataRow(0x8CC48086u, false)]
+    [DataRow(0x8D401234u, false)]
+    [DataRow(uint.MaxValue, false)]
+    public void SpiHostLpcCheckRequiresExactWellsburgVendorAndDevice(uint id, bool supported)
+    {
+        Assert.AreEqual(supported, X99Platform.IsSupportedLpcDeviceId(id));
+    }
+
+    [TestMethod]
+    [DataRow(0x8C508086u, true, false)] // B85 is supported only for dumps.
+    [DataRow(0x8D448086u, true, true)]
+    [DataRow(0x8C501234u, false, false)]
+    [DataRow(0x8C4C8086u, false, false)]
+    public void SpiDumpAllowsExactB85WithoutExtendingTheWriter(uint id, bool dump, bool write)
+    {
+        Assert.AreEqual(dump, X99Platform.IsSpiDumpLpcDeviceId(id));
+        Assert.AreEqual(write, X99Platform.IsSupportedLpcDeviceId(id));
+    }
+
+    [TestMethod]
+    [DataRow(0x04, 2, 0x07u, false, true)]
+    [DataRow(0x04, 2, 0x8007u, false, false)]
+    [DataRow(0x08, 4, 0x1000u, false, true)]
+    [DataRow(0x08, 4, 0x1001u, false, false)]
+    [DataRow(0x08, 4, 0x02000000u, false, false)]
+    [DataRow(0x06, 2, X99Platform.Spi.ReadCycleCommand, true, true)]
+    [DataRow(0x06, 2, X99Platform.Spi.ReadCycleCommand, false, false)]
+    [DataRow(0x06, 2, X99Platform.Spi.ProgramCycleCommand, true, false)]
+    [DataRow(0x06, 2, X99Platform.Spi.Erase4KCycleCommand, true, false)]
+    [DataRow(0x10, 4, 0u, true, false)]
+    [DataRow(0x50, 4, 0u, true, false)]
+    [DataRow(0x74, 4, 0u, true, false)]
+    public void SpiDumpCanOnlyWriteRegistersNeededForReadCycles(
+        int offset, int width, uint value, bool hasPendingAddress, bool expected)
+    {
+        Assert.AreEqual(expected, X99Platform.Spi.AllowsReadCycleWrite(offset, width, value, hasPendingAddress));
+    }
+
+    [TestMethod]
     public void ReadsCompleteSpiWhenAllMappedRegionsAreReadable()
     {
         var fake = new Registers();
