@@ -117,7 +117,7 @@ public sealed partial class MainWindow
                     {
                         try
                         {
-                            using ThrottleStopDriver driver = ThrottleStopDriver.Open(cancellationToken: sampleCts.Token);
+                            using ThrottleStopDriver driver = ThrottleStopDriver.OpenForSpiDump(sampleCts.Token);
                             var reader = new CpuTelemetryReader(driver);
                             string last = string.Empty;
                             while (!sampleCts.IsCancellationRequested)

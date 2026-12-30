@@ -30,7 +30,6 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? operation;
     private UiOperationKind? currentOperationKind;
     private BiosImage? activeImage;
-    private IntelEngineFirmwareReport? originalEngineReport;
     private Func<WindowsTpmReport> windowsTpmStatusProvider = WindowsTpmReader.Check;
     private Func<BitLockerProtectionStatus> bitLockerStatusProvider = BitLockerReader.Check;
     private int tpmSystemStatusRevision;
@@ -96,8 +95,7 @@ public sealed partial class MainWindow : Window
         MeasuringTurboBoostComparison,
         TuningUndervolt,
         UpdatingTurboCheckDriver,
-        SavingImage,
-        FlashingImage
+        SavingImage
     }
 
 
@@ -1765,7 +1763,6 @@ public sealed partial class MainWindow : Window
     private void ResetActiveImageState()
     {
         activeImage = null;
-        originalEngineReport = null;
         activeSource = null;
         activeOriginalSource = null;
         activeDumpRegions = [];
@@ -2433,7 +2430,7 @@ public sealed partial class MainWindow : Window
         StatusHost.Visibility = Visibility.Visible;
         BusyPanel.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = operationKind is not (
-            UiOperationKind.Dumping or UiOperationKind.FlashingImage or
+            UiOperationKind.Dumping or
             UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
@@ -2559,7 +2556,7 @@ public sealed partial class MainWindow : Window
             SetNotice(RamNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind is UiOperationKind.SavingImage or UiOperationKind.FlashingImage)
+        if (operationKind is UiOperationKind.SavingImage)
         {
             SetNotice(SaveNoticeBar, title, message, severity);
             return;
@@ -2600,7 +2597,6 @@ public sealed partial class MainWindow : Window
         if (source != ImageSourceKind.UpdatedImage)
         {
             activeOriginalSource = source;
-            originalEngineReport = image.IntelEngineFirmware;
         }
         activeDumpRegions = source == ImageSourceKind.UpdatedImage
             ? previousDumpRegions

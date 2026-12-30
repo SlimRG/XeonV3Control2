@@ -9,8 +9,8 @@ WinUI 3 (Windows App SDK) and the pinned ThrottleStop kernel driver are bundled 
 - **Mutate** — TurboBoost Unlock (Haswell-E/EP CPU patch `6F 06F2`), adaptive undervolt
   (IA Core / CLR Cache / System Agent), S3 resume preparation, Secure Boot repair,
   C-state defaults, startup beeper, foreign-unlock cleanup, ReBAR.
-- **Flash** — direct SPI writes limited to the BIOS region (or the exact descriptor-defined
-  Engine region), fail-closed preflight, per-erase re-verification and final SHA-256 check.
+- **Save** — write the verified BIOS image to a file. The desktop app reads SPI and applies
+  firmware changes to image files.
 
 Officially supported platform: **LGA2011-3 / X99** (Haswell-E/Broadwell-E, C610/X99 PCH
 `8086:8D40/8D44/8D47`). Other boards may analyze, but compatibility is not guaranteed.
@@ -22,7 +22,7 @@ Officially supported platform: **LGA2011-3 / X99** (Haswell-E/Broadwell-E, C610/
 
 | Where | What |
 | --- | --- |
-| **[Wiki](https://github.com/SlimRG/XeonV3Control2/wiki)** | User documentation: application guide, BIOS sources, Secure Boot, UEFI drivers, TurboBoost Unlock, undervolt, flashing, validation, power setup, personalization, performance measurement |
+| **[Wiki](https://github.com/SlimRG/XeonV3Control2/wiki)** | User documentation: application guide, BIOS sources, Secure Boot, UEFI drivers, TurboBoost Unlock, undervolt, validation, power setup, personalization, performance measurement |
 | `docs/` | Developer documentation: validation contracts, driver research, patch infrastructure |
 | `AGENTS.md` | Contributor/agent guide (rules, commands, layout) |
 | `PLAN.md`, `TODO.md` | Current work and checklists |
