@@ -298,7 +298,10 @@ public sealed partial class MainWindow : Window
             if (ShellNavigation.DisplayMode != NavigationViewDisplayMode.Expanded ||
                 Grid.GetRow(SystemCard) != 0 || Grid.GetColumn(SystemCard) != 1)
             {
-                throw new IOException("Wide adaptive navigation failed.");
+                double scale = Root.XamlRoot?.RasterizationScale ??
+                    UiDesign.GetRasterizationScale(WinRT.Interop.WindowNative.GetWindowHandle(this));
+                throw new IOException(FormattableString.Invariant(
+                    $"Wide adaptive navigation failed. Viewport {ContentScroller.ViewportWidth:F1} DIP. DPI {scale * UiDesign.StandardDpi:F0}. DisplayMode {ShellNavigation.DisplayMode}. System card row {Grid.GetRow(SystemCard)}, column {Grid.GetColumn(SystemCard)}."));
             }
 
             ResizeWindow(UiDesign.SmokeNarrowWindowSize);
