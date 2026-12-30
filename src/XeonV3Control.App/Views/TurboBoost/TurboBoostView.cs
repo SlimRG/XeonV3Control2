@@ -217,7 +217,7 @@ public sealed partial class MainWindow
         {
             IReadOnlyList<SensorRow> snapshot = await Task.Run(() =>
             {
-                using var driver = Hardware.ThrottleStopDriver.Open(cancellationToken: CancellationToken.None);
+                using var driver = Hardware.ThrottleStopDriver.OpenForSpiDump(CancellationToken.None);
                 var dashboard = new SensorDashboard();
                 dashboard.Update(new Hardware.CpuTemperatureProvider(driver).Read(DateTimeOffset.UtcNow));
                 var monitor = new Hardware.FirmwareMonitorSource();

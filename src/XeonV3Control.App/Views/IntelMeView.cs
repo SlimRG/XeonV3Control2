@@ -323,7 +323,7 @@ public sealed partial class MainWindow
             {
                 X99SpiFlasher.SpiProtectionSnapshot snapshot = await Task.Run(() =>
                 {
-                    using ThrottleStopDriver driver = ThrottleStopDriver.Open(cancellationToken: CancellationToken.None);
+                    using ThrottleStopDriver driver = ThrottleStopDriver.OpenForSpiDump(CancellationToken.None);
                     return new X99SpiFlasher(driver).ReadProtectionSnapshot();
                 });
                 AddProtectionDetail(values, "FRAP", FormatFrap(snapshot.Permissions),

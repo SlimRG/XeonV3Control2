@@ -40,7 +40,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     private KernelDriverService? driverService;
     private int disposed;
     private ulong spiBar;
-    private bool spiDumpOnly;
+    private bool spiDumpOnly = true;
     private uint biosRegionStart;
     private uint biosRegionEndExclusive;
     private uint engineRegionStart;
@@ -55,8 +55,10 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         directory = Path.Combine(Environment.SystemDirectory, SystemDriversDirectoryName, service);
     }
 
+#if !IMAGE_ONLY_APP
     internal static ThrottleStopDriver Open(Action<string>? diagnostic = null, CancellationToken cancellationToken = default) =>
         OpenSpi(diagnostic, cancellationToken, dumpOnly: false);
+#endif
 
     internal static ThrottleStopDriver OpenForSpiDump(CancellationToken cancellationToken) =>
         OpenSpi(null, cancellationToken, dumpOnly: true);
@@ -309,6 +311,10 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         // faults/OVP/OCP enabled).
         uint domain = (uint)(command >> 40) & 7;
         uint op = (uint)(command >> 32) & 0xFF;
+#if IMAGE_ONLY_APP
+        if (op != 0x10)
+            throw new InvalidOperationException(OperationError.RegisterDenied);
+#endif
         if ((command & 0x7FFFF80000000000UL) != 0 || (command >> 63) != 1 ||
             domain is not (0 or 2 or 3) || op is not (0x10 or 0x11 or 0x12 or 0x14 or 0x15) ||
             ((op is 0x10 or 0x12 or 0x14) && (uint)command != 0) ||
