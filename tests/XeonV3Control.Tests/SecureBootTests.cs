@@ -260,11 +260,32 @@ public sealed class SecureBootTests
     }
 
     [TestMethod]
-    public void OldX99ImageIsRepairedWithSafePlatformKeyAndMicrosoft2023()
+    public void Microsoft2023ThirdPartyCertificatesRequireExistingDbTrust()
+    {
+        byte[] image = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
+        SecureBootReport db = SecureBootInspector.Inspect(ReadActiveFfsFile(image, AmiSecureBootSpecification.DbFile));
+        CollectionAssert.AreEquivalent(
+            new[] { "microsoft-uefi-ca-2023.der", "microsoft-option-rom-uefi-ca-2023.der", "windows-uefi-ca-2023.der" },
+            SecureBootImageUpdater.ExpectedDbCertificates(db).Select(certificate => certificate.File).ToArray());
+
+        const string windowsProductionPca2011 = "E8E95F0733A55E8BAD7BE0A1413EE23C51FCEA64B3C8FA6A786935FDDCC71961";
+        SecureBootReport windowsOnly = db with
+        {
+            Certificates = db.Certificates.Where(certificate => certificate.Sha256 == windowsProductionPca2011).ToArray()
+        };
+        Assert.HasCount(1, windowsOnly.Certificates);
+        CollectionAssert.AreEqual(
+            new[] { "windows-uefi-ca-2023.der" },
+            SecureBootImageUpdater.ExpectedDbCertificates(windowsOnly).Select(certificate => certificate.File).ToArray());
+    }
+
+    [TestMethod]
+    public void OldX99ImageAddsMicrosoft2023AndKeepsExistingMicrosoft2011DbCertificates()
     {
         byte[] original = File.ReadAllBytes(FindFixture(LegacyX99Fixture));
         BiosImage parsed = BiosImageLoader.Analyze(original);
         BiosImageLoader.EnsureValidBiosImage(parsed);
+        Assert.IsTrue(parsed.ManagedSecureBoot!.HasRemovableLegacyCertificates);
         Assert.AreEqual(ImageKind.IntelSpiImage, parsed.Kind);
         Assert.IsTrue(parsed.Regions.Any(region => region.Kind == FlashRegionKind.BIOS && region.WithinImage));
 
@@ -281,7 +302,7 @@ public sealed class SecureBootTests
         Assert.AreEqual(0, after.InvalidCertificateCount);
         Assert.IsTrue(after.DbxFound);
         Assert.AreEqual(before.DbxSha256Count, after.DbxSha256Count);
-        Assert.IsFalse(after.HasLegacy);
+        Assert.IsTrue(after.HasLegacy);
         Assert.IsFalse(after.HasTestKey);
         Assert.IsFalse(after.HasDangerousCertificate);
 
@@ -292,9 +313,20 @@ public sealed class SecureBootTests
             .ToArray();
         string[] expectedMicrosoft = SecureBootInspector.Catalog
             .Select(certificate => certificate.Sha256)
+            .Concat([
+                "48E99B991F57FC52F76149599BFF0A58C47154229B9F8D603AC40D3500248507",
+                "E8E95F0733A55E8BAD7BE0A1413EE23C51FCEA64B3C8FA6A786935FDDCC71961"
+            ])
             .Order()
             .ToArray();
         CollectionAssert.AreEqual(expectedMicrosoft, actualMicrosoft);
+        SecureBootReport db = SecureBootInspector.Inspect(ReadActiveFfsFile(updated, AmiSecureBootSpecification.DbFile));
+        Assert.AreEqual(2, db.Certificates.Count(certificate => certificate.OfficialMicrosoft && !certificate.Modern));
+        SecureBootReport kek = SecureBootInspector.Inspect(ReadActiveFfsFile(updated, AmiSecureBootSpecification.KekFile));
+        Assert.IsFalse(kek.HasLegacy);
+        CollectionAssert.AreEqual(
+            ReadActiveFfsFile(original, AmiSecureBootSpecification.DbxFile),
+            ReadActiveFfsFile(updated, AmiSecureBootSpecification.DbxFile));
 
         FirmwareCertificate platformKey = after.Certificates.Single(certificate => !certificate.OfficialMicrosoft);
         StringAssert.Contains(platformKey.Name, "XeonV3Control2 Platform Key");
@@ -302,11 +334,12 @@ public sealed class SecureBootTests
         Assert.IsTrue(platformKey.StrongPublicKey);
         Assert.AreEqual(CertificateSignatureAlgorithmStatus.Strong, platformKey.SignatureAlgorithmStatus);
         Assert.AreEqual(CertificateSignatureStatus.Verified, platformKey.SignatureStatus);
-        Assert.AreEqual(SecureBootInspector.Catalog.Count + 1, after.Certificates.Count);
+        Assert.AreEqual(expectedMicrosoft.Length + 1, after.Certificates.Count);
         Assert.IsFalse(after.Certificates.Any(certificate => certificate.Name.Contains("ASUSTeK", StringComparison.OrdinalIgnoreCase)));
         Assert.IsNotNull(updatedImage.ManagedSecureBoot);
         SecureBootReport managedAfter = updatedImage.ManagedSecureBoot!;
-        Assert.IsFalse(managedAfter.HasLegacy);
+        Assert.IsTrue(managedAfter.HasLegacy);
+        Assert.IsFalse(managedAfter.HasRemovableLegacyCertificates);
         Assert.IsFalse(managedAfter.HasTestKey);
         Assert.IsFalse(managedAfter.HasDangerousCertificate);
         Assert.AreEqual(0, managedAfter.Missing2023.Count);
@@ -342,13 +375,15 @@ public sealed class SecureBootTests
         SecureBootReport broadReport = SecureBootInspector.Inspect(updated);
         BiosImage updatedImage = BiosImageLoader.Analyze(updated);
 
-        Assert.IsTrue(broadReport.HasLegacy,
+        const string legacyKek = "A1117F516A32CEFCBA3F2D1ACE10A87972FD6BBE8FE0D0B996E09E65D802A503";
+        Assert.IsTrue(broadReport.Certificates.Any(certificate => certificate.Sha256 == legacyKek),
             "The unrelated ME copy intentionally remains and must not be treated as an active Secure Boot store.");
         Assert.AreEqual(0, broadReport.Missing2023.Count);
         Assert.IsNotNull(updatedImage.ManagedSecureBoot);
         SecureBootReport managedReport = updatedImage.ManagedSecureBoot!;
-        Assert.IsFalse(managedReport.HasLegacy,
+        Assert.IsFalse(managedReport.Certificates.Any(certificate => certificate.Sha256 == legacyKek),
             "The UI-facing managed Secure Boot state must ignore inactive/unrelated certificate copies.");
+        Assert.IsFalse(managedReport.HasRemovableLegacyCertificates);
         Assert.IsFalse(managedReport.HasTestKey);
         Assert.AreEqual(0, managedReport.Missing2023.Count);
     }
@@ -407,7 +442,7 @@ public sealed class SecureBootTests
         {
             SecureBootReport report = SecureBootInspector.Inspect(
                 updated.AsSpan(copy * biosRegion.Length, biosRegion.Length));
-            Assert.IsFalse(report.HasLegacy);
+            Assert.AreEqual(2, report.Certificates.Count(certificate => certificate.OfficialMicrosoft && !certificate.Modern));
             Assert.IsFalse(report.HasTestKey);
             Assert.AreEqual(0, report.Missing2023.Count);
             Assert.AreEqual(0, report.InvalidCertificateCount);
@@ -1379,6 +1414,13 @@ public sealed class SecureBootTests
     }
 
 
+
+    private static byte[] ReadActiveFfsFile(byte[] image, Guid guid)
+    {
+        var (offset, eraseByte) = FindActiveFfsFile(image, guid);
+        Assert.IsTrue(UefiFfsFileParser.TryRead(image, offset, image.Length, eraseByte, out FfsFileHeaderInfo header));
+        return image.AsSpan(offset, header.Size).ToArray();
+    }
 
     private static (int Offset, byte EraseByte) FindActiveFfsFile(byte[] image, Guid guid)
     {

@@ -27,12 +27,13 @@
 - удалить обнаруженный известный AMI `DO NOT TRUST` test PK;
 - если после его удаления PK-хранилище пусто, создать и поместить в него новый сильный самоподписанный Platform Key; закрытый ключ после создания публичного сертификата не сохранять;
 - сохранить уже существующий сильный нетестовый Platform Key;
-- удалить известные Microsoft 2011 и распознанные test keys из KEK/db;
-- добавить недостающий Microsoft 2023 KEK и три Microsoft 2023 db-сертификата;
-- сохранить остальные OEM/неизвестные сертификаты и не затрагивать несвязанные FFS-файлы;
+- удалить известные Microsoft 2011 из KEK и распознанные test keys из KEK/db;
+- сохранить в каждом управляемом `db` уже присутствующие Microsoft Corporation UEFI CA 2011 и Microsoft Windows Production PCA 2011 по точному SHA-256 DER, как в профиле [Microsoft Most Compatible](https://github.com/microsoft/secureboot_objects/blob/main/Templates/MostCompatible.toml). Удалить остальные известные Microsoft 2011 из `db`;
+- добавить недостающие Microsoft 2023 KEK и Windows UEFI CA 2023. Добавить Microsoft UEFI CA 2023 и Microsoft Option ROM UEFI CA 2023 только в `db`, где уже доверен Microsoft Corporation UEFI CA 2011;
+- сохранить остальные OEM/неизвестные сертификаты, базу отзывов `dbx` и содержимое несвязанных FFS-файлов;
 - не перемещать `FFS_ATTRIB_FIXED` и соблюдать PI data-alignment;
 - после каждой стадии повторно разобрать образ;
-- финально требовать корректную структуру, как минимум один сильный нетестовый Platform Key в каждом управляемом PK-хранилище, полный Microsoft 2023 комплект и отсутствие распознанных Microsoft 2011/test keys в управляемых Secure Boot-хранилищах;
+- финально требовать корректную структуру, как минимум один сильный нетестовый Platform Key в каждом управляемом PK-хранилище, применимые сертификаты Microsoft 2023, сохранность присутствовавших CA совместимости и отсутствие сертификатов, подлежащих удалению;
 - никогда не считать структурную проверку доказательством пригодности образа к прошивке.
 
 Pinned DER/SHA-256 identities хранятся в certificate resources, а identity драйвера — только в `third_party/ThrottleStop/integrity.json`.
