@@ -79,6 +79,7 @@ public sealed partial class MainWindow
     private void RenderTurboBoostUndervolt(BiosImage image)
     {
         TurboSettings.Children.Clear();
+        ShowTurboPowerLimits(image);
         StackPanel profile = Card(TurboSettings, text["UndervoltInstalled"]);
         AddImageProfile(profile, image);
         UndervoltProfile? installed = TurboBoostUnlockImageUpdater.InstalledUndervolt(image);

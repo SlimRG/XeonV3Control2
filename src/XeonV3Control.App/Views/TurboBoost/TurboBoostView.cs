@@ -66,7 +66,6 @@ public sealed partial class MainWindow
         TurboBoostResults.Children.Add(overview);
         ShowTurboImageCard(image, overview);
         RenderEngineDiagnostics(image);
-        ShowTurboPowerLimits(image);
         ShowTurboBoostUndervolt();
         ShowTurboBoostComparison();
         AddCpuStateReader(image, overview);
