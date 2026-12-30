@@ -52,11 +52,13 @@ internal static class AmiCStateDefaultsEditor
     // KeepCurrent leaves the stored value untouched.
     internal const ushort KeepCurrent = 0xFFFF;
     internal const string IccPrompt = "Current limitation in 1/8 A increments";
+    private const string Pl1Prompt = "Long Dur Pwr Limit";
+    private const string Pl2Prompt = "Short Dur Pwr Limit";
     private static readonly (string Prompt, ushort Desired)[] NumericSettings =
     [
-        ("Long Dur Pwr Limit", 250),
+        (Pl1Prompt, 250),
         ("Long Dur Time Window", 56),
-        ("Short Dur Pwr Limit", 300),
+        (Pl2Prompt, 300),
         (IccPrompt, 2048),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];
@@ -77,7 +79,7 @@ internal static class AmiCStateDefaultsEditor
     private readonly record struct FormDefault(int CurrentFlagsOffset, int DesiredFlagsOffset);
     private sealed record Setting(ushort StoreId, ushort Offset, ushort Current, ushort Desired,
         HashSet<byte> Options, List<FormDefault> Defaults, ushort Maximum = 0xFF, int Width = 1,
-        bool Numeric = false, ushort Minimum = 0, bool Required = true);
+        bool Numeric = false, ushort Minimum = 0, bool Required = true, ushort Step = 0, string? PowerPrompt = null);
 
     private readonly record struct DefaultsStore(UefiFfsFileLocation File, int VariableDataOffset);
 
@@ -86,12 +88,81 @@ internal static class AmiCStateDefaultsEditor
         Setting[] Settings, bool Configured, LzmaFirmwareVolume? Nested, int FormsOffset, int InPlaceForms = -1);
 
     internal static TurboBoostCStateDefaults Inspect(ReadOnlySpan<byte> image, BiosImage bios, CancellationToken token,
-        out bool packageCStateSkipped, LzmaFirmwareVolume? openedVolume = null)
+        out bool packageCStateSkipped, out TurboPowerLimits? powerLimits, LzmaFirmwareVolume? openedVolume = null)
     {
-        packageCStateSkipped = false;
-        return !TryLocate(image, bios, token, out Layout? layout, out packageCStateSkipped, openedVolume)
-            ? TurboBoostCStateDefaults.Unsupported
-            : layout.Configured ? TurboBoostCStateDefaults.Configured : TurboBoostCStateDefaults.NeedsUpdate;
+        powerLimits = null;
+        if (!TryLocate(image, bios, token, out Layout? layout, out packageCStateSkipped, openedVolume))
+            return TurboBoostCStateDefaults.Unsupported;
+
+        powerLimits = ReadPowerLimits(image, layout);
+        return layout.Configured ? TurboBoostCStateDefaults.Configured : TurboBoostCStateDefaults.NeedsUpdate;
+    }
+
+    private static TurboPowerLimits? ReadPowerLimits(ReadOnlySpan<byte> image, Layout layout)
+    {
+        Setting? pl1 = layout.Settings.FirstOrDefault(item => item.PowerPrompt == Pl1Prompt);
+        Setting? pl2 = layout.Settings.FirstOrDefault(item => item.PowerPrompt == Pl2Prompt);
+        if (pl1 is null || pl2 is null) return null;
+
+        DefaultsStore first = layout.Stores[0];
+        var result = new TurboPowerLimits(ReadSetting(image, first, pl1), ReadSetting(image, first, pl2));
+        if (!result.IsValid) return null;
+        foreach (DefaultsStore store in layout.Stores)
+        {
+            if (ReadSetting(image, store, pl1) != result.Pl1Watts || ReadSetting(image, store, pl2) != result.Pl2Watts)
+                return null;
+        }
+        return result;
+    }
+
+    internal static byte[] ApplyPowerLimits(
+        ReadOnlySpan<byte> image, BiosImage bios, TurboPowerLimits requested, CancellationToken token)
+    {
+        if (!requested.IsValid) throw new InvalidDataException(OperationError.TurboPowerLimitsInvalid);
+        if (!TryLocate(image, bios, token, out Layout? layout, out _) ||
+            ReadPowerLimits(image, layout) is not { } current)
+            throw new InvalidDataException(OperationError.TurboPowerLimitsUnsupported);
+
+        Setting pl1 = layout.Settings.Single(item => item.PowerPrompt == Pl1Prompt);
+        Setting pl2 = layout.Settings.Single(item => item.PowerPrompt == Pl2Prompt);
+        var replacement = new TurboPowerLimits(
+            requested.Pl1Watts == 0 ? current.Pl1Watts : requested.Pl1Watts,
+            requested.Pl2Watts == 0 ? current.Pl2Watts : requested.Pl2Watts);
+        if (!replacement.IsValid || !AllowsValue(pl1, requested.Pl1Watts) || !AllowsValue(pl2, requested.Pl2Watts))
+            throw new InvalidDataException(OperationError.TurboPowerLimitsInvalid);
+        if (replacement == current) throw new InvalidDataException(TurboCheckDriverReason.AlreadyCurrent);
+
+        byte[] output = image.ToArray();
+        foreach (DefaultsStore store in layout.Stores)
+        {
+            token.ThrowIfCancellationRequested();
+            WriteSetting(output, store, pl1, checked((ushort)replacement.Pl1Watts));
+            WriteSetting(output, store, pl2, checked((ushort)replacement.Pl2Watts));
+            UpdateStoreChecksum(output, store);
+        }
+        return output;
+    }
+
+    private static bool AllowsValue(Setting field, int watts) => watts == 0 ||
+        watts >= field.Minimum && watts <= field.Maximum && (field.Step == 0 || (watts - field.Minimum) % field.Step == 0);
+
+    private static int ReadSetting(ReadOnlySpan<byte> image, DefaultsStore store, Setting field)
+    {
+        int at = store.VariableDataOffset + field.Offset;
+        return field.Width == 1 ? image[at] : ReadUInt16(image[at..]);
+    }
+
+    private static void WriteSetting(Span<byte> image, DefaultsStore store, Setting field, ushort value)
+    {
+        int at = store.VariableDataOffset + field.Offset;
+        if (field.Width == 1) image[at] = checked((byte)value);
+        else BinaryPrimitives.WriteUInt16LittleEndian(image[at..], value);
+    }
+
+    private static void UpdateStoreChecksum(Span<byte> image, DefaultsStore store)
+    {
+        if (!UefiFfsChecksum.TryRecalculate(image.Slice(store.File.Offset, store.File.Size), store.File.HeaderSize))
+            throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
     }
 
     internal readonly record struct Overrides(int IccMax, bool? TStatesDisabled, string? PowerTechnology);
@@ -119,21 +190,9 @@ internal static class AmiCStateDefaultsEditor
                 {
                     continue; // the platform's stored current limit is kept
                 }
-                int at = store.VariableDataOffset + item.Offset;
-                if (item.Width == 1)
-                {
-                    output[at] = (byte)item.Desired;
-                }
-                else
-                {
-                    BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(at), item.Desired);
-                }
+                WriteSetting(output, store, item, item.Desired);
             }
-            if (!UefiFfsChecksum.TryRecalculate(
-                    output.AsSpan(store.File.Offset, store.File.Size), store.File.HeaderSize))
-            {
-                throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
-            }
+            UpdateStoreChecksum(output, store);
         }
         BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
         TurboBoostSetupImageUpdater.ValidatePreparationStage(image, bios, output, result);
@@ -733,6 +792,7 @@ internal static class AmiCStateDefaultsEditor
                     }
                     ushort minimum = width == 1 ? op[14] : ReadUInt16(op[14..]);
                     ushort maximum = width == 1 ? op[15] : ReadUInt16(op[16..]);
+                    ushort step = width == 1 ? op[16] : ReadUInt16(op[18..]);
                     ushort desired;
                     if (NumericSettings[index].Prompt == IccPrompt)
                     {
@@ -752,13 +812,18 @@ internal static class AmiCStateDefaultsEditor
                     }
                     ushort store = ReadUInt16(op[8..]);
                     ushort offset = ReadUInt16(op[10..]);
-                    if (numericMatched[index] is not null)
+                    string? powerPrompt = NumericSettings[index].Prompt is Pl1Prompt or Pl2Prompt
+                        ? NumericSettings[index].Prompt : null;
+                    if (numericMatched[index] is { } existing)
                     {
-                        // Keep the first form; AMI repeats the same question in several forms.
+                        // Repeated forms may expose the same slot. Ambiguous slots cannot be manually edited.
+                        if (powerPrompt is not null && (existing.StoreId != store || existing.Offset != offset ||
+                            existing.Width != width || existing.Minimum != minimum || existing.Maximum != maximum || existing.Step != step))
+                            numericMatched[index] = existing with { PowerPrompt = null };
                         continue;
                     }
                     numericMatched[index] = new Setting(store, offset, desired, desired, [], [], maximum, width,
-                        true, minimum, Required: false);
+                        true, minimum, Required: false, Step: step, PowerPrompt: powerPrompt);
                 }
             }
             cursor += op.Length;

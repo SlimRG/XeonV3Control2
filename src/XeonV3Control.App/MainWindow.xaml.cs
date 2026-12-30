@@ -512,6 +512,8 @@ public sealed partial class MainWindow : Window
                         CheckTurboBoostActions(prepared);
                     }
                 }
+                if (activeImage is { CStateDefaults: TurboBoostCStateDefaults.Configured, SetupPowerLimits: { } limits })
+                    CheckTurboPowerLimitControls(limits);
             }
 
             NavigateTo(WorkspacePage.Personalization);
