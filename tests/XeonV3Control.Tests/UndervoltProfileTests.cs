@@ -275,9 +275,11 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
-    public void Version49ImageRetainsItsProfileForUpgrade()
+    [DataRow("v049")]
+    [DataRow("v050")]
+    public void PreviousImageRetainsItsProfileForUpgrade(string version)
     {
-        byte[] original = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", "v049", "XeonV3TurboUnlock.v049.ffs"));
+        byte[] original = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "TurboUnlock", version, $"XeonV3TurboUnlock.{version}.ffs"));
         UndervoltProfile profile = UndervoltProfile.Create([new(0, -90, -90)]);
         byte[] configured = UndervoltFfsProfile.Customize(original, profile, CancellationToken.None);
 

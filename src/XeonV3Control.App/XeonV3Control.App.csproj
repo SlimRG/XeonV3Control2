@@ -14,7 +14,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>XeonV3Control2</AssemblyName>
-    <Version>0.2.3</Version>
+    <Version>0.2.4</Version>
     <ApplicationIcon>Assets/XeonV3Control.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishTrimmed>false</PublishTrimmed>
