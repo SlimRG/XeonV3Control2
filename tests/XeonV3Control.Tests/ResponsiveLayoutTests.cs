@@ -34,6 +34,26 @@ public sealed class ResponsiveLayoutTests
     }
 
     [TestMethod]
+    [DataRow(1600, 1.5, false)]
+    [DataRow(1920, 1.5, false)]
+    [DataRow(1920, 1.0, true)]
+    [DataRow(2039, 1.5, false)]
+    [DataRow(2040, 1.5, true)]
+    public void ActionCardsFitAfterDisplayScalingAndExpandedNavigation(
+        int workAreaWidthPixels, double scale, bool expectedTwoColumns)
+    {
+        const double defaultWindowWidth = 1440;
+        const double expandedNavigationWidth = 240;
+        double windowWidth = Math.Min(defaultWindowWidth, workAreaWidthPixels / scale);
+        double viewportWidth = windowWidth - expandedNavigationWidth;
+
+        ResponsiveLayoutState result = ResponsiveLayout.Calculate(
+            viewportWidth, MaxContentWidth, MediumBreakpoint, TwoColumnActionsBreakpoint);
+
+        Assert.AreEqual(expectedTwoColumns, result.UseTwoColumnActions);
+    }
+
+    [TestMethod]
     [DataRow(600, true, false)]
     [DataRow(1280, false, true)]
     [DataRow(1600, false, true)]
