@@ -2390,7 +2390,7 @@ public sealed partial class MainWindow : Window
                     }
                     try
                     {
-                        using var driver = ThrottleStopDriver.Open(cancellationToken: token);
+                        using var driver = ThrottleStopDriver.OpenForSpiDump(token);
                         return await VerifiedDump.CreateAsync(new X99SpiReader(driver), destination, reporter, token);
                     }
                     finally

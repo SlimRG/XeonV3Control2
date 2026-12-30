@@ -40,6 +40,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     private KernelDriverService? driverService;
     private int disposed;
     private ulong spiBar;
+    private bool spiDumpOnly;
     private uint biosRegionStart;
     private uint biosRegionEndExclusive;
     private uint engineRegionStart;
@@ -54,7 +55,13 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         directory = Path.Combine(Environment.SystemDirectory, SystemDriversDirectoryName, service);
     }
 
-    internal static ThrottleStopDriver Open(Action<string>? diagnostic = null, CancellationToken cancellationToken = default)
+    internal static ThrottleStopDriver Open(Action<string>? diagnostic = null, CancellationToken cancellationToken = default) =>
+        OpenSpi(diagnostic, cancellationToken, dumpOnly: false);
+
+    internal static ThrottleStopDriver OpenForSpiDump(CancellationToken cancellationToken) =>
+        OpenSpi(null, cancellationToken, dumpOnly: true);
+
+    private static ThrottleStopDriver OpenSpi(Action<string>? diagnostic, CancellationToken cancellationToken, bool dumpOnly)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var identity = WindowsIdentity.GetCurrent();
@@ -90,7 +97,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             };
         }
 
-        var driver = new ThrottleStopDriver { trace = diagnostic };
+        var driver = new ThrottleStopDriver { trace = diagnostic, spiDumpOnly = dumpOnly };
         try
         {
             diagnostic?.Invoke("DRIVER_LOADING service=" + driver.service);
@@ -99,7 +106,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
             uint id = driver.ReadLpc(X99Platform.LpcVendorDeviceRegister);
             diagnostic?.Invoke($"PCI.LPC=0x{id:X8}");
-            if (!X99Platform.IsSupportedLpcDeviceId(id))
+            if (!(dumpOnly ? X99Platform.IsSpiDumpLpcDeviceId(id) : X99Platform.IsSupportedLpcDeviceId(id)))
             {
                 throw new NotSupportedException(OperationError.PlatformUnsupported)
                 {
@@ -368,6 +375,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
     public void SetBiosWriteEnable(bool enabled)
     {
+        if (spiDumpOnly) throw new InvalidOperationException(OperationError.RegisterDenied);
         byte current = ReadBiosControl();
         byte desired = enabled
             ? (byte)(current | X99Platform.BiosWriteEnable)
@@ -553,26 +561,12 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
     public void Write(int offset, int width, uint value)
     {
-        bool controlAllowed = offset == X99Platform.Spi.HardwareControlRegister && width == X99Platform.Spi.WordWidth &&
-            ((value == X99Platform.Spi.ReadCycleCommand && pendingFlashAddressValid) ||
-             (value == X99Platform.Spi.ProgramCycleCommand && IsPendingPermittedWrite(X99Platform.Spi.TransferBytes)) ||
-             (value == X99Platform.Spi.Erase4KCycleCommand && IsPendingPermittedErase()));
-        bool allowed =
-            (offset == X99Platform.Spi.HardwareStatusRegister && width == X99Platform.Spi.WordWidth &&
-             (value & ~X99Platform.Spi.CompletionStatusWriteOneToClear) == 0) ||
-            controlAllowed ||
-            (offset == X99Platform.Spi.FlashAddressRegister && width == X99Platform.Spi.DwordWidth &&
-             value <= X99Platform.Spi.MaximumHardwareSequenceAddressExclusive - X99Platform.Spi.TransferBytes &&
-             value % X99Platform.Spi.TransferBytes == 0) ||
-            (offset >= X99Platform.Spi.FlashData0Register && offset <= X99Platform.Spi.FlashDataLastRegister &&
-             offset % X99Platform.Spi.DwordWidth == 0 && width == X99Platform.Spi.DwordWidth);
-        if (!allowed || spiBar == 0)
-        {
-            throw new InvalidOperationException(OperationError.RegisterDenied);
-        }
-
         lock (physicalIoSync)
         {
+            bool allowed = X99Platform.Spi.AllowsReadCycleWrite(offset, width, value, pendingFlashAddressValid) ||
+                (!spiDumpOnly && AllowsProgramOrEraseRegisterWrite(offset, width, value));
+            if (!allowed || spiBar == 0) throw new InvalidOperationException(OperationError.RegisterDenied);
+
             BinaryPrimitives.WriteUInt64LittleEndian(physicalWriteInput, spiBar + (uint)offset);
             for (int n = 0; n < width; n++)
             {
@@ -595,6 +589,13 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             }
         }
     }
+
+    private bool AllowsProgramOrEraseRegisterWrite(int offset, int width, uint value) =>
+        (offset == X99Platform.Spi.HardwareControlRegister && width == X99Platform.Spi.WordWidth &&
+         ((value == X99Platform.Spi.ProgramCycleCommand && IsPendingPermittedWrite(X99Platform.Spi.TransferBytes)) ||
+          (value == X99Platform.Spi.Erase4KCycleCommand && IsPendingPermittedErase()))) ||
+        (offset >= X99Platform.Spi.FlashData0Register && offset <= X99Platform.Spi.FlashDataLastRegister &&
+         offset % X99Platform.Spi.DwordWidth == 0 && width == X99Platform.Spi.DwordWidth);
 
     private bool IsPendingPermittedWrite(int bytes)
     {
