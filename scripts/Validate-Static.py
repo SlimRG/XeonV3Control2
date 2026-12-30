@@ -55,6 +55,16 @@ for path in (ROOT / "src/XeonV3Control.App").rglob("*.cs"):
 missing_text_keys = sorted(app_literal_keys - base_keys)
 require(not missing_text_keys, f"app localization keys missing from catalog: {missing_text_keys}")
 
+# The desktop app writes firmware changes to files. Diagnostic SPI sessions must remain read-only.
+app_path = ROOT / "src/XeonV3Control.App"
+project = read("src/XeonV3Control.App/XeonV3Control.App.csproj")
+require("IMAGE_ONLY_APP" in project, "desktop build must disable hardware programming")
+for path in app_path.rglob("*.cs"):
+    source = path.read_text(encoding="utf-8")
+    require(not re.search(r"\b(?:ThrottleStopDriver\.Open|UndervoltSearch\.(?:Run|Manual|ValidateCurrent))\s*\("
+                          r"|\.Flash(?:Bios|EngineRegion)\s*\(", source),
+            f"hardware mutation reachable from the desktop app: {path.relative_to(ROOT)}")
+
 # Dynamic operation labels: every UiOperationKind member must have a catalog entry.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
 operation_enum = re.search(r"private enum UiOperationKind\s*\{([^}]*)\}", main_window)
@@ -236,20 +246,14 @@ require("TpmResults.Children.Clear();" in render and
         "TPM active page refresh missing")
 
 save_view = read("src/XeonV3Control.App/Views/SaveView.cs")
-require("BiosImageLoader.Analyze(target, image.FilePath)" in save_view and
-        "FlashBios(target, targetImage" in save_view,
-        "flasher is not using the exact re-analyzed target image")
-require("byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);" in save_view and
-        "FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine" in save_view and
-        "requiredScope: FirmwareReadScope.FullSpi" in save_view and
-        save_view.index("VerifiedDump.CreateAsync(") <
-        save_view.index("byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);") <
-        save_view.index("FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine"),
-        "combined flash requires a verified full SPI backup before Engine write and must verify against the live source image")
-require("BitLockerStatusTitle" not in save_view and "BitLockerReader" not in save_view and
-        "BitLockerProtectionStatus" not in save_view and "BitLockerWarningMessage" in save_view and
-        "BitLockerWarningTitle" in save_view,
-        "Save must show only a static BitLocker recovery warning without reading protection state")
+require("BiosImageLoader.ReadVerifiedBytesAsync(image, token)" in save_view and
+        "SHA256.HashDataAsync(verify, token)" in save_view and
+        "File.Move(partial, full, overwrite: true)" in save_view and
+        "BitLockerReader" not in save_view and "FlashActiveImage" not in save_view,
+        "Save must verify and publish an image file without touching firmware or BitLocker")
+undervolt_view = read("src/XeonV3Control.App/Views/TurboBoost/TurboBoostUndervoltView.cs")
+require("outputPath: destination" in undervolt_view and "SaveVerifiedAsync(updated, outputPath, token)" in undervolt_view,
+        "TurboBoost Save must persist the updated image")
 require("TpmRouteFixPackage" not in save_view and "TpmRouteFixPackage" not in main_window,
         "TPM route-fix returned to the app")
 legacy_tpm_builder = read("tests/XeonV3Control.Tests/LegacyTpm/LegacyTpmPackageBuilder.cs")

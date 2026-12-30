@@ -13,6 +13,11 @@ public static class SecureBootImageUpdater
     private static readonly byte[] MicrosoftOwner = EfiSignatureDatabaseSpecification.MicrosoftCertificateOwner.ToByteArray();
     private static readonly byte[] s_applicationOwner = EfiSignatureDatabaseSpecification.XeonV3ControlCertificateOwner.ToByteArray();
 
+    // Microsoft MostCompatible permits these existing db entries for older Option ROMs and boot loaders.
+    private const string MicrosoftUefiCa2011 = "48E99B991F57FC52F76149599BFF0A58C47154229B9F8D603AC40D3500248507";
+    private const string WindowsProductionPca2011 = "E8E95F0733A55E8BAD7BE0A1413EE23C51FCEA64B3C8FA6A786935FDDCC71961";
+    private const string WindowsUefiCa2023 = "windows-uefi-ca-2023.der";
+
     public static async Task<byte[]?> UpdateFileAsync(string source, string destination, CancellationToken token = default)
     {
         byte[] original = await FirmwareMutationFileIo.ReadImageAsync(source, token);
@@ -54,14 +59,23 @@ public static class SecureBootImageUpdater
 
             SecureBootStorePair[] pairs = FindCertificateStorePairs(source, image, token);
             var reports = new List<SecureBootReport>(platformKeys.Length + (pairs.Length * 2));
+            var missing = new HashSet<BundledCertificate>();
+            bool hasRemovableLegacy = false;
             foreach (FfsFileLocation platformKey in platformKeys)
             {
                 reports.Add(InspectSecureBootFile(source, platformKey, token));
             }
             foreach (SecureBootStorePair pair in pairs)
             {
-                reports.Add(InspectSecureBootFile(source, pair.Kek, token));
-                reports.Add(InspectSecureBootFile(source, pair.Db, token));
+                SecureBootReport kek = InspectSecureBootFile(source, pair.Kek, token);
+                SecureBootReport db = InspectSecureBootFile(source, pair.Db, token);
+                reports.Add(kek);
+                reports.Add(db);
+                hasRemovableLegacy |= kek.HasLegacy || db.Certificates.Any(
+                    certificate => certificate.OfficialMicrosoft && !certificate.Modern &&
+                        MustRemoveCertificate(certificate, isDb: true));
+                missing.UnionWith(ExpectedKekCertificates().Where(certificate => !HasCertificate(kek, certificate)));
+                missing.UnionWith(ExpectedDbCertificates(db).Where(certificate => !HasCertificate(db, certificate)));
             }
 
             FirmwareCertificate[] certificates = reports
@@ -71,18 +85,14 @@ public static class SecureBootImageUpdater
                 .OrderByDescending(certificate => certificate.OfficialMicrosoft)
                 .ThenBy(certificate => certificate.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            var presentHashes = certificates
-                .Select(certificate => certificate.Sha256)
-                .ToHashSet(StringComparer.Ordinal);
-            BundledCertificate[] missing = SecureBootInspector.Catalog
-                .Where(certificate => certificate.Modern && !presentHashes.Contains(certificate.Sha256))
-                .ToArray();
-
             return new SecureBootReport(
                 certificates,
-                missing,
+                SecureBootInspector.Catalog.Where(missing.Contains).ToArray(),
                 reports.Any(report => report.Incomplete),
-                reports.Sum(report => report.InvalidCertificateCount));
+                reports.Sum(report => report.InvalidCertificateCount))
+            {
+                HasRemovableLegacyCertificates = hasRemovableLegacy
+            };
         }
         catch (InvalidDataException error) when (
             string.Equals(error.Message, OperationError.UnsupportedSecureBootLayout, StringComparison.Ordinal))
@@ -316,15 +326,10 @@ public static class SecureBootImageUpdater
         SecureBootMutationPolicy.EnsureCanModify(kekBefore);
         SecureBootMutationPolicy.EnsureCanModify(dbBefore);
 
-        IReadOnlyList<BundledCertificate> wanted = SecureBootInspector.Catalog;
-        BundledCertificate[] wantedKek = wanted
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Kek)
-            .ToArray();
-        BundledCertificate[] wantedDb = wanted
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Db)
-            .ToArray();
-        HashSet<string> removeKek = UnsafeCertificateHashes(kekBefore);
-        HashSet<string> removeDb = UnsafeCertificateHashes(dbBefore);
+        BundledCertificate[] wantedKek = ExpectedKekCertificates();
+        BundledCertificate[] wantedDb = ExpectedDbCertificates(dbBefore);
+        HashSet<string> removeKek = RemovedCertificateHashes(kekBefore, isDb: false);
+        HashSet<string> removeDb = RemovedCertificateHashes(dbBefore, isDb: true);
         bool updateKek = HasMissingCertificates(kekBefore, wantedKek) || removeKek.Count > 0;
         bool updateDb = HasMissingCertificates(dbBefore, wantedDb) || removeDb.Count > 0;
         if (!updateKek && !updateDb)
@@ -851,13 +856,7 @@ public static class SecureBootImageUpdater
         BiosImage image,
         CancellationToken token)
     {
-        IReadOnlyList<BundledCertificate> catalog = SecureBootInspector.Catalog;
-        BundledCertificate[] wantedKek = catalog
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Kek)
-            .ToArray();
-        BundledCertificate[] wantedDb = catalog
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Db)
-            .ToArray();
+        BundledCertificate[] wantedKek = ExpectedKekCertificates();
 
         foreach (SecureBootStorePair pair in FindCertificateStorePairs(source, image, token))
         {
@@ -865,8 +864,9 @@ public static class SecureBootImageUpdater
             SecureBootReport db = InspectSecureBootFile(source, pair.Db, token);
             SecureBootMutationPolicy.EnsureCanModify(kek);
             SecureBootMutationPolicy.EnsureCanModify(db);
-            if (kek.HasLegacy || db.HasLegacy || kek.HasDangerousCertificate || db.HasDangerousCertificate ||
-                HasMissingCertificates(kek, wantedKek) || HasMissingCertificates(db, wantedDb))
+            if (kek.Certificates.Any(certificate => MustRemoveCertificate(certificate, isDb: false)) ||
+                db.Certificates.Any(certificate => MustRemoveCertificate(certificate, isDb: true)) ||
+                HasMissingCertificates(kek, wantedKek) || HasMissingCertificates(db, ExpectedDbCertificates(db)))
             {
                 return true;
             }
@@ -906,13 +906,7 @@ public static class SecureBootImageUpdater
             }
         }
 
-        IReadOnlyList<BundledCertificate> catalog = SecureBootInspector.Catalog;
-        BundledCertificate[] wantedKek = catalog
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Kek)
-            .ToArray();
-        BundledCertificate[] wantedDb = catalog
-            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Db)
-            .ToArray();
+        BundledCertificate[] wantedKek = ExpectedKekCertificates();
 
         foreach (SecureBootStorePair pair in FindCertificateStorePairs(source, image, token))
         {
@@ -920,8 +914,9 @@ public static class SecureBootImageUpdater
             SecureBootReport db = InspectSecureBootFile(source, pair.Db, token);
             SecureBootMutationPolicy.EnsureCanModify(kek);
             SecureBootMutationPolicy.EnsureCanModify(db);
-            if (kek.HasLegacy || db.HasLegacy || kek.HasDangerousCertificate || db.HasDangerousCertificate ||
-                HasMissingCertificates(kek, wantedKek) || HasMissingCertificates(db, wantedDb))
+            if (kek.Certificates.Any(certificate => MustRemoveCertificate(certificate, isDb: false)) ||
+                db.Certificates.Any(certificate => MustRemoveCertificate(certificate, isDb: true)) ||
+                HasMissingCertificates(kek, wantedKek) || HasMissingCertificates(db, ExpectedDbCertificates(db)))
             {
                 throw new InvalidDataException(OperationError.CertificateVerification);
             }
@@ -941,7 +936,24 @@ public static class SecureBootImageUpdater
     private static bool HasMissingCertificates(
         SecureBootReport report,
         IReadOnlyList<BundledCertificate> expected) =>
-        expected.Any(certificate => !report.Certificates.Any(current => current.Sha256 == certificate.Sha256));
+        expected.Any(certificate => !HasCertificate(report, certificate));
+
+    private static bool HasCertificate(SecureBootReport report, BundledCertificate certificate) =>
+        report.Certificates.Any(current => current.Sha256 == certificate.Sha256);
+
+    private static BundledCertificate[] ExpectedKekCertificates() => SecureBootInspector.Catalog
+        .Where(certificate => certificate.Role == SecureBootCertificateRoles.Kek)
+        .ToArray();
+
+    internal static BundledCertificate[] ExpectedDbCertificates(SecureBootReport db)
+    {
+        // Preserve the existing third-party trust policy when migrating from the combined 2011 CA.
+        bool trustsThirdParty = db.Certificates.Any(certificate => certificate.Sha256 == MicrosoftUefiCa2011);
+        return SecureBootInspector.Catalog
+            .Where(certificate => certificate.Role == SecureBootCertificateRoles.Db &&
+                (trustsThirdParty || certificate.File == WindowsUefiCa2023))
+            .ToArray();
+    }
 
     private static bool HasMissingExistingCertificates(
         SecureBootReport report,
@@ -953,12 +965,16 @@ public static class SecureBootImageUpdater
                 (excludedHashes is null || !excludedHashes.Contains(certificate.Sha256)))
             .Any(certificate => !report.Certificates.Any(current => current.Sha256 == certificate.Sha256));
 
-    private static HashSet<string> UnsafeCertificateHashes(SecureBootReport report) =>
+    private static HashSet<string> RemovedCertificateHashes(SecureBootReport report, bool isDb) =>
         report.Certificates
-            .Where(certificate => certificate.Dangerous ||
-                (certificate.OfficialMicrosoft && !certificate.Modern))
+            .Where(certificate => MustRemoveCertificate(certificate, isDb))
             .Select(certificate => certificate.Sha256)
             .ToHashSet(StringComparer.Ordinal);
+
+    private static bool MustRemoveCertificate(FirmwareCertificate certificate, bool isDb) =>
+        certificate.Dangerous ||
+        (certificate.OfficialMicrosoft && !certificate.Modern &&
+            (!isDb || certificate.Sha256 is not (MicrosoftUefiCa2011 or WindowsProductionPca2011)));
 
     private static byte[] RewriteCertificateSet(
         byte[] file,

@@ -7,7 +7,6 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private string? undervoltFailure;
     private bool manualOffsetsChanged;
     private TurboBootAppearance bootAppearance;
     private bool manualPowerCut;
@@ -26,7 +25,6 @@ public sealed partial class MainWindow
     private void ShowTurboBoostUndervolt()
     {
         BiosImage image = activeImage ?? throw new InvalidOperationException(OperationError.ImageUnavailable);
-        undervoltFailure = null;
         manualPowerCut = TurboBoostUnlockImageUpdater.InstalledBugFivrConfigured(image) == true;
         bootAppearance = TurboBoostUnlockImageUpdater.InstalledBootAppearance(image) ?? TurboBootAppearance.Default;
         manualCore = manualCache = manualSa = 0;
@@ -86,121 +84,31 @@ public sealed partial class MainWindow
         if (installed is { Enabled: true } actual && !HasCommonOffsets(actual))
             profile.Children.Add(Label(text["TurboKeepPerCpu"]));
         StackPanel manual = Card(TurboSettings, text["UndervoltManualTitle"]);
-        StackPanel panel = Card(TurboSettings, text["UndervoltTitle"]);
-        panel.Children.Add(Label(text["UndervoltHint"]));
-        if (ThrottleStopDriver.HypervisorPresent())
-        {
-            profile.Children.Add(Notice(text["UndervoltHypervisorTitle"], text["UndervoltHypervisorHint"], InfoBarSeverity.Warning));
-        }
-        UndervoltCheckpoint? pending = null;
-        UndervoltSearchResult? result = null;
-        bool tuningStateReadable = true;
-        if (settingsPersistenceEnabled)
-        {
-            try { pending = UndervoltSearch.Pending; result = UndervoltSearch.Result; }
-            catch (Exception error)
-            {
-                AppLog.Error(error);
-                panel.Children.Add(Notice(text["UndervoltTitle"], error.Message, InfoBarSeverity.Error));
-                tuningStateReadable = false;
-            }
-        }
-        if (pending is { IsValid: false })
-        {
-            panel.Children.Add(Notice(text["UndervoltTitle"], text["UndervoltInvalidCheckpoint"], InfoBarSeverity.Error));
-            tuningStateReadable = false;
-        }
-
         string? writeBlockedReason = null;
         if (TurboBoostUnlockImageUpdater.HasModuleConflict(image))
             writeBlockedReason = TurboBoostUnlockImageUpdater.ModuleConflict;
         else if (!TurboBoostSetupImageUpdater.IsPrepared(image))
             writeBlockedReason = TurboBoostUnlockImageUpdater.PreparationRequired;
-        AddManualUndervolt(manual, image, writeBlockedReason, tuningStateReadable && pending is null);
-        if (!tuningStateReadable) return;
+        AddManualUndervolt(manual, image, writeBlockedReason);
 
-        if (pending is not null)
+        UndervoltSearchResult? result = null;
+        if (settingsPersistenceEnabled)
         {
-            panel.Children.Add(Notice(text["UndervoltResume"], text["UndervoltPending"], InfoBarSeverity.Warning));
-            AddRow(panel, text["UndervoltStage"], $"{pending.Stage} · {pending.Coordinate + 1}/{pending.Coordinates}");
-            AddRow(panel, text["UndervoltCandidate"], FormatUndervolt(pending.Candidate));
-            AddRow(panel, text["UndervoltPassed"], FormatUndervolt(pending.LastPassed));
-        }
-        string startLabel = text[pending is null ? "UndervoltStart" : "UndervoltResume"];
-        if (undervoltFailure is not null)
-        {
-            panel.Children.Add(Notice(text["UndervoltTitle"], undervoltFailure, InfoBarSeverity.Error));
-        }
-        var start = new Button { Content = startLabel, HorizontalAlignment = HorizontalAlignment.Left };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(start, startLabel);
-        start.Click += async (_, _) =>
-        {
-            if (operation is not null || !settingsPersistenceEnabled) return;
-            if (!await ConfirmUndervolt(startLabel, text["UndervoltSearchWarning"]) ||
-                operation is not null || !ReferenceEquals(activeImage, image)) return;
-            undervoltFailure = null;
-            await RunOperation(async token =>
+            try { result = UndervoltSearch.Result; }
+            catch (Exception error)
             {
-                try
-                {
-                    string key = BenchmarkHardwareKey();
-                    var progress = new Progress<string>(value =>
-                    {
-                        if (currentOperationKind == UiOperationKind.TuningUndervolt) BusyLabel.Text = value;
-                    });
-                    string[] domainLabels = [text["UndervoltManualCore"], text["UndervoltManualCache"], text["UndervoltManualSa"]];
-                    UndervoltSearchResult found = await Task.Run(() => UndervoltSearch.Run(
-                        pending is not null, key, progress, token, domainLabels), token);
-                    string noticeKey = found.RatiosChanged ? "UndervoltRatiosChanged" : "UndervoltComplete";
-                    SetNotice(TurboBoostNoticeBar, text["UndervoltTitle"], text[noticeKey], InfoBarSeverity.Informational);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    // RunOperation reports to the page notice bar; repeat it next to the button
-                    // so a failed start is never silent for a reader scrolled down to this card.
-                    undervoltFailure = LocalizedErrorMessage(error);
-                    throw;
-                }
-            }, UiOperationKind.TuningUndervolt);
-            if (ReferenceEquals(activeImage, image)) RenderTurboBoostUndervolt(image);
-        };
-        panel.Children.Add(start);
-        if (pending is not null)
-        {
-            var discard = new Button { Content = text["UndervoltDiscard"], HorizontalAlignment = HorizontalAlignment.Left };
-            discard.Click += async (_, _) =>
-            {
-                if (operation is not null || !await ConfirmUndervolt(text["UndervoltDiscard"], text["UndervoltPending"]) ||
-                    operation is not null || !ReferenceEquals(activeImage, image)) return;
-                await RunOperation(token => Task.Run(UndervoltSearch.Discard, token), UiOperationKind.TuningUndervolt);
-                if (ReferenceEquals(activeImage, image)) RenderTurboBoostUndervolt(image);
-            };
-            panel.Children.Add(discard);
-        }
-        if (installed is { Enabled: true } installedProfile && pending is null)
-        {
-            var validate = new Button { Content = text["UndervoltValidate"], HorizontalAlignment = HorizontalAlignment.Left };
-            validate.Click += async (_, _) =>
-            {
-                if (operation is not null || !settingsPersistenceEnabled ||
-                    !await ConfirmUndervolt(text["UndervoltValidate"], text["UndervoltValidateWarning"]) ||
-                    operation is not null || !ReferenceEquals(activeImage, image)) return;
-                await RunOperation(async token =>
-                {
-                    var progress = new Progress<string>(value => { if (currentOperationKind == UiOperationKind.TuningUndervolt) BusyLabel.Text = value; });
-                    await Task.Run(() => UndervoltSearch.ValidateCurrent(installedProfile, progress, token), token);
-                    SetNotice(TurboBoostNoticeBar, text["UndervoltTitle"], text["UndervoltValidated"], InfoBarSeverity.Success);
-                }, UiOperationKind.TuningUndervolt);
-            };
-            panel.Children.Add(validate);
+                AppLog.Error(error);
+                TurboSettings.Children.Add(Notice(text["UndervoltResult"], error.Message, InfoBarSeverity.Error));
+            }
         }
         bool prepared = writeBlockedReason is null;
         if (result is { Profile.IsValid: true, Profile.Enabled: true } saved)
         {
+            StackPanel panel = Card(TurboSettings, text["UndervoltResult"]);
             AddRow(panel, text["UndervoltResult"], saved.Completed.ToLocalTime().ToString("g", text.Culture));
             panel.Children.Add(Label(FormatUndervolt(saved.Profile)));
             panel.Children.Add(Label(text[saved.RatiosChanged ? "UndervoltRatiosChanged" : "UndervoltComplete"]));
-            if (prepared && pending is null && installed != saved.Profile && saved.Profile.HasOffsets)
+            if (prepared && installed != saved.Profile && saved.Profile.HasOffsets)
             {
                 var apply = new Button { Content = text["UndervoltApply"], HorizontalAlignment = HorizontalAlignment.Left };
                 apply.Click += async (_, _) =>
@@ -229,11 +137,11 @@ public sealed partial class MainWindow
                 if (!await ConfirmRetainedVccin(image, text["UndervoltReset"])) return;
                 await RunOperation(token => UpdateUndervoltImage(image, UndervoltProfile.Disabled, token), UiOperationKind.InstallingTurboBoostUnlock);
             };
-            panel.Children.Add(reset);
+            manual.Children.Add(reset);
         }
     }
 
-    private void AddManualUndervolt(StackPanel manualPanel, BiosImage image, string? writeBlockedReason, bool canTest)
+    private void AddManualUndervolt(StackPanel manualPanel, BiosImage image, string? writeBlockedReason)
     {
         var settings = new Grid();
         StackPanel offsets = Card(settings, text["UndervoltOffsetCardTitle"]);
@@ -279,70 +187,56 @@ public sealed partial class MainWindow
         UseResponsiveCards(settings, UiResources.Get<double>(UiResourceKeys.LayoutOverviewCardMinWidth), maxColumns: 2);
         manualPanel.Children.Add(settings);
         manualPanel.Children.Add(Label(text["UndervoltBootOnly"]));
-        var manualTest = new Button
-        {
-            Content = text["UndervoltManualTest"],
-            HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = canTest && settingsPersistenceEnabled
-        };
-        manualTest.Click += async (_, _) =>
-        {
-            if (!canTest || operation is not null || !settingsPersistenceEnabled) return;
-            if (!await ConfirmUndervolt(text["UndervoltManualTest"], text["UndervoltSearchWarning"]) ||
-                operation is not null || !ReferenceEquals(activeImage, image)) return;
-            int core = (int)manualCore, cache = (int)manualCache, sa = (int)manualSa;
-            undervoltFailure = null;
-            await RunOperation(async token =>
-            {
-                try
-                {
-                    var progress = new Progress<string>(value =>
-                    {
-                        if (currentOperationKind == UiOperationKind.TuningUndervolt) BusyLabel.Text = value;
-                    });
-                    await Task.Run(() => UndervoltSearch.Manual(core, cache, progress, token, sa), token);
-                    SetNotice(TurboBoostNoticeBar, text["UndervoltTitle"], text["UndervoltManualComplete"], InfoBarSeverity.Success);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    undervoltFailure = LocalizedErrorMessage(error);
-                    throw;
-                }
-            }, UiOperationKind.TuningUndervolt);
-            if (ReferenceEquals(activeImage, image)) RenderTurboBoostUndervolt(image);
-        };
-        Grid actions = TurboActions();
-        actions.Children.Add(manualTest);
-        var manualWrite = new Button
+        var manualSave = new Button
         {
             Content = text["UndervoltManualWrite"],
             Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle),
             HorizontalAlignment = HorizontalAlignment.Left,
-            IsEnabled = writeBlockedReason is null && settingsPersistenceEnabled
+            IsEnabled = writeBlockedReason is null
         };
-        manualWrite.Click += async (_, _) =>
+        manualSave.Click += async (_, _) =>
         {
             if (writeBlockedReason is not null || operation is not null ||
-                !ReferenceEquals(activeImage, image) || !settingsPersistenceEnabled) return;
+                !ReferenceEquals(activeImage, image)) return;
             int core = (int)manualCore, cache = (int)manualCache, sa = (int)manualSa;
             if (manualPowerCut && (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["UndervoltPowerCutWarning"]) ||
-                operation is not null || !ReferenceEquals(activeImage, image) || !settingsPersistenceEnabled)) return;
+                operation is not null || !ReferenceEquals(activeImage, image))) return;
             UndervoltProfile? existing = TurboBoostUnlockImageUpdater.InstalledUndervolt(image);
             if (manualOffsetsChanged && existing is { Enabled: true } prior && !HasCommonOffsets(prior) &&
                 (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["TurboReplacePerCpu"]) ||
                     operation is not null || !ReferenceEquals(activeImage, image))) return;
+            string? destination;
+            try
+            {
+                nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                string baseName = Path.GetFileNameWithoutExtension(activeInputPath ?? image.FilePath);
+                destination = SystemFileSaveDialog.PickFile(hwnd, baseName + "-modified.bin", text["BiosImageFilter"], ".bin");
+                if (string.IsNullOrWhiteSpace(destination) || operation is not null ||
+                    !ReferenceEquals(activeImage, image)) return;
+                if (IsSourceImagePath(image, destination))
+                {
+                    SetNotice(TurboBoostNoticeBar, text["Completed"], text["SaveSameFileMessage"], InfoBarSeverity.Informational);
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                ShowError(error);
+                return;
+            }
             await RunOperation(async token =>
             {
-                // Appearance-only edits must preserve socket IDs, even on another PC.
+                // Reuse the package IDs in the image. Only read local topology when no profile has IDs.
                 UndervoltProfile profile = !manualOffsetsChanged ? existing ?? UndervoltProfile.Disabled :
                     core == 0 && cache == 0 && sa == 0 ? UndervoltProfile.Disabled :
-                    await Task.Run(() => UndervoltSearch.ManualProfile(core, cache, sa), token);
-                await UpdateUndervoltImage(image, profile, token, applyManualSettings: true);
+                    existing is { Enabled: true } layout
+                        ? UndervoltProfile.Create(Enumerable.Range(0, layout.Count)
+                            .Select(index => new UndervoltPackage(layout.Entry(index).Id, core, cache, sa)))
+                        : await Task.Run(() => UndervoltSearch.ManualProfile(core, cache, sa), token);
+                await UpdateUndervoltImage(image, profile, token, applyManualSettings: true, outputPath: destination);
             }, UiOperationKind.InstallingTurboBoostUnlock);
         };
-        Grid.SetColumn(manualWrite, 1);
-        actions.Children.Add(manualWrite);
-        manualPanel.Children.Add(actions);
+        manualPanel.Children.Add(manualSave);
         manualPanel.Children.Add(Label(text["UndervoltManualWriteHint"]));
         if (writeBlockedReason is not null) manualPanel.Children.Add(Label(text[writeBlockedReason]));
     }
@@ -369,7 +263,7 @@ public sealed partial class MainWindow
         operation is null && ReferenceEquals(activeImage, image);
 
     private async Task UpdateUndervoltImage(BiosImage image, UndervoltProfile profile, CancellationToken token,
-        bool applyManualSettings = false)
+        bool applyManualSettings = false, string? outputPath = null)
     {
         uint? existingSetpoint = TurboBoostUnlockImageUpdater.InstalledVccin(image);
         bool powerCut = applyManualSettings ? manualPowerCut : existingSetpoint.HasValue;
@@ -384,12 +278,25 @@ public sealed partial class MainWindow
         }
         catch (InvalidDataException error) when (error.Message == TurboCheckDriverReason.AlreadyCurrent)
         {
-            SetNotice(TurboBoostNoticeBar, text["Completed"],
-                text["UndervoltImageAlreadyCurrent"], InfoBarSeverity.Informational);
-            return;
+            if (outputPath is null)
+            {
+                SetNotice(TurboBoostNoticeBar, text["Completed"],
+                    text["UndervoltImageAlreadyCurrent"], InfoBarSeverity.Informational);
+                return;
+            }
+            updated = image;
         }
-        ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
-        SetNotice(TurboBoostNoticeBar, text["Completed"], text["UndervoltImageUpdated"], InfoBarSeverity.Success);
+        if (outputPath is not null)
+        {
+            await SaveVerifiedAsync(updated, outputPath, token);
+        }
+        if (!ReferenceEquals(updated, image))
+        {
+            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+        }
+        string message = outputPath is null ? text["UndervoltImageUpdated"] :
+            string.Format(text.Culture, text["SaveCompletedMessage"], outputPath);
+        SetNotice(TurboBoostNoticeBar, text["Completed"], message, InfoBarSeverity.Success);
     }
 
     private string FormatUndervolt(UndervoltProfile profile) => string.Join(Environment.NewLine,

@@ -75,6 +75,7 @@ public sealed record SecureBootReport(
     public int DbxUnknownCount { get; init; }
     public IReadOnlyList<(Guid File, IReadOnlyList<string> Types)> UnknownSignatureDatabases { get; init; } = [];
     public bool HasLegacy => Certificates.Any(certificate => certificate.OfficialMicrosoft && !certificate.Modern);
+    public bool HasRemovableLegacyCertificates { get; init; }
     public bool HasTestKey => Certificates.Any(certificate => certificate.TestKey);
     public bool HasDangerousCertificate => Certificates.Any(certificate => certificate.Dangerous);
     public bool HasDangerousNonTestCertificate => Certificates.Any(certificate => certificate.Dangerous && !certificate.TestKey);

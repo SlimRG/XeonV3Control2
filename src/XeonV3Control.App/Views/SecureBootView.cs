@@ -58,8 +58,7 @@ public sealed partial class MainWindow
             includeUpdateBlocked: false);
         card.Children.Add(noticeHost);
 
-        int expectedModern = SecureBootInspector.Catalog.Count(certificate => certificate.Modern);
-        int presentModern = Math.Max(0, expectedModern - report.Missing2023.Count);
+        int presentModern = report.Certificates.Count(certificate => certificate.Modern);
         var metrics = new Grid
         {
             ColumnSpacing = UiResources.Get<double>(UiResourceKeys.LayoutSecureBootMetricsColumnSpacing)
@@ -67,8 +66,7 @@ public sealed partial class MainWindow
         metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         metrics.Children.Add(Metric(text["Certificates"], report.Certificates.Count.ToString(text.Culture)));
-        FrameworkElement modern = Metric(text["Microsoft2023"],
-            string.Format(text.Culture, text["CountRatioFormat"], presentModern, expectedModern));
+        FrameworkElement modern = Metric(text["Microsoft2023"], presentModern.ToString(text.Culture));
         Grid.SetColumn(modern, 1);
         metrics.Children.Add(modern);
         card.Children.Add(metrics);
@@ -119,7 +117,7 @@ public sealed partial class MainWindow
                 notices.Add(new SecureBootNoticeItem(
                     text["CertNoticeLegacyTitle"],
                     text["CertLegacy"],
-                    InfoBarSeverity.Warning));
+                    report.HasRemovableLegacyCertificates ? InfoBarSeverity.Warning : InfoBarSeverity.Informational));
             }
 
             if (report.Missing2023.Count > 0)
@@ -142,7 +140,7 @@ public sealed partial class MainWindow
                     InfoBarSeverity.Warning));
             }
 
-            if (!report.HasLegacy && report.Missing2023.Count == 0 && !report.HasDangerousCertificate)
+            if (!report.HasRemovableLegacyCertificates && report.Missing2023.Count == 0 && !report.HasDangerousCertificate)
             {
                 notices.Add(new SecureBootNoticeItem(
                     text["CertNoticeModernTitle"],
@@ -187,7 +185,8 @@ public sealed partial class MainWindow
                 InfoBarSeverity.Warning));
         }
 
-        bool maintenanceRequired = report.Missing2023.Count > 0 || report.HasLegacy || report.HasDangerousCertificate;
+        bool maintenanceRequired = report.Missing2023.Count > 0 ||
+            report.HasRemovableLegacyCertificates || report.HasDangerousCertificate;
         if (includeUpdateBlocked && maintenanceRequired && !SecureBootMutationPolicy.CanModify(report))
         {
             notices.Add(new SecureBootNoticeItem(
@@ -249,7 +248,8 @@ public sealed partial class MainWindow
         StackPanel card = Card(SecureBootResults, text["SecureBootStatus"]);
         card.Children.Add(Label(text["CertScope"]));
 
-        bool maintenanceRequired = report.Missing2023.Count > 0 || report.HasLegacy || report.HasDangerousCertificate;
+        bool maintenanceRequired = report.Missing2023.Count > 0 ||
+            report.HasRemovableLegacyCertificates || report.HasDangerousCertificate;
         bool mutationBlocked = !SecureBootMutationPolicy.CanModify(report);
         if (managedLayoutAvailable && maintenanceRequired && !mutationBlocked)
         {
