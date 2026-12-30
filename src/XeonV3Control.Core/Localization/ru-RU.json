@@ -751,7 +751,7 @@
   "TurboCheckInstallOrUpdate": "Подготовить образ BIOS",
   "TurboCompareTitle": "Сравнение производительности",
   "TurboTelemetryFormat": "{0}: {1} °C, {2} Вт (PL1 {3} Вт, PL2 {4} Вт)",
-  "TurboTelemetryIdle": "Во время теста здесь будут показаны температура и потребление.",
+  "TurboPowerLimitsHelp": "PL1 ограничивает мощность процессора при длительной нагрузке, PL2 — при коротких пиках. В меню BIOS TurboBoost Unlock им соответствуют поля Long Duration Power Limit (W) и Short Duration Power Limit (W).",
   "TurboCompareBefore": "Оценить без анлока",
   "TurboCompareAfter": "Оценить с анлоком",
   "TurboCompareHint": "Измеряется текущий ПК. Используйте одинаковые питание и охлаждение; новый замер заменит предыдущий.",

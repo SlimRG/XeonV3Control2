@@ -751,7 +751,7 @@
   "TurboCheckInstallOrUpdate": "Prepare BIOS image",
   "TurboCompareTitle": "Performance comparison",
   "TurboTelemetryFormat": "{0}: {1} °C, {2} W (PL1 {3} W, PL2 {4} W)",
-  "TurboTelemetryIdle": "During the test, temperature and power readings will appear here.",
+  "TurboPowerLimitsHelp": "PL1 limits CPU package power under sustained load. PL2 limits power during short bursts. In the BIOS TurboBoost Unlock menu, these are Long Duration Power Limit (W) and Short Duration Power Limit (W).",
   "TurboCompareBefore": "Measure before unlock",
   "TurboCompareAfter": "Measure after unlock",
   "TurboCompareHint": "Measures this PC. Use the same power and cooling; a new result replaces the previous one.",

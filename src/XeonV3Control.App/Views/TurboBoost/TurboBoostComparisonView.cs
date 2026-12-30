@@ -84,7 +84,12 @@ public sealed partial class MainWindow
         panel.Children.Add(Label(text["TurboBenchmarkExtendedHint"]));
         if (comparison.Before is not null) AddRow(panel, text["TurboBefore"], BenchmarkDate(comparison.Before));
         if (comparison.After is not null) AddRow(panel, text["TurboAfter"], BenchmarkDate(comparison.After));
-        var telemetry = Label(turboTelemetrySummary ?? text["TurboTelemetryIdle"]);
+        string powerLimitsHelp = text["TurboPowerLimitsHelp"];
+        string TelemetryText(string? readings) => string.IsNullOrEmpty(readings)
+            ? powerLimitsHelp
+            : readings + "\n" + powerLimitsHelp;
+
+        var telemetry = Label(TelemetryText(turboTelemetrySummary));
         telemetry.Name = "TurboTelemetry";
         panel.Children.Add(telemetry);
         if (comparison.Before is not null && comparison.After is not null && !comparison.CanCompare)
@@ -106,7 +111,7 @@ public sealed partial class MainWindow
                     using var sampleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     IProgress<string> sampleProgress = new Progress<string>(value =>
                     {
-                        if (!token.IsCancellationRequested) telemetry.Text = value;
+                        if (!token.IsCancellationRequested) telemetry.Text = TelemetryText(value);
                     });
                     Task<string?> sampler = Task.Run(async () =>
                     {
@@ -152,7 +157,7 @@ public sealed partial class MainWindow
                     if (!string.IsNullOrWhiteSpace(telemetryResult))
                     {
                         turboTelemetrySummary = telemetryResult;
-                        telemetry.Text = telemetryResult;
+                        telemetry.Text = TelemetryText(telemetryResult);
                     }
                     token.ThrowIfCancellationRequested();
                     string runtime = $"{RuntimeInformation.FrameworkDescription} | {RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture}";

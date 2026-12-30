@@ -751,7 +751,7 @@
   "TurboCheckInstallOrUpdate": "准备 BIOS 映像",
   "TurboCompareTitle": "性能对比",
   "TurboTelemetryFormat": "{0}：{1} °C，{2} W（PL1 {3} W，PL2 {4} W）",
-  "TurboTelemetryIdle": "测试期间将在此显示温度和功耗。",
+  "TurboPowerLimitsHelp": "PL1 限制持续负载下的处理器封装功耗，PL2 限制短时峰值功耗。在 BIOS 的 TurboBoost Unlock 菜单中，它们分别对应 Long Duration Power Limit (W) 和 Short Duration Power Limit (W)。",
   "TurboCompareBefore": "测量解锁前性能",
   "TurboCompareAfter": "测量解锁后性能",
   "TurboCompareHint": "测量当前电脑。请保持电源和散热条件一致；新结果会替换上一次。",

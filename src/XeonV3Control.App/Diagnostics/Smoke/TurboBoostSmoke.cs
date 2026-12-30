@@ -108,6 +108,9 @@ public sealed partial class MainWindow
             "TurboBenchmarkRamLatency", "TurboBenchmarkGame"];
         if (measurements.Any(key => !benchmarkLabels.Contains(text[key])))
             throw new IOException("TurboBoost benchmark rows are incomplete.");
+        if (!TurboTabElements().OfType<TextBlock>().Any(label =>
+                label.Name == "TurboTelemetry" && label.Text.Contains(text["TurboPowerLimitsHelp"], StringComparison.Ordinal)))
+            throw new IOException("TurboBoost telemetry must explain PL1 and PL2.");
         TurboTabs.SelectedItem = TurboOverviewTab;
     }
 }
