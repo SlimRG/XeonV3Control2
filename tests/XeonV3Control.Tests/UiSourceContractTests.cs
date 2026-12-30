@@ -210,14 +210,21 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void UndervoltRuntimeSearchAllowsUnlockOcLockAndInstalledProfile()
+    public void UndervoltDesktopReadsVoltageAndSavesTheUpdatedImage()
     {
         string source = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Hardware", "UndervoltSearch.cs"));
-        Assert.IsFalse(source.Contains("OperationError.VoltageOcLock", StringComparison.Ordinal));
-        Assert.IsFalse(source.Contains("OperationError.VoltageExistingOffsets", StringComparison.Ordinal));
-        Assert.IsFalse(source.Contains("requireZero", StringComparison.Ordinal));
-        StringAssert.Contains(source, "OC Lock is deliberately");
+        StringAssert.Contains(source, "(0x10UL << 32)");
+        Assert.IsFalse(source.Contains("0x11", StringComparison.Ordinal));
+        Assert.IsFalse(source.Contains("UndervoltSearchResult Run(", StringComparison.Ordinal));
+
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostUndervoltView.cs"));
+        StringAssert.Contains(view, "SystemFileSaveDialog.PickFile");
+        StringAssert.Contains(view, "outputPath: destination");
+        StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.InstallFileAsync");
+        StringAssert.Contains(view, "SaveVerifiedAsync(updated, outputPath, token)");
+        Assert.IsFalse(view.Contains("UndervoltSearch.Manual(", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -1122,14 +1129,15 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void FlashPreflightReanalyzesExactBytes()
+    public void SaveVerifiesExactBytesBeforePublishingTheImageFile()
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
-        StringAssert.Contains(save, "targetImage = await Task.Run(() => BiosImageLoader.Analyze(target, image.FilePath));");
-        StringAssert.Contains(save, "BiosImageLoader.EnsureValidBiosImage(targetImage)");
-        StringAssert.Contains(save, "FlashBios(target, targetImage");
-        Assert.IsFalse(save.Contains("TpmRouteFixPackage", StringComparison.Ordinal));
+        StringAssert.Contains(save, "BiosImageLoader.ReadVerifiedBytesAsync(image, token)");
+        StringAssert.Contains(save, "IsSourceImagePath(image, destination)");
+        int verify = save.IndexOf("SHA256.HashDataAsync(verify, token)", StringComparison.Ordinal);
+        int publish = save.IndexOf("File.Move(partial, full, overwrite: true)", StringComparison.Ordinal);
+        Assert.IsTrue(verify >= 0 && publish > verify);
     }
 
     [TestMethod]
@@ -1199,25 +1207,17 @@ public sealed class UiSourceContractTests
 
 
     [TestMethod]
-    public void FlashKeepsTheBitLockerRecoveryWarningAndWritesOnlyBios()
+    public void DesktopDoesNotExposeHardwareProgrammingFromSave()
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
-        StringAssert.Contains(save, "BitLockerWarningMessage");
-        StringAssert.Contains(save, "BitLockerWarningTitle");
-        Assert.IsFalse(save.Contains("BitLockerStatusTitle", StringComparison.Ordinal));
         Assert.IsFalse(save.Contains("BitLockerReader", StringComparison.Ordinal));
-        Assert.IsFalse(save.Contains("BitLockerProtectionStatus", StringComparison.Ordinal));
-        StringAssert.Contains(save, "FlashBios(target, targetImage");
-        StringAssert.Contains(save, "originalEngineReport");
-        StringAssert.Contains(save, "AddChangedEngineNotice(content, targetImage);");
-        StringAssert.Contains(save, "byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);");
-        StringAssert.Contains(save, "FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine");
-        StringAssert.Contains(save, "requiredScope: FirmwareReadScope.FullSpi");
-        int backupDump = save.IndexOf("VerifiedDump.CreateAsync(", StringComparison.Ordinal);
-        int liveBackupRead = save.IndexOf("liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image", StringComparison.Ordinal);
-        int engineFlash = save.IndexOf("FlashEngineRegion(liveBackupBytes, backup.Image, targetEngine", StringComparison.Ordinal);
-        Assert.IsTrue(backupDump >= 0 && liveBackupRead > backupDump && engineFlash > liveBackupRead);
+        Assert.IsFalse(save.Contains("FlashActiveImage", StringComparison.Ordinal));
+        Assert.IsFalse(save.Contains("X99SpiFlasher", StringComparison.Ordinal));
+
+        string project = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "XeonV3Control.App.csproj"));
+        StringAssert.Contains(project, "IMAGE_ONLY_APP");
     }
 
     [TestMethod]
@@ -1358,7 +1358,6 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(app, "SecondaryActionButtonStyle");
 
         string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SaveView.cs"));
-        StringAssert.Contains(save, "UiResourceKeys.SecondaryActionButtonStyle");
         StringAssert.Contains(save, "UiResourceKeys.PrimaryActionButtonStyle");
     }
 

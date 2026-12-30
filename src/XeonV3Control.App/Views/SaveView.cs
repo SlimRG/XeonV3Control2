@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         {
             Content = text["SaveImageButton"],
             HorizontalAlignment = HorizontalAlignment.Left,
-            Style = UiResources.Get<Style>(UiResourceKeys.SecondaryActionButtonStyle)
+            Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle)
         };
         saveButton.Click += SaveActiveImage;
         save.Children.Add(saveButton);
