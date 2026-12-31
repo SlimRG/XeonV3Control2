@@ -119,7 +119,7 @@ public sealed class ResidentConfigTests
     }
 
     [TestMethod]
-    public void ReBarNvStrapsIsReadOnlyInSystem()
+    public void ReBarNvStrapsEnablesAndDisablesInSystem()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
         byte[] withNvStraps = ReBarImageUpdater.Apply(source, ReBarModule.NvStrapsReBar);
@@ -130,9 +130,18 @@ public sealed class ResidentConfigTests
         ReBarSystemReport report = ReBarSystemConfigurator.Inspect(image, liveDump: true, (name, _) =>
             name == ReBarSystemConfigurator.NvStrapsVariable ? variable : null);
         Assert.IsTrue(report.State.Enabled);
-        Assert.AreEqual("ReBarSystemNvStrapsReadOnly", report.Reason);
-        Assert.IsFalse(report.CanConfigure);
-        Assert.ThrowsExactly<InvalidDataException>(() =>
-            ReBarSystemConfigurator.BuildWrite(ReBarModule.NvStrapsReBar, 10));
+        Assert.IsTrue(report.CanConfigure);
+        Assert.IsNull(report.Reason);
+
+        ReBarVariableWrite enable = ReBarSystemConfigurator.BuildWrite(ReBarModule.NvStrapsReBar, 1);
+        Assert.AreEqual(ReBarSystemConfigurator.NvStrapsVariable, enable.Name);
+        Assert.AreEqual(14, enable.Data.Length);
+        Assert.AreEqual((byte)64, enable.Data[0]);
+        Assert.AreEqual((byte)2, enable.Data[1]);
+        Assert.IsTrue(enable.Data.Skip(2).All(value => value == 0));
+
+        ReBarVariableWrite disable = ReBarSystemConfigurator.BuildWrite(ReBarModule.NvStrapsReBar, 0);
+        Assert.AreEqual(14, disable.Data.Length);
+        Assert.IsTrue(disable.Data.All(value => value == 0));
     }
 }

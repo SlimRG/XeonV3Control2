@@ -56,26 +56,52 @@ public static class ReBarSystemConfigurator
             _ => new ReBarRuntimeState(false, false, null, null)
         };
 
-        if (reason is null && module == ReBarModule.NvStrapsReBar)
-            reason = "ReBarSystemNvStrapsReadOnly";
-
         return new(module, project, version, liveDump, reason is null, reason, state);
     }
 
     public static byte[] BuildWritePayload(ReBarModule module, int stateValue)
     {
+        if (module == ReBarModule.NvStrapsReBar)
+            return BuildNvStrapsPayload(stateValue != 0);
         if (module != ReBarModule.ReBarUefi)
-            throw new InvalidDataException("ReBarSystemNvStrapsReadOnly");
+            throw new InvalidDataException("ReBarSystemUnsupportedModule");
         if (!ReBarStateValues.Contains(stateValue))
             throw new ArgumentOutOfRangeException(nameof(stateValue));
         return [(byte)stateValue];
     }
 
-    public static ReBarVariableWrite BuildWrite(ReBarModule module, int stateValue) =>
-        module == ReBarModule.ReBarUefi
-            ? new ReBarVariableWrite(ReBarStateVariable, "{" + ReBarStateGuid.ToUpperInvariant() + "}",
-                BuildWritePayload(module, stateValue), VariableAttributes)
-            : throw new InvalidDataException("ReBarSystemNvStrapsReadOnly");
+    /// <summary>
+    /// Minimal NvStrapsConfig (header + three zero counts = 14 bytes):
+    /// nPciBarSize u8, nOptionFlags u16, nSetupVarCRC u64, then selector counts.
+    /// Enabling writes the vendor "E" (globalEnable=2, Turing BAR 2 GiB) plus the
+    /// recommended "P" PCI selector 64 (configure PCI BAR for selected GPUs only).
+    /// Disabling writes an all-zero configuration; the driver then stays unconfigured.
+    /// </summary>
+    public static byte[] BuildNvStrapsPayload(bool enabled)
+    {
+        byte[] data = new byte[14];
+        if (enabled)
+        {
+            data[0] = 64; // TARGET_PCI_BAR_SIZE_GPU_ONLY
+            data[1] = 2;  // nOptionFlags low bits: globalEnable = 2 (enable auto for Turing)
+        }
+        return data;
+    }
+
+    public static ReBarVariableWrite BuildWrite(ReBarModule module, int stateValue)
+    {
+        if (module == ReBarModule.NvStrapsReBar)
+        {
+            return new ReBarVariableWrite(NvStrapsVariable, "{" + NvStrapsGuid.ToUpperInvariant() + "}",
+                BuildNvStrapsPayload(stateValue != 0), VariableAttributes);
+        }
+        if (module == ReBarModule.ReBarUefi)
+        {
+            return new ReBarVariableWrite(ReBarStateVariable, "{" + ReBarStateGuid.ToUpperInvariant() + "}",
+                BuildWritePayload(module, stateValue), VariableAttributes);
+        }
+        throw new InvalidDataException("ReBarSystemUnsupportedModule");
+    }
 
     public static string ReBarStateDescription(int state) => state switch
     {

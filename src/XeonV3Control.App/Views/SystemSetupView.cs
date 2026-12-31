@@ -288,14 +288,22 @@ public sealed partial class MainWindow
             return;
         }
 
-        var sizeBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 220 };
-        foreach (int value in ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0))
-            sizeBox.Items.Add($"{ReBarSystemConfigurator.ReBarStateDescription(value)} ({value})");
-        int current = system.State.ReBarState is { } currentState && currentState != 0 ? currentState : 10;
-        int index = ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0).ToList().IndexOf(current);
-        sizeBox.SelectedIndex = index >= 0 ? index : 1;
-        card.Children.Add(Label(text["ReBarSystemSizeLabel"]));
-        card.Children.Add(sizeBox);
+        ComboBox? sizeBox = null;
+        if (system.Module == ReBarModule.ReBarUefi)
+        {
+            sizeBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 220 };
+            foreach (int value in ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0))
+                sizeBox.Items.Add($"{ReBarSystemConfigurator.ReBarStateDescription(value)} ({value})");
+            int current = system.State.ReBarState is { } currentState && currentState != 0 ? currentState : 10;
+            int index = ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0).ToList().IndexOf(current);
+            sizeBox.SelectedIndex = index >= 0 ? index : 1;
+            card.Children.Add(Label(text["ReBarSystemSizeLabel"]));
+            card.Children.Add(sizeBox);
+        }
+        else
+        {
+            card.Children.Add(Label(text["ReBarSystemNvStrapsHint"]));
+        }
 
         var apply = new Button
         {
@@ -304,8 +312,12 @@ public sealed partial class MainWindow
             Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle)
         };
         AutomationProperties.SetName(apply, text["ReBarSystemEnable"]);
-        apply.Click += async (_, _) => await ApplyReBarSystemStateAsync(image, system.Module!.Value,
-            ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0).ElementAt(Math.Max(0, sizeBox.SelectedIndex)));
+        apply.Click += async (_, _) =>
+        {
+            int selectedSize = sizeBox is null ? 1 :
+                ReBarSystemConfigurator.ReBarStateValues.Where(value => value != 0).ElementAt(Math.Max(0, sizeBox.SelectedIndex));
+            await ApplyReBarSystemStateAsync(image, system.Module!.Value, selectedSize);
+        };
         card.Children.Add(apply);
 
         if (system.State.Enabled)
@@ -342,7 +354,7 @@ public sealed partial class MainWindow
             catch (InvalidDataException)
             {
                 ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["Error"],
-                    text["ReBarSystemNvStrapsReadOnly"], InfoBarSeverity.Warning);
+                    text["ReBarSystemUnsupportedModule"], InfoBarSeverity.Warning);
                 return;
             }
 

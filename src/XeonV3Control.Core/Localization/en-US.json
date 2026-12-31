@@ -1271,5 +1271,7 @@
   "ReBarSystemNotFound": "No ReBAR library is present in the image. Install one first, flash it, reboot and open a live dump.",
   "ReBarSystemNvStrapsReadOnly": "NvStrapsReBar is shown read-only. Configure it with the vendor NvStrapsReBar.exe tool.",
   "ReBarSystemWriteFailed": "Could not write the ReBAR NVRAM variable",
-  "UefiDriverIdentity": "Driver identity"
+  "UefiDriverIdentity": "Driver identity",
+  "ReBarSystemNvStrapsHint": "Enables the vendor auto configuration for Turing GPUs (GPU BAR up to 2 GiB via straps, PCI BAR for selected GPUs only). Reboot required; disable before changing BIOS Setup or GPU.",
+  "ReBarSystemUnsupportedModule": "This ReBAR library cannot be configured by the application."
 }
