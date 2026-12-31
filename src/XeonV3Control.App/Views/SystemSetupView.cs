@@ -50,12 +50,12 @@ public sealed partial class MainWindow
             installation.Driver.FileGuid, installation.Driver.VolumeOffset, installation.Driver.FileOffset,
             installation.Driver.Sha256));
 
-        ResidentConfigStatusReport? status = ResidentConfigProvisioner.ReadStatus(ReadVariable);
-        if (status is not null)
+        string? exitReason = NvUnlockNvux2.ReadExitReason(ReadVariable);
+        if (!string.IsNullOrEmpty(exitReason))
         {
-            AddRow(card, text["NvUnlockStatusLabel"], StatusText(status));
+            AddRow(card, text["NvUnlockStatusLabel"], exitReason);
         }
-        string? fail = ResidentConfigProvisioner.ReadFailureCounter(ReadVariable);
+        string? fail = NvUnlockNvux2.ReadFailureCounter(ReadVariable);
         if (!string.IsNullOrEmpty(fail))
         {
             AddRow(card, text["NvUnlockAttemptsLabel"], fail);
@@ -135,21 +135,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private string StatusText(ResidentConfigStatusReport status) => status.Code switch
-    {
-        ResidentConfigStatus.None => text["NvUnlockStatusNone"],
-        ResidentConfigStatus.Applied => text["NvUnlockStatusApplied"],
-        ResidentConfigStatus.BadArm => text["NvUnlockStatusBadArm"],
-        ResidentConfigStatus.VolumeNotFound => text["NvUnlockStatusVolumeNotFound"],
-        ResidentConfigStatus.FileMissing => text["NvUnlockStatusFileMissing"],
-        ResidentConfigStatus.DigestMismatch => text["NvUnlockStatusDigestMismatch"],
-        ResidentConfigStatus.InvalidConfig => text["NvUnlockStatusInvalidConfig"],
-        ResidentConfigStatus.BudgetExhausted => text["NvUnlockStatusBudgetExhausted"],
-        ResidentConfigStatus.ReadError => text["NvUnlockStatusReadError"],
-        ResidentConfigStatus.CounterInvalid => text["NvUnlockStatusCounterInvalid"],
-        _ => ((int)status.Code).ToString(System.Globalization.CultureInfo.InvariantCulture)
-    };
-
     private async Task DisarmResidentConfigAsync()
     {
         if (operation is not null) return;
@@ -158,9 +143,9 @@ public sealed partial class MainWindow
             await RunOperation(token =>
             {
                 token.ThrowIfCancellationRequested();
-                string braced = "{" + ResidentConfigConstants.VariableVendorGuid.ToUpperInvariant() + "}";
-                FirmwareVariableWriter.DeleteVerified(ResidentConfigConstants.ArmVariable, braced, out string armError);
-                FirmwareVariableWriter.DeleteVerified(ResidentConfigConstants.FailVariable, braced, out string failError);
+                string braced = "{" + NvUnlockNvux2.VendorGuid.ToUpperInvariant() + "}";
+                FirmwareVariableWriter.DeleteVerified(NvUnlockNvux2.ArmVariable, braced, out string armError);
+                FirmwareVariableWriter.DeleteVerified(NvUnlockNvux2.FailVariable, braced, out string failError);
                 _ = armError;
                 _ = failError;
                 return Task.CompletedTask;
@@ -219,9 +204,15 @@ public sealed partial class MainWindow
             var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (SetupTarget target in targets) combo.Items.Add(target.Label);
             combo.SelectedIndex = 0;
+            var familyBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (string family in NvUnlockAssetTool.SupportedFamilies)
+                familyBox.Items.Add(text["NvUnlockFamily" + family]);
+            familyBox.SelectedIndex = 0;
             var content = new StackPanel { Spacing = 8 };
             content.Children.Add(Label(text["SetupWizardPrompt"]));
             content.Children.Add(combo);
+            content.Children.Add(Label(text["SetupWizardFamilyLabel"]));
+            content.Children.Add(familyBox);
             content.Children.Add(Notice(string.Empty, text["SetupWizardBitLockerWarning"], InfoBarSeverity.Warning));
 
             var dialog = new ContentDialog
@@ -235,16 +226,20 @@ public sealed partial class MainWindow
             if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary ||
                 operation is not null || !ReferenceEquals(activeImage, image)) return;
             SetupTarget selected = targets[Math.Max(0, combo.SelectedIndex)];
+            string selectedFamily = NvUnlockAssetTool.SupportedFamilies[Math.Max(0, familyBox.SelectedIndex)];
 
             await RunOperation(async token =>
             {
                 await Task.Run(() =>
                 {
+                    token.ThrowIfCancellationRequested();
+                    using NvUnlockGeneratedAssets generated = NvUnlockAssetTool.Generate(selectedFamily, token);
+                    token.ThrowIfCancellationRequested();
                     string root = selected.Volume is { } volume
                         ? volume.RootPath
                         : ResidentSystemService.CreateFat32ConfigPartition(selected.Extent!);
-                    ResidentProvisionedVolume provisioned = ResidentConfigProvisioner.PrepareVolume(root);
-                    foreach (ResidentVariableWrite write in ResidentConfigProvisioner.BuildAuthorizationWrites(provisioned))
+                    NvUnlockProvisionedVolume provisioned = NvUnlockNvux2.PrepareVolume(root, generated.Directory);
+                    foreach (ResidentVariableWrite write in NvUnlockNvux2.BuildAuthorizationWrites(provisioned))
                     {
                         if (!FirmwareVariableWriter.WriteVerified(write.Name, write.Guid, write.Data,
                                 write.Attributes, out string error))

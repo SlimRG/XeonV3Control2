@@ -119,6 +119,59 @@ public sealed class ResidentConfigTests
     }
 
     [TestMethod]
+    public void Nvux2FingerprintMatchesPolicyShapeAndChangesWithControls()
+    {
+        Assert.AreEqual(32, NvUnlockNvux2.ConfigPaths.Count);
+        Assert.AreEqual(@"\dxe-manifest.txt", NvUnlockNvux2.ConfigPaths[^1]);
+        var snapshot = Enumerable.Repeat<byte[]?>(null, NvUnlockNvux2.ConfigPaths.Count).ToList();
+        byte[] baseline = NvUnlockNvux2.ComputeFingerprint(snapshot);
+        Assert.AreEqual(32, baseline.Length);
+        snapshot[0] = [];
+        byte[] emptyPresent = NvUnlockNvux2.ComputeFingerprint(snapshot);
+        Assert.IsFalse(baseline.AsSpan().SequenceEqual(emptyPresent));
+        snapshot[0] = "5"u8.ToArray();
+        Assert.IsFalse(emptyPresent.AsSpan().SequenceEqual(NvUnlockNvux2.ComputeFingerprint(snapshot)));
+
+        byte[] arm = NvUnlockNvux2.BuildArmPayload(Enumerable.Range(0, 16).Select(i => (byte)i).ToArray(),
+            baseline);
+        Assert.AreEqual(53, arm.Length);
+        Assert.AreEqual("NVUX2", System.Text.Encoding.ASCII.GetString(arm, 0, 5));
+        Assert.IsTrue(NvUnlockNvux2.TryParseArmPayload(arm, out byte[] identity, out byte[] fingerprint));
+        CollectionAssert.AreEqual(baseline, fingerprint);
+        Assert.AreEqual(15, identity[15]);
+    }
+
+    [TestMethod]
+    public void Nvux2AssetsManifestAndSnapshotAreBuiltFromVolumeFiles()
+    {
+        DirectoryInfo volume = Directory.CreateTempSubdirectory("nvux2-volume-");
+        DirectoryInfo assets = Directory.CreateTempSubdirectory("nvux2-assets-");
+        try
+        {
+            File.WriteAllBytes(Path.Combine(assets.FullName, "booter_load_ad102.bin"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(assets.FullName, "gsp_boot_ad102.bin"), [4, 5, 6]);
+            IReadOnlyList<string> names = NvUnlockNvux2.InstallAssets(volume.FullName, assets.FullName);
+            CollectionAssert.AreEquivalent(new[] { "booter_load_ad102.bin", "gsp_boot_ad102.bin" }, names.ToArray());
+            string manifest = NvUnlockNvux2.BuildManifest(names, volume.FullName);
+            File.WriteAllText(Path.Combine(volume.FullName, NvUnlockNvux2.ManifestFile), manifest);
+            File.WriteAllText(Path.Combine(volume.FullName, NvUnlockNvux2.ArmMarker), "5");
+            File.WriteAllBytes(Path.Combine(volume.FullName, NvUnlockNvux2.NoConfirmMarker), []);
+            Assert.IsTrue(manifest.Contains("\\booter_load_ad102.bin", StringComparison.Ordinal));
+            List<byte[]?> snapshot = NvUnlockNvux2.ReadSnapshot(volume.FullName);
+            Assert.IsNotNull(snapshot[0]);
+            Assert.IsNotNull(snapshot[1]);
+            Assert.IsNotNull(snapshot[^1]);
+            Assert.AreEqual(32, snapshot.Count);
+            Assert.AreEqual(32, NvUnlockNvux2.ComputeFingerprint(snapshot).Length);
+        }
+        finally
+        {
+            volume.Delete(recursive: true);
+            assets.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void ReBarNvStrapsEnablesAndDisablesInSystem()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));

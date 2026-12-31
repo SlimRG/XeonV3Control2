@@ -8,7 +8,7 @@ namespace XeonV3Control.Core;
 public static class ResidentConfigConstants
 {
     public const string VariableVendorGuid = "7e4c9b2a-3f5d-4c61-9a8b-1d2e3f405162";
-    public const string DriverFileGuid = "3f8c2e5a-9b1d-4c7e-8a6f-2d5c1b9e4a70";
+    public const string DriverFileGuid = "2e7f7609-a04c-4593-b88a-651a03812f2a";
     public const string ArmVariable = "Xv3CfgArm";
     public const string FailVariable = "Xv3CfgFail";
     public const string StatusVariable = "Xv3CfgStatus";
