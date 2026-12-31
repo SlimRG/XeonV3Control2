@@ -189,6 +189,7 @@ public sealed partial class MainWindow
         manualPanel.Children.Add(Label(text["UndervoltBootOnly"]));
         var manualSave = new Button
         {
+            Name = "TurboUndervoltSaveButton",
             Content = text["UndervoltManualWrite"],
             Style = UiResources.Get<Style>(UiResourceKeys.PrimaryActionButtonStyle),
             HorizontalAlignment = HorizontalAlignment.Left,

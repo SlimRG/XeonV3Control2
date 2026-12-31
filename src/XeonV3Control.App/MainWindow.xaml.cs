@@ -479,11 +479,21 @@ public sealed partial class MainWindow : Window
                 if (FindTurboBoostAction("TurboBoostEvaluate") is not null ||
                     FindTurboBoostAction("TurboCompareBefore") is not { IsEnabled: true } ||
                     FindTurboBoostAction("TurboCompareAfter") is not { IsEnabled: true } ||
-                    FindTurboBoostAction("UndervoltStart") is not { IsEnabled: true } ||
                     (canInstall && !canUpdate ? install is not { IsEnabled: true } : install is not null) ||
                     (canUpdate ? update is not { IsEnabled: true } : update is not null))
                 {
                     throw new IOException("TurboBoost Unlock must expose direct installation or update without evaluation.");
+                }
+
+                bool canSave = TurboBoostSetupImageUpdater.IsPrepared(image) &&
+                    !TurboBoostUnlockImageUpdater.HasModuleConflict(image);
+                Button? save = TurboTabElements().OfType<Button>()
+                    .SingleOrDefault(button => button.Name == "TurboUndervoltSaveButton");
+                if (save is null || save.IsEnabled != canSave || !Equals(save.Content, text["UndervoltManualWrite"]) ||
+                    FindTurboBoostAction("UndervoltStart") is not null ||
+                    FindTurboBoostAction("UndervoltManualTest") is not null)
+                {
+                    throw new IOException("TurboBoost settings must expose image save without live voltage testing.");
                 }
             }
 
