@@ -60,6 +60,7 @@ public static class SecureBootImageUpdater
             SecureBootStorePair[] pairs = FindCertificateStorePairs(source, image, token);
             var reports = new List<SecureBootReport>(platformKeys.Length + (pairs.Length * 2));
             var missing = new HashSet<BundledCertificate>();
+            var retainedCompatibility = new HashSet<string>(StringComparer.Ordinal);
             bool hasRemovableLegacy = false;
             foreach (FfsFileLocation platformKey in platformKeys)
             {
@@ -74,6 +75,14 @@ public static class SecureBootImageUpdater
                 hasRemovableLegacy |= kek.HasLegacy || db.Certificates.Any(
                     certificate => certificate.OfficialMicrosoft && !certificate.Modern &&
                         MustRemoveCertificate(certificate, isDb: true));
+                foreach (FirmwareCertificate certificate in db.Certificates)
+                {
+                    if (certificate.OfficialMicrosoft && !certificate.Modern &&
+                        certificate.Sha256 is MicrosoftUefiCa2011 or WindowsProductionPca2011)
+                    {
+                        retainedCompatibility.Add(certificate.Sha256);
+                    }
+                }
                 missing.UnionWith(ExpectedKekCertificates().Where(certificate => !HasCertificate(kek, certificate)));
                 missing.UnionWith(ExpectedDbCertificates(db).Where(certificate => !HasCertificate(db, certificate)));
             }
@@ -91,7 +100,8 @@ public static class SecureBootImageUpdater
                 reports.Any(report => report.Incomplete),
                 reports.Sum(report => report.InvalidCertificateCount))
             {
-                HasRemovableLegacyCertificates = hasRemovableLegacy
+                HasRemovableLegacyCertificates = hasRemovableLegacy,
+                RetainedCompatibilityCertificates = retainedCompatibility
             };
         }
         catch (InvalidDataException error) when (

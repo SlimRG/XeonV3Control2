@@ -41,6 +41,7 @@ public sealed partial class MainWindow
 
         if (report.Modules.Count != 0)
             summary.Children.Add(Label(text["ReBarRuntimeNotVerified"]));
+        AddReBarSystemControls(summary, image, report);
         SetupOptionValue[] setupValues = image.FilePath is { Length: > 0 } setupPath && File.Exists(setupPath)
             ? SetupOptionReader.Read(File.ReadAllBytes(setupPath), image)
             : [];

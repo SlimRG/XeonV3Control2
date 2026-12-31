@@ -76,6 +76,14 @@ public sealed record SecureBootReport(
     public IReadOnlyList<(Guid File, IReadOnlyList<string> Types)> UnknownSignatureDatabases { get; init; } = [];
     public bool HasLegacy => Certificates.Any(certificate => certificate.OfficialMicrosoft && !certificate.Modern);
     public bool HasRemovableLegacyCertificates { get; init; }
+    // Microsoft 2011 compatibility CAs deliberately retained in db after repair.
+    // They are expired, but not revoked, and must not be reported as a problem.
+    public IReadOnlySet<string> RetainedCompatibilityCertificates { get; init; } =
+        new HashSet<string>(StringComparer.Ordinal);
+    public bool IsRetainedCompatibility(FirmwareCertificate certificate) =>
+        RetainedCompatibilityCertificates.Contains(certificate.Sha256);
+    public bool HasUnretainedLegacy => Certificates.Any(certificate =>
+        certificate.OfficialMicrosoft && !certificate.Modern && !IsRetainedCompatibility(certificate));
     public bool HasTestKey => Certificates.Any(certificate => certificate.TestKey);
     public bool HasDangerousCertificate => Certificates.Any(certificate => certificate.Dangerous);
     public bool HasDangerousNonTestCertificate => Certificates.Any(certificate => certificate.Dangerous && !certificate.TestKey);

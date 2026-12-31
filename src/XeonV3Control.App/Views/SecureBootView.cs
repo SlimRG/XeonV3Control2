@@ -112,7 +112,9 @@ public sealed partial class MainWindow
         }
         else
         {
-            if (report.HasLegacy)
+            // Retained Microsoft 2011 db CAs are intentional compatibility anchors after repair.
+            // Only report legacy certificates that still need attention.
+            if (report.HasUnretainedLegacy)
             {
                 notices.Add(new SecureBootNoticeItem(
                     text["CertNoticeLegacyTitle"],
@@ -282,7 +284,9 @@ public sealed partial class MainWindow
         DateTime now = DateTime.UtcNow;
         foreach (FirmwareCertificate certificate in report.Certificates)
         {
-            string dateState = certificate.NotBeforeUtc > now ? text["CertNotYetValid"] :
+            bool retainedCompatibility = report.IsRetainedCompatibility(certificate);
+            string dateState = retainedCompatibility ? text["CertRetainedCompatibility"] :
+                certificate.NotBeforeUtc > now ? text["CertNotYetValid"] :
                 certificate.ExpiresUtc <= now ? text["CertExpired"] :
                 certificate.ExpiresUtc <= now.AddMonths(SecureBootCertificatePolicy.ExpiryWarningMonths)
                     ? string.Format(text.Culture, text["CertExpiresSoonFormat"], SecureBootCertificatePolicy.ExpiryWarningMonths)
@@ -303,7 +307,7 @@ public sealed partial class MainWindow
                 _ => keyInfo
             };
 
-            list.Children.Add(CertificateItem(certificate, dateState, verification, keyInfo, now));
+            list.Children.Add(CertificateItem(certificate, dateState, verification, keyInfo, now, retainedCompatibility));
         }
 
         if (report.InvalidCertificateCount > 0)
@@ -331,7 +335,8 @@ public sealed partial class MainWindow
         string dateState,
         string verification,
         string keyInfo,
-        DateTime now)
+        DateTime now,
+        bool retainedCompatibility)
     {
         var content = new StackPanel
         {
@@ -358,7 +363,7 @@ public sealed partial class MainWindow
             content.Children.Add(Label(line));
         }
 
-        string style = CertificateSeverity(certificate, now) switch
+        string style = CertificateSeverity(certificate, now, retainedCompatibility) switch
         {
             InfoBarSeverity.Error => UiResourceKeys.CertificateErrorBorderStyle,
             InfoBarSeverity.Warning => UiResourceKeys.CertificateWarningBorderStyle,
@@ -371,16 +376,25 @@ public sealed partial class MainWindow
         };
     }
 
-    private static InfoBarSeverity? CertificateSeverity(FirmwareCertificate certificate, DateTime now)
+    private static InfoBarSeverity? CertificateSeverity(
+        FirmwareCertificate certificate,
+        DateTime now,
+        bool retainedCompatibility)
     {
         if (certificate.SignatureStatus == CertificateSignatureStatus.Invalid)
         {
             return InfoBarSeverity.Error;
         }
         if (certificate.Dangerous || !certificate.StrongPublicKey ||
-            certificate.SignatureAlgorithmStatus != CertificateSignatureAlgorithmStatus.Strong ||
-            certificate.NotBeforeUtc > now || certificate.ExpiresUtc <= now ||
-            certificate.ExpiresUtc <= now.AddMonths(SecureBootCertificatePolicy.ExpiryWarningMonths))
+            certificate.SignatureAlgorithmStatus != CertificateSignatureAlgorithmStatus.Strong)
+        {
+            return InfoBarSeverity.Warning;
+        }
+        // Retained Microsoft 2011 db CAs are expired by design but remain valid trust anchors;
+        // do not mark them as a warning after Secure Boot repair.
+        if (!retainedCompatibility &&
+            (certificate.NotBeforeUtc > now || certificate.ExpiresUtc <= now ||
+             certificate.ExpiresUtc <= now.AddMonths(SecureBootCertificatePolicy.ExpiryWarningMonths)))
         {
             return InfoBarSeverity.Warning;
         }
@@ -415,7 +429,8 @@ public sealed partial class MainWindow
             .SelectMany(item => item.Children.OfType<Expander>()).Single();
         var list = (StackPanel)expander.Content;
         Border[] cards = list.Children.OfType<Border>().ToArray();
-        IReadOnlyList<FirmwareCertificate> certificates = (image.ManagedSecureBoot ?? image.SecureBoot).Certificates;
+        SecureBootReport secureBootReport = image.ManagedSecureBoot ?? image.SecureBoot;
+        IReadOnlyList<FirmwareCertificate> certificates = secureBootReport.Certificates;
         if (cards.Length != certificates.Count)
         {
             throw new IOException("The certificate list does not match the Secure Boot report.");
@@ -456,7 +471,8 @@ public sealed partial class MainWindow
                 {
                     Border card = cards[index];
                     FirmwareCertificate certificate = certificates[index];
-                    Border reference = CertificateSeverity(certificate, now) switch
+                    Border reference = CertificateSeverity(certificate, now,
+                        secureBootReport.IsRetainedCompatibility(certificate)) switch
                     {
                         InfoBarSeverity.Error => error,
                         InfoBarSeverity.Warning => warning,

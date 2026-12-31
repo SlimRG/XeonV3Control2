@@ -210,7 +210,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void UndervoltDesktopReadsVoltageAndSavesTheUpdatedImage()
+    public void UndervoltDesktopReadsVoltageAndUpdatesTheWorkspaceImageWithoutExport()
     {
         string source = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Hardware", "UndervoltSearch.cs"));
@@ -220,10 +220,11 @@ public sealed class UiSourceContractTests
 
         string view = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostUndervoltView.cs"));
-        StringAssert.Contains(view, "SystemFileSaveDialog.PickFile");
-        StringAssert.Contains(view, "outputPath: destination");
+        StringAssert.Contains(view, "UpdateUndervoltImage(image, profile, token, applyManualSettings: true)");
         StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.InstallFileAsync");
-        StringAssert.Contains(view, "SaveVerifiedAsync(updated, outputPath, token)");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost)");
+        Assert.IsFalse(view.Contains("SystemFileSaveDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("SaveVerifiedAsync", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("UndervoltSearch.Manual(", StringComparison.Ordinal));
     }
 
@@ -629,6 +630,9 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "if (managedLayoutAvailable && maintenanceRequired && !mutationBlocked)");
         StringAssert.Contains(source, "Content = IconText(UiGlyphs.UpdateCertificate, text[\"CertUpdate\"])");
         StringAssert.Contains(source, "repairButton.Click += RepairSecureBoot;");
+        StringAssert.Contains(source, "if (report.HasUnretainedLegacy)");
+        StringAssert.Contains(source, "report.IsRetainedCompatibility(certificate)");
+        StringAssert.Contains(source, "text[\"CertRetainedCompatibility\"]");
         Assert.IsFalse(source.Contains("UpdateCertificates", StringComparison.Ordinal));
         Assert.IsFalse(source.Contains("SecureBootNoticeText", StringComparison.Ordinal));
         Assert.IsFalse(source.Contains("CompactStatus", StringComparison.Ordinal));
@@ -1133,6 +1137,9 @@ public sealed class UiSourceContractTests
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
+        StringAssert.Contains(save, "activeImage is not BiosImage image");
+        StringAssert.Contains(save, "SystemFileSaveDialog.PickFile");
+        StringAssert.Contains(save, "await SaveVerifiedAsync(image, destination, token);");
         StringAssert.Contains(save, "BiosImageLoader.ReadVerifiedBytesAsync(image, token)");
         StringAssert.Contains(save, "IsSourceImagePath(image, destination)");
         int verify = save.IndexOf("SHA256.HashDataAsync(verify, token)", StringComparison.Ordinal);
@@ -1207,17 +1214,40 @@ public sealed class UiSourceContractTests
 
 
     [TestMethod]
-    public void DesktopDoesNotExposeHardwareProgrammingFromSave()
+    public void SavePageFlashesOnlyAfterConfirmationAndDisablesFlashingInSmoke()
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
         Assert.IsFalse(save.Contains("BitLockerReader", StringComparison.Ordinal));
-        Assert.IsFalse(save.Contains("FlashActiveImage", StringComparison.Ordinal));
-        Assert.IsFalse(save.Contains("X99SpiFlasher", StringComparison.Ordinal));
+        StringAssert.Contains(save, "flashButton.Click += FlashActiveImage");
+        StringAssert.Contains(save, "BiosImageLoader.Analyze(target, image.FilePath)");
+        StringAssert.Contains(save, "FlashBios(target, targetImage, biosProgress, token)");
+        StringAssert.Contains(save, "IsEnabled = smokeDirectory is null");
+        int confirm = save.IndexOf("await ShowDialogAsync(dialog) != ContentDialogResult.Primary", StringComparison.Ordinal);
+        int open = save.IndexOf("ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged)",
+            StringComparison.Ordinal);
+        Assert.IsTrue(confirm >= 0 && open > confirm);
+    }
 
-        string project = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "XeonV3Control.App.csproj"));
-        StringAssert.Contains(project, "IMAGE_ONLY_APP");
+    [TestMethod]
+    public void SavePageIncludesChangedEngineOnlyAfterVerifyingFullBackupAndBiosPreflight()
+    {
+        string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs"));
+        StringAssert.Contains(save, "bool engineChanged = EngineRegionChanged(targetImage)");
+        StringAssert.Contains(save, "if (engineBackupPath is null)");
+        StringAssert.Contains(save, "region.Offset == targetEngine.Offset && region.Length == targetEngine.Length");
+
+        int backup = save.IndexOf("requiredScope: FirmwareReadScope.FullSpi", StringComparison.Ordinal);
+        int verify = save.IndexOf("ReadVerifiedBytesAsync(backup.Image, token)", StringComparison.Ordinal);
+        int preflight = save.IndexOf("flasher.CheckBiosFlash(target, targetImage, token)", StringComparison.Ordinal);
+        int writeEngine = save.IndexOf("flasher.FlashEngineRegion(", StringComparison.Ordinal);
+        Assert.IsTrue(backup >= 0 && verify > backup && preflight > verify && writeEngine > preflight);
+
+        string driver = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Hardware", "ThrottleStopDriver.cs")).ReplaceLineEndings("\n");
+        StringAssert.Contains(driver, "#if DESKTOP_APP\n    internal static ThrottleStopDriver OpenForFirmwareFlash(");
+        StringAssert.Contains(driver,
+            "engineFlashAllowed && AddressWithinWindow(pendingFlashAddress, length, engineRegionStart, engineRegionEndExclusive)");
     }
 
     [TestMethod]

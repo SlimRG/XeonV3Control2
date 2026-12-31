@@ -34,12 +34,17 @@ public sealed record LiveIntelEngineFirmwareReport(
 public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
 {
     private const int SectorBytes = 4096;
-    public FirmwareFlashResult FlashBios(
+    public void CheckBiosFlash(
         ReadOnlySpan<byte> targetImageBytes,
         BiosImage targetImage,
-        IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default,
-        IReadOnlySet<uint>? allowedSectorAddresses = null)
+        CancellationToken cancellationToken = default) =>
+        PrepareBiosFlash(targetImageBytes, targetImage, null, cancellationToken);
+
+    private BiosFlashPlan PrepareBiosFlash(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        IReadOnlySet<uint>? allowedSectorAddresses,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(targetImage);
         // Snapshot absolute SPI sector addresses before reading hardware. A maintenance caller
@@ -82,8 +87,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
         }
         if (changed.Count == 0)
         {
-            progress?.Report(1);
-            return new(0, 0, Convert.ToHexString(SHA256.HashData(effectiveTargetBios)));
+            return new(biosStart, reader, regionMap, currentBios, effectiveTargetBios, changed, null, 0);
         }
 
         SpiProtectionSnapshot protectionSnapshot = ReadProtectionSnapshot();
@@ -98,6 +102,34 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
             throw new IOException(OperationError.FlashProtectionStateChanged);
         }
         EnsureSmmBiosWriteProtectionDisabled(initialBiosControl, eraseStarted: false);
+        return new(biosStart, reader, regionMap, currentBios, effectiveTargetBios, changed, protectionSnapshot, initialBiosControl);
+    }
+
+    private sealed record BiosFlashPlan(
+        uint Start,
+        X99SpiReader Reader,
+        IReadOnlyList<X99SpiReader.SpiRegionDefinition> RegionMap,
+        byte[] Current,
+        byte[] Target,
+        List<int> ChangedSectors,
+        SpiProtectionSnapshot? Protection,
+        byte BiosControl);
+
+    public FirmwareFlashResult FlashBios(
+        ReadOnlySpan<byte> targetImageBytes,
+        BiosImage targetImage,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<uint>? allowedSectorAddresses = null)
+    {
+        var (biosStart, reader, regionMap, currentBios, effectiveTargetBios, changed, protectionSnapshot, initialBiosControl) =
+            PrepareBiosFlash(targetImageBytes, targetImage, allowedSectorAddresses, cancellationToken);
+        if (protectionSnapshot is null)
+        {
+            progress?.Report(1);
+            return new(0, 0, Convert.ToHexString(SHA256.HashData(effectiveTargetBios)));
+        }
+
         bool biosInitiallyEnabled = (initialBiosControl & X99Platform.BiosWriteEnable) != 0;
         bool biosWeModified = false;
         Exception? operationFailure = null;
@@ -161,7 +193,7 @@ public sealed class X99SpiFlasher(IX99SpiFlashAccess registers)
                 EnsureProtectionConfigurationUnchanged(protectionSnapshot);
             }
 
-            byte[] final = new byte[biosLength];
+            byte[] final = new byte[effectiveTargetBios.Length];
             ReadRange(biosStart, final, CancellationToken.None);
             if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(final), SHA256.HashData(effectiveTargetBios)))
             {

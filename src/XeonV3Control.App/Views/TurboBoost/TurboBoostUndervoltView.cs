@@ -206,25 +206,6 @@ public sealed partial class MainWindow
             if (manualOffsetsChanged && existing is { Enabled: true } prior && !HasCommonOffsets(prior) &&
                 (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["TurboReplacePerCpu"]) ||
                     operation is not null || !ReferenceEquals(activeImage, image))) return;
-            string? destination;
-            try
-            {
-                nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-                string baseName = Path.GetFileNameWithoutExtension(activeInputPath ?? image.FilePath);
-                destination = SystemFileSaveDialog.PickFile(hwnd, baseName + "-modified.bin", text["BiosImageFilter"], ".bin");
-                if (string.IsNullOrWhiteSpace(destination) || operation is not null ||
-                    !ReferenceEquals(activeImage, image)) return;
-                if (IsSourceImagePath(image, destination))
-                {
-                    SetNotice(TurboBoostNoticeBar, text["Completed"], text["SaveSameFileMessage"], InfoBarSeverity.Informational);
-                    return;
-                }
-            }
-            catch (Exception error)
-            {
-                ShowError(error);
-                return;
-            }
             await RunOperation(async token =>
             {
                 // Reuse the package IDs in the image. Only read local topology when no profile has IDs.
@@ -234,7 +215,7 @@ public sealed partial class MainWindow
                         ? UndervoltProfile.Create(Enumerable.Range(0, layout.Count)
                             .Select(index => new UndervoltPackage(layout.Entry(index).Id, core, cache, sa)))
                         : await Task.Run(() => UndervoltSearch.ManualProfile(core, cache, sa), token);
-                await UpdateUndervoltImage(image, profile, token, applyManualSettings: true, outputPath: destination);
+                await UpdateUndervoltImage(image, profile, token, applyManualSettings: true);
             }, UiOperationKind.InstallingTurboBoostUnlock);
         };
         manualPanel.Children.Add(manualSave);
@@ -264,7 +245,7 @@ public sealed partial class MainWindow
         operation is null && ReferenceEquals(activeImage, image);
 
     private async Task UpdateUndervoltImage(BiosImage image, UndervoltProfile profile, CancellationToken token,
-        bool applyManualSettings = false, string? outputPath = null)
+        bool applyManualSettings = false)
     {
         uint? existingSetpoint = TurboBoostUnlockImageUpdater.InstalledVccin(image);
         bool powerCut = applyManualSettings ? manualPowerCut : existingSetpoint.HasValue;
@@ -279,25 +260,12 @@ public sealed partial class MainWindow
         }
         catch (InvalidDataException error) when (error.Message == TurboCheckDriverReason.AlreadyCurrent)
         {
-            if (outputPath is null)
-            {
-                SetNotice(TurboBoostNoticeBar, text["Completed"],
-                    text["UndervoltImageAlreadyCurrent"], InfoBarSeverity.Informational);
-                return;
-            }
-            updated = image;
+            SetNotice(TurboBoostNoticeBar, text["Completed"],
+                text["UndervoltImageAlreadyCurrent"], InfoBarSeverity.Informational);
+            return;
         }
-        if (outputPath is not null)
-        {
-            await SaveVerifiedAsync(updated, outputPath, token);
-        }
-        if (!ReferenceEquals(updated, image))
-        {
-            ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
-        }
-        string message = outputPath is null ? text["UndervoltImageUpdated"] :
-            string.Format(text.Culture, text["SaveCompletedMessage"], outputPath);
-        SetNotice(TurboBoostNoticeBar, text["Completed"], message, InfoBarSeverity.Success);
+        ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost);
+        SetNotice(TurboBoostNoticeBar, text["Completed"], text["UndervoltImageUpdated"], InfoBarSeverity.Success);
     }
 
     private string FormatUndervolt(UndervoltProfile profile) => string.Join(Environment.NewLine,

@@ -43,6 +43,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     private bool spiDumpOnly = true;
     private uint biosRegionStart;
     private uint biosRegionEndExclusive;
+    private bool engineFlashAllowed;
     private uint engineRegionStart;
     private uint engineRegionEndExclusive;
     private uint pendingFlashAddress;
@@ -55,15 +56,19 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         directory = Path.Combine(Environment.SystemDirectory, SystemDriversDirectoryName, service);
     }
 
-#if !IMAGE_ONLY_APP
+#if DESKTOP_APP
+    internal static ThrottleStopDriver OpenForFirmwareFlash(CancellationToken cancellationToken, bool allowEngineFlash) =>
+        OpenSpi(null, cancellationToken, dumpOnly: false, allowEngineFlash: allowEngineFlash);
+#else
     internal static ThrottleStopDriver Open(Action<string>? diagnostic = null, CancellationToken cancellationToken = default) =>
-        OpenSpi(diagnostic, cancellationToken, dumpOnly: false);
+        OpenSpi(diagnostic, cancellationToken, dumpOnly: false, allowEngineFlash: true);
 #endif
 
     internal static ThrottleStopDriver OpenForSpiDump(CancellationToken cancellationToken) =>
         OpenSpi(null, cancellationToken, dumpOnly: true);
 
-    private static ThrottleStopDriver OpenSpi(Action<string>? diagnostic, CancellationToken cancellationToken, bool dumpOnly)
+    private static ThrottleStopDriver OpenSpi(Action<string>? diagnostic, CancellationToken cancellationToken,
+        bool dumpOnly, bool allowEngineFlash = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var identity = WindowsIdentity.GetCurrent();
@@ -99,7 +104,12 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             };
         }
 
-        var driver = new ThrottleStopDriver { trace = diagnostic, spiDumpOnly = dumpOnly };
+        var driver = new ThrottleStopDriver
+        {
+            trace = diagnostic,
+            spiDumpOnly = dumpOnly,
+            engineFlashAllowed = allowEngineFlash
+        };
         try
         {
             diagnostic?.Invoke("DRIVER_LOADING service=" + driver.service);
@@ -135,25 +145,26 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             driver.biosRegionEndExclusive = checked(driver.biosRegionStart + (uint)biosLength);
             diagnostic?.Invoke($"SPI.BIOS=0x{driver.biosRegionStart:X8}-0x{driver.biosRegionEndExclusive:X8}");
 
-            // FREG2 is an optional destructive-write capability, not a prerequisite for opening
-            // TS.sys for the existing BIOS-region reader/writer. Boards without a mapped Engine
-            // region must retain normal BIOS functionality; the Engine flasher performs its own
-            // mandatory FREG2 validation before any destructive cycle.
-            try
+            if (allowEngineFlash)
             {
-                uint engineRegion = driver.Read(
-                    X99Platform.Spi.ManagementEngineRegionRegister, X99Platform.Spi.DwordWidth);
-                (driver.engineRegionStart, int engineLength) =
-                    X99SpiReader.DecodeFlashRegion(FlashRegionKind.ME, engineRegion);
-                driver.engineRegionEndExclusive = checked(driver.engineRegionStart + (uint)engineLength);
-                diagnostic?.Invoke(
-                    $"SPI.ENGINE=0x{driver.engineRegionStart:X8}-0x{driver.engineRegionEndExclusive:X8}");
-            }
-            catch (InvalidDataException error)
-            {
-                driver.engineRegionStart = 0;
-                driver.engineRegionEndExclusive = 0;
-                diagnostic?.Invoke("SPI.ENGINE=unavailable " + error.Message);
+                // Keep the Engine write window closed if FREG2 is unavailable. The Engine
+                // flasher also validates the live descriptor before any destructive cycle.
+                try
+                {
+                    uint engineRegion = driver.Read(
+                        X99Platform.Spi.ManagementEngineRegionRegister, X99Platform.Spi.DwordWidth);
+                    (driver.engineRegionStart, int engineLength) =
+                        X99SpiReader.DecodeFlashRegion(FlashRegionKind.ME, engineRegion);
+                    driver.engineRegionEndExclusive = checked(driver.engineRegionStart + (uint)engineLength);
+                    diagnostic?.Invoke(
+                        $"SPI.ENGINE=0x{driver.engineRegionStart:X8}-0x{driver.engineRegionEndExclusive:X8}");
+                }
+                catch (InvalidDataException error)
+                {
+                    driver.engineRegionStart = 0;
+                    driver.engineRegionEndExclusive = 0;
+                    diagnostic?.Invoke("SPI.ENGINE=unavailable " + error.Message);
+                }
             }
             return driver;
         }
@@ -311,7 +322,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         // faults/OVP/OCP enabled).
         uint domain = (uint)(command >> 40) & 7;
         uint op = (uint)(command >> 32) & 0xFF;
-#if IMAGE_ONLY_APP
+#if DESKTOP_APP
         if (op != 0x10)
             throw new InvalidOperationException(OperationError.RegisterDenied);
 #endif
@@ -612,7 +623,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
         uint length = checked((uint)bytes);
         return AddressWithinWindow(pendingFlashAddress, length, biosRegionStart, biosRegionEndExclusive) ||
-            AddressWithinWindow(pendingFlashAddress, length, engineRegionStart, engineRegionEndExclusive);
+            (engineFlashAllowed && AddressWithinWindow(pendingFlashAddress, length, engineRegionStart, engineRegionEndExclusive));
     }
 
     private static bool AddressWithinWindow(uint address, uint length, uint start, uint endExclusive) =>
