@@ -64,6 +64,9 @@ for path in app_path.rglob("*.cs"):
     require(not re.search(r"\b(?:ThrottleStopDriver\.Open|UndervoltSearch\.(?:Run|Manual|ValidateCurrent))\s*\("
                           r"|\.Flash(?:Bios|EngineRegion)\s*\(", source),
             f"hardware mutation reachable from the desktop app: {path.relative_to(ROOT)}")
+    if path != app_path / "Views/SaveView.cs":
+        require('text["BiosImageFilter"]' not in source and "SaveVerifiedAsync(" not in source,
+                f"BIOS file export outside the Save image page: {path.relative_to(ROOT)}")
 
 # Dynamic operation labels: every UiOperationKind member must have a catalog entry.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
@@ -252,8 +255,9 @@ require("BiosImageLoader.ReadVerifiedBytesAsync(image, token)" in save_view and
         "BitLockerReader" not in save_view and "FlashActiveImage" not in save_view,
         "Save must verify and publish an image file without touching firmware or BitLocker")
 undervolt_view = read("src/XeonV3Control.App/Views/TurboBoost/TurboBoostUndervoltView.cs")
-require("outputPath: destination" in undervolt_view and "SaveVerifiedAsync(updated, outputPath, token)" in undervolt_view,
-        "TurboBoost Save must persist the updated image")
+require("ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost)" in undervolt_view and
+        "SystemFileSaveDialog" not in undervolt_view and "SaveVerifiedAsync" not in undervolt_view,
+        "TurboBoost Save must update the workspace image without exporting it")
 require("TpmRouteFixPackage" not in save_view and "TpmRouteFixPackage" not in main_window,
         "TPM route-fix returned to the app")
 legacy_tpm_builder = read("tests/XeonV3Control.Tests/LegacyTpm/LegacyTpmPackageBuilder.cs")

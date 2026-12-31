@@ -210,7 +210,7 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
-    public void UndervoltDesktopReadsVoltageAndSavesTheUpdatedImage()
+    public void UndervoltDesktopReadsVoltageAndUpdatesTheWorkspaceImageWithoutExport()
     {
         string source = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Hardware", "UndervoltSearch.cs"));
@@ -220,10 +220,11 @@ public sealed class UiSourceContractTests
 
         string view = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostUndervoltView.cs"));
-        StringAssert.Contains(view, "SystemFileSaveDialog.PickFile");
-        StringAssert.Contains(view, "outputPath: destination");
+        StringAssert.Contains(view, "UpdateUndervoltImage(image, profile, token, applyManualSettings: true)");
         StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.InstallFileAsync");
-        StringAssert.Contains(view, "SaveVerifiedAsync(updated, outputPath, token)");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost)");
+        Assert.IsFalse(view.Contains("SystemFileSaveDialog", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("SaveVerifiedAsync", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("UndervoltSearch.Manual(", StringComparison.Ordinal));
     }
 
@@ -1133,6 +1134,9 @@ public sealed class UiSourceContractTests
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
+        StringAssert.Contains(save, "activeImage is not BiosImage image");
+        StringAssert.Contains(save, "SystemFileSaveDialog.PickFile");
+        StringAssert.Contains(save, "await SaveVerifiedAsync(image, destination, token);");
         StringAssert.Contains(save, "BiosImageLoader.ReadVerifiedBytesAsync(image, token)");
         StringAssert.Contains(save, "IsSourceImagePath(image, destination)");
         int verify = save.IndexOf("SHA256.HashDataAsync(verify, token)", StringComparison.Ordinal);
