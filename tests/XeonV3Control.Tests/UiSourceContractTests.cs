@@ -630,6 +630,9 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "if (managedLayoutAvailable && maintenanceRequired && !mutationBlocked)");
         StringAssert.Contains(source, "Content = IconText(UiGlyphs.UpdateCertificate, text[\"CertUpdate\"])");
         StringAssert.Contains(source, "repairButton.Click += RepairSecureBoot;");
+        StringAssert.Contains(source, "if (report.HasUnretainedLegacy)");
+        StringAssert.Contains(source, "report.IsRetainedCompatibility(certificate)");
+        StringAssert.Contains(source, "text[\"CertRetainedCompatibility\"]");
         Assert.IsFalse(source.Contains("UpdateCertificates", StringComparison.Ordinal));
         Assert.IsFalse(source.Contains("SecureBootNoticeText", StringComparison.Ordinal));
         Assert.IsFalse(source.Contains("CompactStatus", StringComparison.Ordinal));

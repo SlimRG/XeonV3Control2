@@ -1,0 +1,138 @@
+using System.Security.Cryptography;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XeonV3Control.Core;
+
+namespace XeonV3Control.Tests;
+
+[TestClass]
+public sealed class ResidentConfigTests
+{
+    [TestMethod]
+    public void ConfigRecordRoundTripsAndRejectsTampering()
+    {
+        byte[] bytes = ResidentConfigCodec.Build(ResidentConfigPayload.Default);
+        Assert.AreEqual(ResidentConfigConstants.ConfigHeaderBytes + ResidentConfigConstants.ConfigPayloadBytes, bytes.Length);
+        Assert.IsTrue(ResidentConfigCodec.TryParse(bytes, out ResidentConfigPayload parsed));
+        Assert.AreEqual(ResidentConfigPayload.Default, parsed);
+
+        byte[] tampered = bytes.ToArray();
+        tampered[^1] ^= 0x01;
+        Assert.IsFalse(ResidentConfigCodec.TryParse(tampered, out _));
+
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            ResidentConfigCodec.Build(new ResidentConfigPayload(2, 1)));
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            ResidentConfigCodec.Build(new ResidentConfigPayload(1, 2)));
+    }
+
+    [TestMethod]
+    public void ArmAndStatusPayloadsUseFixedLayout()
+    {
+        byte[] identity = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
+        byte[] digest = SHA256.HashData([1, 2, 3]);
+        byte[] arm = ResidentConfigCodec.BuildArmPayload(identity, digest);
+        Assert.AreEqual(ResidentConfigConstants.ArmPayloadSize, arm.Length);
+        Assert.IsTrue(ResidentConfigCodec.TryParseArmPayload(arm, out byte[] readIdentity, out byte[] readDigest));
+        CollectionAssert.AreEqual(identity, readIdentity);
+        CollectionAssert.AreEqual(digest, readDigest);
+        arm[0] ^= 1;
+        Assert.IsFalse(ResidentConfigCodec.TryParseArmPayload(arm, out _, out _));
+
+        byte[] status = ResidentConfigCodec.BuildStatus(ResidentConfigStatus.Applied, digest, 1);
+        Assert.IsTrue(ResidentConfigCodec.TryParseStatus(status, out ResidentConfigStatusReport report));
+        Assert.AreEqual(ResidentConfigStatus.Applied, report.Code);
+        Assert.AreEqual(1u, report.FailCount);
+        CollectionAssert.AreEqual(digest, report.Digest);
+    }
+
+    [TestMethod]
+    public void FreeExtentsUseOnlyUnallocatedSpaceAndKeepSystemFlag()
+    {
+        var disk = new StorageDiskInfo(1, "Test disk", 512L * 1024 * 1024, "GPT", false, false, 512,
+        [
+            new StoragePartitionInfo(1024 * 1024, 100L * 1024 * 1024, "C")
+        ]);
+        IReadOnlyList<StorageFreeExtent> extents = ResidentSystemService.ComputeFreeExtents([disk]);
+        Assert.AreEqual(1, extents.Count);
+        Assert.IsTrue(extents[0].OffsetBytes > 100L * 1024 * 1024);
+        Assert.IsTrue(extents[0].SizeBytes >= ResidentSystemService.MinimumConfigPartitionBytes);
+        Assert.IsFalse(extents[0].IsSystemDisk);
+
+        var systemDisk = disk with { IsSystem = true };
+        Assert.IsTrue(ResidentSystemService.ComputeFreeExtents([systemDisk]).All(extent => extent.IsSystemDisk));
+    }
+
+    [TestMethod]
+    public async Task NvUnlockDriverInstallsAndRemovesFromReferenceImage()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        BiosImage original = BiosImageLoader.Analyze(source);
+        Assert.IsFalse(NvUnlockImageUpdater.Inspect(original).Installed);
+
+        byte[] installed = NvUnlockImageUpdater.Install(source);
+        BiosImage afterInstall = BiosImageLoader.Analyze(installed);
+        NvUnlockReport report = NvUnlockImageUpdater.Inspect(afterInstall);
+        Assert.IsTrue(report.Installed);
+        Assert.IsTrue(report.IsCurrent);
+        Assert.IsTrue(report.CanRemove);
+        Assert.ThrowsExactly<InvalidDataException>(() => NvUnlockImageUpdater.Install(installed));
+
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("nvunlock-test-");
+        try
+        {
+            string input = Path.Combine(directory.FullName, "source.bin");
+            string output = Path.Combine(directory.FullName, "removed.bin");
+            await File.WriteAllBytesAsync(input, installed);
+            BiosImage removed = await NvUnlockImageUpdater.RemoveFileAsync(input, output, afterInstall.Sha256);
+            _ = removed;
+            Assert.IsFalse(NvUnlockImageUpdater.Inspect(BiosImageLoader.Analyze(await File.ReadAllBytesAsync(output))).Installed);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ReBarSystemConfiguratorRequiresDumpAndWritesUefiVariable()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        byte[] withReBar = ReBarImageUpdater.Apply(source, ReBarModule.ReBarUefi);
+        BiosImage image = BiosImageLoader.Analyze(withReBar);
+
+        ReBarSystemReport fileReport = ReBarSystemConfigurator.Inspect(image, liveDump: false, (_, _) => null);
+        Assert.IsFalse(fileReport.CanConfigure);
+        Assert.AreEqual("ReBarSystemNeedsDump", fileReport.Reason);
+
+        ReBarSystemReport report = ReBarSystemConfigurator.Inspect(image, liveDump: true, (name, _) =>
+            name == ReBarSystemConfigurator.ReBarStateVariable ? [10] : null);
+        Assert.IsTrue(report.CanConfigure);
+        Assert.AreEqual(ReBarModule.ReBarUefi, report.Module);
+        Assert.IsTrue(report.State.Enabled);
+        Assert.AreEqual(10, report.State.ReBarState);
+
+        ReBarVariableWrite write = ReBarSystemConfigurator.BuildWrite(ReBarModule.ReBarUefi, 32);
+        Assert.AreEqual(ReBarSystemConfigurator.ReBarStateVariable, write.Name);
+        CollectionAssert.AreEqual(new byte[] { 32 }, write.Data);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+            ReBarSystemConfigurator.BuildWrite(ReBarModule.ReBarUefi, 7));
+    }
+
+    [TestMethod]
+    public void ReBarNvStrapsIsReadOnlyInSystem()
+    {
+        byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
+        byte[] withNvStraps = ReBarImageUpdater.Apply(source, ReBarModule.NvStrapsReBar);
+        BiosImage image = BiosImageLoader.Analyze(withNvStraps);
+        byte[] variable = new byte[11];
+        variable[0] = 32;
+        variable[1] = 1;
+        ReBarSystemReport report = ReBarSystemConfigurator.Inspect(image, liveDump: true, (name, _) =>
+            name == ReBarSystemConfigurator.NvStrapsVariable ? variable : null);
+        Assert.IsTrue(report.State.Enabled);
+        Assert.AreEqual("ReBarSystemNvStrapsReadOnly", report.Reason);
+        Assert.IsFalse(report.CanConfigure);
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            ReBarSystemConfigurator.BuildWrite(ReBarModule.NvStrapsReBar, 10));
+    }
+}

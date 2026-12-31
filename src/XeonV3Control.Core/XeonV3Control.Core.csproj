@@ -14,6 +14,7 @@
     <EmbeddedResource Include="Firmware/TurboCheck/*.ffs" />
     <EmbeddedResource Include="Firmware/SmartFan/*.ffs" />
     <EmbeddedResource Include="Firmware/TurboUnlock/*.ffs" />
+    <EmbeddedResource Include="Firmware/NvUnlock/*.ffs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SharpCompress" />

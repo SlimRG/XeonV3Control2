@@ -53,6 +53,7 @@ def main() -> int:
             ("smartfan", "SmartFan/XeonV3SmartFan.ffs"),
             ("check", "TurboCheck/XeonV3TurboCheck.ffs"),
             ("unlock", "TurboUnlock/XeonV3TurboUnlock.ffs"),
+            ("nvunlock", "NvUnlock/NvUnlockDxe.ffs"),
         ):
             built = temp / Path(relative).name
             run([

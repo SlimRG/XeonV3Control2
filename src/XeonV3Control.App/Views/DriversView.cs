@@ -48,6 +48,7 @@ public sealed partial class MainWindow
         if (activeImage is BiosImage image)
         {
             ShowX99DriverUpdates(image.X99UefiDriverUpdates, report.Drivers.Count);
+            ShowNvUnlockCard(image);
         }
 
         UefiDriverInfo[] attention = report.Drivers

@@ -75,6 +75,10 @@ DRIVERS = {
     # Debugging aid; its FFS stays outside the application resources.
     "postlog": Driver("PostCodeLog", "PostCodeLogEntry", uuid.UUID("7b3c2f10-5a4d-4e2b-8c1f-6d9a0e4b7c35"),
                       None, "XeonV3 Post Code Log", "1.1", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),
+    # Resident configuration agent for the nv-unlock style configuration volume.
+    "nvunlock": Driver("NvUnlockDxe", "NvUnlockEntry", uuid.UUID("3f8c2e5a-9b1d-4c7e-8a6f-2d5c1b9e4a70"),
+                       "NvUnlock/NvUnlockDxe.ffs", "XeonV3 NvUnlock", "1.0",
+                       (VARIABLE_ARCH_GUID,), ("-Os",)),
 }
 
 

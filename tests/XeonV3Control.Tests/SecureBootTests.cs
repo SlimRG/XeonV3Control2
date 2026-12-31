@@ -339,7 +339,18 @@ public sealed class SecureBootTests
         Assert.IsNotNull(updatedImage.ManagedSecureBoot);
         SecureBootReport managedAfter = updatedImage.ManagedSecureBoot!;
         Assert.IsTrue(managedAfter.HasLegacy);
+        Assert.IsTrue(parsed.ManagedSecureBoot!.HasUnretainedLegacy);
+        Assert.IsFalse(managedAfter.HasUnretainedLegacy);
         Assert.IsFalse(managedAfter.HasRemovableLegacyCertificates);
+        CollectionAssert.AreEquivalent(
+            new[]
+            {
+                "48E99B991F57FC52F76149599BFF0A58C47154229B9F8D603AC40D3500248507",
+                "E8E95F0733A55E8BAD7BE0A1413EE23C51FCEA64B3C8FA6A786935FDDCC71961"
+            },
+            managedAfter.RetainedCompatibilityCertificates.ToArray());
+        Assert.IsTrue(managedAfter.IsRetainedCompatibility(managedAfter.Certificates.Single(
+            certificate => certificate.Sha256 == "48E99B991F57FC52F76149599BFF0A58C47154229B9F8D603AC40D3500248507")));
         Assert.IsFalse(managedAfter.HasTestKey);
         Assert.IsFalse(managedAfter.HasDangerousCertificate);
         Assert.AreEqual(0, managedAfter.Missing2023.Count);
