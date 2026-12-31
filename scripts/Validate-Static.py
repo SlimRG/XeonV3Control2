@@ -55,18 +55,20 @@ for path in (ROOT / "src/XeonV3Control.App").rglob("*.cs"):
 missing_text_keys = sorted(app_literal_keys - base_keys)
 require(not missing_text_keys, f"app localization keys missing from catalog: {missing_text_keys}")
 
-# The desktop app writes firmware changes to files. Diagnostic SPI sessions must remain read-only.
+# Only the Save page may program SPI. Diagnostic SPI sessions remain read-only.
 app_path = ROOT / "src/XeonV3Control.App"
 project = read("src/XeonV3Control.App/XeonV3Control.App.csproj")
-require("IMAGE_ONLY_APP" in project, "desktop build must disable hardware programming")
+require("DESKTOP_APP" in project, "desktop build must use the restricted firmware programming entry point")
 for path in app_path.rglob("*.cs"):
     source = path.read_text(encoding="utf-8")
     require(not re.search(r"\b(?:ThrottleStopDriver\.Open|UndervoltSearch\.(?:Run|Manual|ValidateCurrent))\s*\("
-                          r"|\.Flash(?:Bios|EngineRegion)\s*\(", source),
+                          r"|\.FlashEngine(?:RegionUnverified)?\s*\(", source),
             f"hardware mutation reachable from the desktop app: {path.relative_to(ROOT)}")
     if path != app_path / "Views/SaveView.cs":
         require('text["BiosImageFilter"]' not in source and "SaveVerifiedAsync(" not in source,
                 f"BIOS file export outside the Save image page: {path.relative_to(ROOT)}")
+        require(not re.search(r"\.(?:OpenForFirmwareFlash|FlashBios|FlashEngineRegion)\s*\(", source),
+                f"SPI programming outside the Save page: {path.relative_to(ROOT)}")
 
 # Dynamic operation labels: every UiOperationKind member must have a catalog entry.
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
@@ -252,8 +254,25 @@ save_view = read("src/XeonV3Control.App/Views/SaveView.cs")
 require("BiosImageLoader.ReadVerifiedBytesAsync(image, token)" in save_view and
         "SHA256.HashDataAsync(verify, token)" in save_view and
         "File.Move(partial, full, overwrite: true)" in save_view and
-        "BitLockerReader" not in save_view and "FlashActiveImage" not in save_view,
-        "Save must verify and publish an image file without touching firmware or BitLocker")
+        "BitLockerReader" not in save_view,
+        "Save must verify and publish an image file without touching BitLocker")
+require("flashButton.Click += FlashActiveImage" in save_view and
+        "IsEnabled = smokeDirectory is null" in save_view and
+        "ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged)" in save_view and
+        "FlashBios(target, targetImage, biosProgress, token)" in save_view and
+        save_view.index("await ShowDialogAsync(dialog) != ContentDialogResult.Primary") <
+        save_view.index("ThrottleStopDriver.OpenForFirmwareFlash("),
+        "BIOS programming requires explicit confirmation and must be disabled for UI smoke tests")
+engine_checks = (
+    "requiredScope: FirmwareReadScope.FullSpi",
+    "ReadVerifiedBytesAsync(backup.Image, token)",
+    "flasher.CheckBiosFlash(target, targetImage, token)",
+    "flasher.FlashEngineRegion(",
+)
+require("bool engineChanged = EngineRegionChanged(targetImage)" in save_view and
+        all(check in save_view for check in engine_checks) and
+        [save_view.index(check) for check in engine_checks] == sorted(save_view.index(check) for check in engine_checks),
+        "Engine programming requires a verified full SPI backup and successful BIOS preflight")
 undervolt_view = read("src/XeonV3Control.App/Views/TurboBoost/TurboBoostUndervoltView.cs")
 require("ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost)" in undervolt_view and
         "SystemFileSaveDialog" not in undervolt_view and "SaveVerifiedAsync" not in undervolt_view,

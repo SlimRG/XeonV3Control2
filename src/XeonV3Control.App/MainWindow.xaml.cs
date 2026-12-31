@@ -30,6 +30,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? operation;
     private UiOperationKind? currentOperationKind;
     private BiosImage? activeImage;
+    private IntelEngineFirmwareReport? originalEngineReport;
     private Func<WindowsTpmReport> windowsTpmStatusProvider = WindowsTpmReader.Check;
     private Func<BitLockerProtectionStatus> bitLockerStatusProvider = BitLockerReader.Check;
     private int tpmSystemStatusRevision;
@@ -95,7 +96,8 @@ public sealed partial class MainWindow : Window
         MeasuringTurboBoostComparison,
         TuningUndervolt,
         UpdatingTurboCheckDriver,
-        SavingImage
+        SavingImage,
+        FlashingImage
     }
 
 
@@ -593,6 +595,14 @@ public sealed partial class MainWindow : Window
             if (SavePage.Visibility != Visibility.Visible || !ReferenceEquals(ShellNavigation.SelectedItem, SaveNavigationItem))
             {
                 throw new IOException("Save page failed.");
+            }
+            Button[] saveActions = SaveResults.Children.OfType<Border>()
+                .Select(card => card.Child).OfType<StackPanel>()
+                .SelectMany(panel => panel.Children.OfType<Button>()).ToArray();
+            if (!saveActions.Any(button => button.Name == "SaveBiosImageButton" && button.IsEnabled) ||
+                !saveActions.Any(button => button.Name == "FlashBiosButton" && !button.IsEnabled))
+            {
+                throw new IOException("Save page must expose file export and a BIOS flash action disabled during smoke tests.");
             }
             await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
             Root.UpdateLayout();
@@ -1773,6 +1783,7 @@ public sealed partial class MainWindow : Window
     private void ResetActiveImageState()
     {
         activeImage = null;
+        originalEngineReport = null;
         activeSource = null;
         activeOriginalSource = null;
         activeDumpRegions = [];
@@ -2440,7 +2451,7 @@ public sealed partial class MainWindow : Window
         StatusHost.Visibility = Visibility.Visible;
         BusyPanel.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = operationKind is not (
-            UiOperationKind.Dumping or
+            UiOperationKind.Dumping or UiOperationKind.FlashingImage or
             UiOperationKind.MeasuringTurboBoostComparison);
         Progress.Value = 0;
         BusyLabel.Text = text[operationKind.ToString()];
@@ -2566,7 +2577,7 @@ public sealed partial class MainWindow : Window
             SetNotice(RamNoticeBar, title, message, severity);
             return;
         }
-        if (operationKind is UiOperationKind.SavingImage)
+        if (operationKind is UiOperationKind.SavingImage or UiOperationKind.FlashingImage)
         {
             SetNotice(SaveNoticeBar, title, message, severity);
             return;
@@ -2607,6 +2618,7 @@ public sealed partial class MainWindow : Window
         if (source != ImageSourceKind.UpdatedImage)
         {
             activeOriginalSource = source;
+            originalEngineReport = image.IntelEngineFirmware;
         }
         activeDumpRegions = source == ImageSourceKind.UpdatedImage
             ? previousDumpRegions

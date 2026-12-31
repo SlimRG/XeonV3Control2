@@ -1211,17 +1211,40 @@ public sealed class UiSourceContractTests
 
 
     [TestMethod]
-    public void DesktopDoesNotExposeHardwareProgrammingFromSave()
+    public void SavePageFlashesOnlyAfterConfirmationAndDisablesFlashingInSmoke()
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");
         string save = File.ReadAllText(savePath);
         Assert.IsFalse(save.Contains("BitLockerReader", StringComparison.Ordinal));
-        Assert.IsFalse(save.Contains("FlashActiveImage", StringComparison.Ordinal));
-        Assert.IsFalse(save.Contains("X99SpiFlasher", StringComparison.Ordinal));
+        StringAssert.Contains(save, "flashButton.Click += FlashActiveImage");
+        StringAssert.Contains(save, "BiosImageLoader.Analyze(target, image.FilePath)");
+        StringAssert.Contains(save, "FlashBios(target, targetImage, biosProgress, token)");
+        StringAssert.Contains(save, "IsEnabled = smokeDirectory is null");
+        int confirm = save.IndexOf("await ShowDialogAsync(dialog) != ContentDialogResult.Primary", StringComparison.Ordinal);
+        int open = save.IndexOf("ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged)",
+            StringComparison.Ordinal);
+        Assert.IsTrue(confirm >= 0 && open > confirm);
+    }
 
-        string project = File.ReadAllText(RepositoryTestFiles.Find(
-            "src", "XeonV3Control.App", "XeonV3Control.App.csproj"));
-        StringAssert.Contains(project, "IMAGE_ONLY_APP");
+    [TestMethod]
+    public void SavePageIncludesChangedEngineOnlyAfterVerifyingFullBackupAndBiosPreflight()
+    {
+        string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs"));
+        StringAssert.Contains(save, "bool engineChanged = EngineRegionChanged(targetImage)");
+        StringAssert.Contains(save, "if (engineBackupPath is null)");
+        StringAssert.Contains(save, "region.Offset == targetEngine.Offset && region.Length == targetEngine.Length");
+
+        int backup = save.IndexOf("requiredScope: FirmwareReadScope.FullSpi", StringComparison.Ordinal);
+        int verify = save.IndexOf("ReadVerifiedBytesAsync(backup.Image, token)", StringComparison.Ordinal);
+        int preflight = save.IndexOf("flasher.CheckBiosFlash(target, targetImage, token)", StringComparison.Ordinal);
+        int writeEngine = save.IndexOf("flasher.FlashEngineRegion(", StringComparison.Ordinal);
+        Assert.IsTrue(backup >= 0 && verify > backup && preflight > verify && writeEngine > preflight);
+
+        string driver = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Hardware", "ThrottleStopDriver.cs")).ReplaceLineEndings("\n");
+        StringAssert.Contains(driver, "#if DESKTOP_APP\n    internal static ThrottleStopDriver OpenForFirmwareFlash(");
+        StringAssert.Contains(driver,
+            "engineFlashAllowed && AddressWithinWindow(pendingFlashAddress, length, engineRegionStart, engineRegionEndExclusive)");
     }
 
     [TestMethod]
