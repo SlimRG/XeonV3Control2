@@ -1574,6 +1574,37 @@ public sealed class SpiTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task BiosPreflightChecksSmmProtectionWithoutProgramming(bool smmProtected)
+    {
+        string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
+        byte[] source = await File.ReadAllBytesAsync(path);
+        BiosImage sourceImage = await BiosImageLoader.LoadValidatedAsync(path);
+        TpmDebugDriverPlan plan = LegacyTpmPackageBuilder.Plan(source, sourceImage);
+        byte[] target = LegacyTpmPackageBuilder.Apply(source, plan);
+        BiosImage targetImage = BiosImageLoader.Analyze(target);
+        byte initialControl = smmProtected ? (byte)(0x08 | X99Platform.SmmBiosWriteProtection) : (byte)0x08;
+        var registers = new WritableRegisters(source) { BiosControl = initialControl };
+        var flasher = new X99SpiFlasher(registers);
+
+        if (smmProtected)
+        {
+            IOException error = Assert.Throws<IOException>(() => flasher.CheckBiosFlash(target, targetImage));
+            Assert.AreEqual(OperationError.FlashSmmWriteProtectionEnabled, error.Message);
+        }
+        else
+        {
+            flasher.CheckBiosFlash(target, targetImage);
+        }
+
+        Assert.AreEqual(0, registers.EraseCycles);
+        Assert.AreEqual(0, registers.ProgramCycles);
+        Assert.AreEqual(initialControl, registers.BiosControl);
+        CollectionAssert.AreEqual(source, registers.Flash);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task SmmBwpAfterEraseStopsProgrammingAndReportsInterruption(bool appearsWhenBiosWeIsReenabled)
     {
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");

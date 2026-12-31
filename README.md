@@ -9,8 +9,10 @@ WinUI 3 (Windows App SDK) and the pinned ThrottleStop kernel driver are bundled 
 - **Mutate** — TurboBoost Unlock (Haswell-E/EP CPU patch `6F 06F2`), adaptive undervolt
   (IA Core / CLR Cache / System Agent), S3 resume preparation, Secure Boot repair,
   C-state defaults, startup beeper, foreign-unlock cleanup, ReBAR.
-- **Save** — write the verified BIOS image to a file. The desktop app reads SPI and applies
-  firmware changes to image files.
+- **Flash / save** — export the current BIOS image to a file or program the motherboard after
+  confirmation. If the Intel ME/SPS region has changed in the workspace image, the app requires a
+  verified full SPI backup before programming Intel ME/SPS and BIOS. Firmware editing pages apply
+  changes to the workspace image.
 
 Officially supported platform: **LGA2011-3 / X99** (Haswell-E/Broadwell-E, C610/X99 PCH
 `8086:8D40/8D44/8D47`). Other boards may analyze, but compatibility is not guaranteed.
