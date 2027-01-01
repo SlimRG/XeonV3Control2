@@ -30,6 +30,27 @@ public sealed class StartupLogoTests
     }
 
     [TestMethod]
+    public void WindowsEfiLogoExtractorReadsSyntheticWimAcrossChunkBoundaries()
+    {
+        string fixture = RepositoryTestFiles.Find("tests", "StartupLogoFixture.wim");
+        DirectoryInfo work = Directory.CreateTempSubdirectory("wim-logo-fixture-");
+        try
+        {
+            Assert.IsTrue(WindowsEfiLogoExtractor.TryExtractWimLogo(fixture, work.FullName,
+                Path.Combine(work.FullName, "image"), out string? logoPath));
+            byte[] bmp = File.ReadAllBytes(logoPath!);
+            Assert.AreEqual(54 + 320 * 120 * 3, bmp.Length);
+            Assert.AreEqual(320, BinaryPrimitives.ReadInt32LittleEndian(bmp.AsSpan(18)));
+            Assert.AreEqual(120, BinaryPrimitives.ReadInt32LittleEndian(bmp.AsSpan(22)));
+            CollectionAssert.AreEqual(new byte[] { 0x2A, 0x70, 0xD0 }, bmp[^3..]);
+        }
+        finally
+        {
+            work.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void WindowsEfiLogoExtractorExtractsBootLogoFromBootResources()
     {
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);

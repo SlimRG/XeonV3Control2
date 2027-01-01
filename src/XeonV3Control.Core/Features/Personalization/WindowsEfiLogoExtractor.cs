@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 
 namespace XeonV3Control.Core;
@@ -14,6 +15,10 @@ public static class WindowsEfiLogoExtractor
     private const int ResourceId = 1;
     private const uint GenericRead = 0x80000000;
     private const uint WimOpenExisting = 3;
+    private const uint WimNoDirectoryAcl = 0x00000010;
+    private const uint WimNoFileAcl = 0x00000020;
+    private const int MaximumResourceBytes = 16 * 1024 * 1024;
+    private const string PreferredLogo = "winlogo5.bmp";
 
     public static bool TryExtract(string windowsDirectory, string workDirectory, out string? logoPath)
     {
@@ -24,23 +29,46 @@ public static class WindowsEfiLogoExtractor
         string wimPath = Path.Combine(workDirectory, "bootres.wim");
         string wimTemp = Path.Combine(workDirectory, "wim-temp");
         string imageDir = Path.Combine(workDirectory, "image");
+        try
+        {
+            Directory.CreateDirectory(workDirectory);
+            if (!TryReadRcData(bootRes, out byte[] wimBytes) ||
+                !wimBytes.AsSpan().StartsWith("MSWIM\0\0\0"u8))
+                return false;
+            File.WriteAllBytes(wimPath, wimBytes);
+            return TryExtractWimLogo(wimPath, wimTemp, imageDir, out logoPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                                          ArgumentException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryExtractWimLogo(string wimPath, string wimTemp, string imageDir, out string? logoPath)
+    {
+        logoPath = null;
         IntPtr wim = IntPtr.Zero;
         IntPtr image = IntPtr.Zero;
         try
         {
             Directory.CreateDirectory(wimTemp);
             Directory.CreateDirectory(imageDir);
-            if (!TryReadRcData(bootRes, out byte[] wimBytes) ||
-                wimBytes.Length < 8 || !wimBytes.AsSpan(0, 5).SequenceEqual("MSWIM"u8))
-                return false;
-            File.WriteAllBytes(wimPath, wimBytes);
-
             wim = WIMCreateFile(wimPath, GenericRead, WimOpenExisting, 0, 0, out _);
             if (wim == IntPtr.Zero) return false;
             if (!WIMSetTemporaryPath(wim, wimTemp)) return false;
             image = WIMLoadImage(wim, 1);
             if (image == IntPtr.Zero) return false;
-            if (!WIMApplyImage(image, imageDir, 0)) return false;
+            if (TryReadPreferredLogo(image, out byte[] bitmap))
+            {
+                string preferredPath = Path.Combine(imageDir, PreferredLogo);
+                File.WriteAllBytes(preferredPath, bitmap);
+                logoPath = preferredPath;
+                return true;
+            }
+
+            // The caller owns this temporary directory. Only extract pixels, keeping its inherited ACLs.
+            if (!WIMApplyImage(image, imageDir, WimNoDirectoryAcl | WimNoFileAcl)) return false;
             string? best = null;
             long bestLength = -1;
             foreach (string file in Directory.EnumerateFiles(imageDir, "winlogo*.bmp"))
@@ -69,6 +97,62 @@ public static class WindowsEfiLogoExtractor
         }
     }
 
+    private static bool TryReadPreferredLogo(IntPtr image, out byte[] bitmap)
+    {
+        const int bmpHeaderBytes = 14;
+        const int chunkBytes = 64 * 1024;
+        bitmap = [];
+        IntPtr file = IntPtr.Zero;
+        try
+        {
+            file = WIMCreateImageFile(image, @"\" + PreferredLogo, GenericRead, WimOpenExisting, 0);
+            if (file == IntPtr.Zero || file == new IntPtr(-1)) return false;
+
+            var position = new WimReadPosition();
+            byte[] buffer = new byte[chunkBytes];
+            if (!WIMReadImageFile(file, buffer, bmpHeaderBytes, out uint read, ref position) ||
+                read != bmpHeaderBytes || !buffer.AsSpan().StartsWith("BM"u8))
+                return false;
+
+            int length = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(2, 4));
+            if (length < bmpHeaderBytes || length > MaximumResourceBytes) return false;
+            byte[] extracted = new byte[length];
+            buffer.AsSpan(0, bmpHeaderBytes).CopyTo(extracted);
+            int offset = bmpHeaderBytes;
+            while (offset < length)
+            {
+                position = new WimReadPosition { Offset = (uint)offset };
+                uint requested = (uint)Math.Min(buffer.Length, length - offset);
+                if (!WIMReadImageFile(file, buffer, requested, out read, ref position) || read != requested)
+                    return false;
+                buffer.AsSpan(0, (int)read).CopyTo(extracted.AsSpan(offset));
+                offset += (int)read;
+            }
+            bitmap = extracted;
+            return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older WIMGAPI builds can still use the full image apply path.
+            return false;
+        }
+        finally
+        {
+            if (file != IntPtr.Zero && file != new IntPtr(-1)) WIMCloseHandle(file);
+        }
+    }
+
+    // OVERLAPPED, used by WIMGAPI as the byte position for a synchronous image file read.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WimReadPosition
+    {
+        public IntPtr Internal;
+        public IntPtr InternalHigh;
+        public uint Offset;
+        public uint OffsetHigh;
+        public IntPtr Event;
+    }
+
     private static bool TryReadRcData(string path, out byte[] data)
     {
         data = [];
@@ -81,7 +165,7 @@ public static class WindowsEfiLogoExtractor
                 resource = FindResourceExW(library, new IntPtr(RtRcData), new IntPtr(ResourceId), 0x409);
             if (resource == IntPtr.Zero) return false;
             uint size = SizeofResource(library, resource);
-            if (size == 0 || size > 16 * 1024 * 1024) return false;
+            if (size == 0 || size > MaximumResourceBytes) return false;
             IntPtr loaded = LoadResource(library, resource);
             if (loaded == IntPtr.Zero) return false;
             IntPtr pointer = LockResource(loaded);
@@ -126,6 +210,14 @@ public static class WindowsEfiLogoExtractor
 
     [DllImport("wimgapi.dll", SetLastError = true)]
     private static extern IntPtr WIMLoadImage(IntPtr wim, uint imageIndex);
+
+    [DllImport("wimgapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr WIMCreateImageFile(IntPtr image, string imagePath, uint desiredAccess,
+        uint creationDisposition, uint flags);
+
+    [DllImport("wimgapi.dll", SetLastError = true)]
+    private static extern bool WIMReadImageFile(IntPtr file, [Out] byte[] buffer, uint bytesToRead,
+        out uint bytesRead, ref WimReadPosition position);
 
     [DllImport("wimgapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WIMApplyImage(IntPtr image, string path, uint flags);
