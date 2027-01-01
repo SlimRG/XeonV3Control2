@@ -625,6 +625,7 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
     if (!services || !*services || !(*services)->GetBootMode || !(*services)->LocatePpi ||
         (*services)->GetBootMode(services, &mode) != EFI_SUCCESS || mode != BOOT_ON_S3_RESUME)
         return EFI_SUCCESS;
+    if (!UvSupportedCpu(Cpuid(0), Cpuid(1))) return EFI_SUCCESS;
     uint8_t *diag = OpenDiag(services);
     DiagStage(diag, S3DiagResume);
     DiagRatios(diag, S3_DIAG_RATIO_BEFORE_OFFSET);
