@@ -1410,6 +1410,19 @@ static void TestBootVoltageAndS3Ratios(void)
     mUvConfig.Count = 0;
 }
 
+static void TestCommonImageOffsets(void)
+{
+    SetupF8dS3();
+    mUvConfig.Count = 1;
+    mUvConfig.Entries[0] = (UV_ENTRY){UV_ALL_PACKAGES, {-40, -60}, 0};
+    Boot(1);
+    for (size_t i = 0; i < F8dSockets; ++i) {
+        assert(cpus[i].Uv[0] == UvEncode(-40));
+        assert(cpus[i].Uv[1] == UvEncode(-60));
+    }
+    mUvConfig.Count = 0;
+}
+
 static void TestFullS3Table(void)
 {
     SetupNativeS3();
@@ -2501,6 +2514,7 @@ int main(void)
     TestSharedS3Selectors(0);
     TestSharedS3Selectors(1);
     TestBootVoltageAndS3Ratios();
+    TestCommonImageOffsets();
     TestFullS3Table();
     TestDiagnosticQr();
     TestDiagnosticPublication();

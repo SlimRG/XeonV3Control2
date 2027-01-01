@@ -147,10 +147,4 @@ internal static class UndervoltSearch
         }
     }
 
-    /// <summary>Manual offsets for every package, built from the live topology.</summary>
-    internal static UndervoltProfile ManualProfile(int coreMv, int cacheMv, int saMv = 0)
-    {
-        if (saMv is < UndervoltPackage.MinimumSaMv or > 0) throw new ArgumentOutOfRangeException(nameof(saMv));
-        return UndervoltProfile.Create(Topology().Select(p => new UndervoltPackage(p.Id, coreMv, cacheMv, saMv)));
-    }
 }

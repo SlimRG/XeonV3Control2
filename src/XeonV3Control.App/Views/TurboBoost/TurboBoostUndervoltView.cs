@@ -208,13 +208,9 @@ public sealed partial class MainWindow
                     operation is not null || !ReferenceEquals(activeImage, image))) return;
             await RunOperation(async token =>
             {
-                // Reuse the package IDs in the image. Only read local topology when no profile has IDs.
-                UndervoltProfile profile = !manualOffsetsChanged ? existing ?? UndervoltProfile.Disabled :
-                    core == 0 && cache == 0 && sa == 0 ? UndervoltProfile.Disabled :
-                    existing is { Enabled: true } layout
-                        ? UndervoltProfile.Create(Enumerable.Range(0, layout.Count)
-                            .Select(index => new UndervoltPackage(layout.Entry(index).Id, core, cache, sa)))
-                        : await Task.Run(() => UndervoltSearch.ManualProfile(core, cache, sa), token);
+                UndervoltProfile profile = manualOffsetsChanged
+                    ? UndervoltProfile.CreateManual(existing, core, cache, sa)
+                    : existing ?? UndervoltProfile.Disabled;
                 await UpdateUndervoltImage(image, profile, token, applyManualSettings: true);
             }, UiOperationKind.InstallingTurboBoostUnlock);
         };
@@ -268,7 +264,9 @@ public sealed partial class MainWindow
         SetNotice(TurboBoostNoticeBar, text["Completed"], text["UndervoltImageUpdated"], InfoBarSeverity.Success);
     }
 
-    private string FormatUndervolt(UndervoltProfile profile) => string.Join(Environment.NewLine,
+    private string FormatUndervolt(UndervoltProfile profile) => profile.AppliesToAllPackages
+        ? string.Format(text.Culture, text["TurboCommonOffsets"], profile.P0.CoreMv, profile.P0.CacheMv, profile.P0.SaMv)
+        : string.Join(Environment.NewLine,
         Enumerable.Range(0, profile.Count).Select(i =>
         {
             UndervoltPackage p = profile.Entry(i);

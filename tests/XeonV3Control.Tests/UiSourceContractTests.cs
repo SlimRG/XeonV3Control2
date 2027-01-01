@@ -221,6 +221,8 @@ public sealed class UiSourceContractTests
         string view = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostUndervoltView.cs"));
         StringAssert.Contains(view, "UpdateUndervoltImage(image, profile, token, applyManualSettings: true)");
+        StringAssert.Contains(view, "UndervoltProfile.CreateManual(existing, core, cache, sa)");
+        Assert.IsFalse(view.Contains("UndervoltSearch.ManualProfile", StringComparison.Ordinal));
         StringAssert.Contains(view, "TurboBoostUnlockImageUpdater.InstallFileAsync");
         StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.TurboBoost)");
         Assert.IsFalse(view.Contains("SystemFileSaveDialog", StringComparison.Ordinal));

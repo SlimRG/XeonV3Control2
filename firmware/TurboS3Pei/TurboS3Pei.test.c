@@ -272,6 +272,16 @@ static void TestSystemAgent(void)
     ExpectSkipped();
 
     Init(2);
+    mProfile.Count = 1;
+    mProfile.Entries[0] = (UV_ENTRY){UV_ALL_PACKAGES, {-40, -60}, (uint32_t)-20};
+    Resume();
+    ExpectStage(S3DiagDone, 0, 0);
+    for (size_t i = 0; i < test.Count; ++i) {
+        assert(test.Values[i][0] == (UvEncode(-40) | 0x135) && test.Values[i][1] == UvEncode(-60));
+        assert(test.SaValue[i] == UvEncode(-20));
+    }
+
+    Init(2);
     test.Settings.Values.Undervolt = UvPerSocket;
     test.Settings.Count = 2;
     test.Settings.PackageIds[0] = test.Id[0];

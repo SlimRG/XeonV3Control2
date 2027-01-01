@@ -8,7 +8,7 @@ XeonV3Control2 edits adaptive voltage offsets in a BIOS image for Haswell-EP CPU
 | CLR Cache/Ring | 2 | −150…0 |
 | System Agent | 3 | −60…0 |
 
-Open the prepared BIOS image in TurboBoost, enter the offsets in 5 mV steps and select **Save** to update the current workspace image. Use the **Flash / save** page to export it to a file. Existing package IDs are reused. If the image has no package profile, the editor reads package IDs from the local CPU topology. Zero in a firmware profile leaves the domain unchanged.
+Open the prepared BIOS image in TurboBoost, enter the offsets in 5 mV steps and select **Save** to update the current workspace image. Use the **Flash / save** page to export it to a file. When the image already has a package-specific profile, the editor reuses its package IDs. A new profile uses the same offsets for every supported package in the target machine. Zero in a firmware profile leaves the domain unchanged.
 
 **Capture CPU readings** reports live offsets and ratio tables, including before and after S3. The desktop app can apply a previously saved, matching tuning result to an image. Automatic search and temporary voltage testing described in earlier releases were removed from the desktop app.
 

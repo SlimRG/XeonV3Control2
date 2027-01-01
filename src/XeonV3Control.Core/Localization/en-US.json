@@ -458,6 +458,7 @@
   "TurboOffsets": "Undervolt",
   "TurboMeasuredOffsets": "IA {0} / CLR {1} / SA {2}",
   "TurboCpuOffsets": "CPU{0} · IA {1} / CLR {2} / SA {3} mV",
+  "TurboCommonOffsets": "All CPUs · IA {0} / CLR {1} / SA {2} mV",
   "TurboKeepPerCpu": "A per-CPU profile is installed. Leave both offsets unchanged to keep it.",
   "TurboReplacePerCpu": "The same offsets will replace all per-CPU settings. Continue?",
   "TurboDisplayMode": "Boot display mode",
