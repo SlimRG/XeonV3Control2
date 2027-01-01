@@ -1082,6 +1082,47 @@ static void TestFirstBootUsesSavedPerSocketOffsets(void)
     }
 }
 
+static void TestFirstBootOverridesCommonImageOffsetsOnTwoSockets(void)
+{
+    Reset(2);
+    EFI_RUNTIME_SERVICES runtime = {.GetVariable = GetTestVariable, .SetVariable = SetTestVariable};
+    EFI_SYSTEM_TABLE system = {.RuntimeServices = &runtime};
+    HII_ROUTING routing = {.ConfigToBlock = TestConfigToBlock};
+    mSetupSystem = &system;
+    mRouting = &routing;
+    mSetupBootRead = 0;
+    mSetupCount = 2;
+    mSetupIds[0] = 0;
+    mSetupIds[1] = 1;
+    browserValues = mSetupDefaults;
+    browserValues.Values.Undervolt = UvPerSocket;
+    browserValues.Values.Socket[0][0] = 25;
+    browserValues.Values.Socket[1][1] = 35;
+    browserValues.Values.Reserved = 15;
+    CHAR16 config[192];
+    *Append(SetupConfigHeader(config), "&OFFSET=0&WIDTH=1&VALUE=00") = 0;
+    const CHAR16 *progress;
+    assert(SetupRoute(&mSetupAccess, config, &progress) == EFI_SUCCESS);
+    assert(variablePresent && variableWrites == 1);
+    SETUP_SETTINGS nvram = savedSettings;
+    mRouting = NULL;
+    mSetupSystem = NULL;
+    mSetupCount = 0;
+
+    Reset(2);
+    savedSettings = nvram;
+    useVariables = variablePresent = 1;
+    mUvConfig.Count = 1;
+    mUvConfig.Entries[0] = (UV_ENTRY){UV_ALL_PACKAGES, {-40, -60}, (uint32_t)-20};
+    Boot(1);
+    assert(mSetupSource == SetupNvram && !mSetupSocketMismatch && variableReads == 1);
+    // The MP service enumerates package 1 first, while the mock MSRs are indexed by package ID.
+    assert(cpus[0].Uv[0] == UvEncode(-25) && cpus[0].Uv[1] == UvEncode(-60));
+    assert(cpus[1].Uv[0] == UvEncode(-40) && cpus[1].Uv[1] == UvEncode(-35));
+    assert(cpus[0].Mailbox3 == UvEncode(-15) && cpus[1].Mailbox3 == UvEncode(-15));
+    mUvConfig.Count = 0;
+}
+
 static size_t browserPatchOffset;
 static uint8_t browserPatchValue;
 
@@ -2669,6 +2710,7 @@ int main(void)
     TestBadgeColors();
     TestSetup();
     TestFirstBootUsesSavedPerSocketOffsets();
+    TestFirstBootOverridesCommonImageOffsetsOnTwoSockets();
     TestPartialSetupSaveNormalizesNvramRecord();
     TestUndervoltQuestionsFlagResetRequired();
     TestSetupVccinDisplay();
