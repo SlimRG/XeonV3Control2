@@ -9,6 +9,7 @@ namespace XeonV3Control.App.Hardware;
 /// </summary>
 internal static class FirmwareVariableWriter
 {
+    private const int ErrorEnvironmentVariableNotFound = 203;
     public const uint NonVolatile = 0x00000001;
     public const uint BootServiceAccess = 0x00000002;
     public const uint RuntimeAccess = 0x00000004;
@@ -60,13 +61,21 @@ internal static class FirmwareVariableWriter
                 return false;
             }
             // UEFI variable deletion is a SetVariable with DataSize == 0.
-            if (!SetFirmwareEnvironmentVariableEx(name, guid, null, 0, NvBsRt) &&
-                Marshal.GetLastWin32Error() is not (2 or 1168)) // not found already deleted
+            if (!SetFirmwareEnvironmentVariableEx(name, guid, null, 0, NvBsRt))
             {
-                error = Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture);
-                return false;
+                int deleteError = Marshal.GetLastWin32Error();
+                if (deleteError is not (2 or ErrorEnvironmentVariableNotFound or 1168))
+                {
+                    error = deleteError.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return false;
+                }
             }
-            return FirmwareVariableReader.Read(name, guid, 64) is null;
+            // A read failure only proves absence when firmware reports the variable was not found.
+            uint length = GetFirmwareEnvironmentVariable(name, guid, new byte[64], 64);
+            int readError = Marshal.GetLastWin32Error();
+            if (length == 0 && readError is 2 or ErrorEnvironmentVariableNotFound or 1168) return true;
+            error = length > 0 ? "readback" : readError.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return false;
         }
         catch (Win32Exception ex)
         {
@@ -74,6 +83,9 @@ internal static class FirmwareVariableWriter
             return false;
         }
     }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFirmwareEnvironmentVariable(string name, string guid, byte[] buffer, uint size);
 
     private static bool EnablePrivilege()
     {
