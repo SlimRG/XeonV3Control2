@@ -1126,6 +1126,8 @@
   "FlashEngineChangedTitle": "Intel ME/SPS 区域已更改——也会刷写该区域",
   "FlashEngineChangedMessage": "原始区域：{0}。工作副本：{1}。刷写时将在保存完整 SPI 备份后同时写入更改的 Intel ME/SPS 区域。",
   "FlashEngineCompletedMessage": "Intel ME/SPS 区域已刷写：更改 {0} 个扇区，SHA-256 {1}。",
+  "FlashCombinedBiosUnverified": "无法验证 BIOS 刷写结果。{0}",
+  "FlashCombinedBiosNotStarted": "BIOS 刷写尚未开始。{0}",
   "FlashEngineBackupSavedMessage": "完整 SPI 备份：{0}。",
   "IntelMeCleanTitle": "ME 清理",
   "IntelMePrivacyScope": "移除 ME/SPS 工作区域中的可选组件。完成后请保存或刷写映像。",

@@ -1126,6 +1126,8 @@
   "FlashEngineChangedTitle": "Регіон Intel ME/SPS змінено — його також буде прошито",
   "FlashEngineChangedMessage": "Початковий регіон: {0}. Робоча копія: {1}. Під час прошивання також буде записано змінений регіон Intel ME/SPS після повної резервної копії SPI.",
   "FlashEngineCompletedMessage": "Регіон Intel ME/SPS прошито: змінено секторів {0}, SHA-256 {1}.",
+  "FlashCombinedBiosUnverified": "Результат запису BIOS не підтверджено. {0}",
+  "FlashCombinedBiosNotStarted": "Запис BIOS не розпочався. {0}",
   "FlashEngineBackupSavedMessage": "Повна резервна копія SPI: {0}.",
   "IntelMeCleanTitle": "Очищення ME",
   "IntelMePrivacyScope": "Видаляє необов’язкові компоненти в робочій копії регіону ME/SPS. Після очищення збережіть або прошийте образ.",
