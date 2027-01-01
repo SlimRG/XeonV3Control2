@@ -8,8 +8,11 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
-    private bool IsLiveSystemDump =>
+    private bool CanAccessLiveGpuState => smokeDirectory is null &&
         activeOriginalSource is ImageSourceKind.FullSpi or ImageSourceKind.PartialSpi or ImageSourceKind.BiosRegion;
+
+    private bool CanChangeLiveGpuState(BiosImage image) =>
+        CanAccessLiveGpuState && operation is null && ReferenceEquals(activeImage, image);
 
     private static byte[]? ReadVariable(string name, string guid) =>
         FirmwareVariableReader.Read(name, guid, 4096);
@@ -50,19 +53,15 @@ public sealed partial class MainWindow
             installation.Driver.FileGuid, installation.Driver.VolumeOffset, installation.Driver.FileOffset,
             installation.Driver.Sha256));
 
-        string? exitReason = NvUnlockNvux2.ReadExitReason(ReadVariable);
-        if (!string.IsNullOrEmpty(exitReason))
+        if (CanAccessLiveGpuState)
         {
-            AddRow(card, text["NvUnlockStatusLabel"], exitReason);
-        }
-        string? fail = NvUnlockNvux2.ReadFailureCounter(ReadVariable);
-        if (!string.IsNullOrEmpty(fail))
-        {
-            AddRow(card, text["NvUnlockAttemptsLabel"], fail);
-        }
+            string? exitReason = NvUnlockNvux2.ReadExitReason(ReadVariable);
+            if (!string.IsNullOrEmpty(exitReason))
+                AddRow(card, text["NvUnlockStatusLabel"], exitReason);
+            string? fail = NvUnlockNvux2.ReadFailureCounter(ReadVariable);
+            if (!string.IsNullOrEmpty(fail))
+                AddRow(card, text["NvUnlockAttemptsLabel"], fail);
 
-        if (IsLiveSystemDump)
-        {
             card.Children.Add(Label(text["NvUnlockInstalledInDump"]));
             var configure = new Button
             {
@@ -76,7 +75,7 @@ public sealed partial class MainWindow
 
             var disable = new Button { Content = text["SetupWizardDisable"], HorizontalAlignment = HorizontalAlignment.Left };
             AutomationProperties.SetName(disable, text["SetupWizardDisable"]);
-            disable.Click += async (_, _) => await DisarmResidentConfigAsync();
+            disable.Click += async (_, _) => await DisarmResidentConfigAsync(image);
             card.Children.Add(disable);
         }
         else
@@ -135,9 +134,9 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task DisarmResidentConfigAsync()
+    private async Task DisarmResidentConfigAsync(BiosImage image)
     {
-        if (operation is not null || !IsLiveSystemDump) return;
+        if (!CanChangeLiveGpuState(image)) return;
         try
         {
             await RunOperation(token =>
@@ -170,7 +169,7 @@ public sealed partial class MainWindow
 
     private async Task ShowSystemSetupWizardAsync(BiosImage image)
     {
-        if (operation is not null || !ReferenceEquals(activeImage, image) || !IsLiveSystemDump) return;
+        if (!CanChangeLiveGpuState(image)) return;
         try
         {
             IReadOnlyList<ConfigVolumeInfo> volumes = ResidentSystemService.EnumerateFat32Volumes();
@@ -230,8 +229,7 @@ public sealed partial class MainWindow
                 CloseButtonText = text["Cancel"],
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary ||
-                operation is not null || !ReferenceEquals(activeImage, image) || !IsLiveSystemDump) return;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary || !CanChangeLiveGpuState(image)) return;
             SetupTarget selected = targets[Math.Max(0, combo.SelectedIndex)];
             string selectedFamily = NvUnlockAssetTool.SupportedFamilies[Math.Max(0, familyBox.SelectedIndex)];
 
@@ -266,7 +264,7 @@ public sealed partial class MainWindow
 
     private void AddReBarSystemControls(StackPanel host, BiosImage image, ReBarReport report)
     {
-        ReBarSystemReport system = ReBarSystemConfigurator.Inspect(image, IsLiveSystemDump, ReadVariable);
+        ReBarSystemReport system = ReBarSystemConfigurator.Inspect(image, CanAccessLiveGpuState, ReadVariable);
         if (!system.IsAvailable) return;
 
         var card = new StackPanel { Spacing = 4 };
@@ -332,7 +330,7 @@ public sealed partial class MainWindow
 
     private async Task ApplyReBarSystemStateAsync(BiosImage image, ReBarModule module, int stateValue)
     {
-        if (operation is not null || !ReferenceEquals(activeImage, image)) return;
+        if (!CanChangeLiveGpuState(image)) return;
         try
         {
             var dialog = new ContentDialog
@@ -343,8 +341,7 @@ public sealed partial class MainWindow
                 CloseButtonText = text["Cancel"],
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary ||
-                operation is not null || !ReferenceEquals(activeImage, image)) return;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary || !CanChangeLiveGpuState(image)) return;
 
             ReBarVariableWrite write;
             try
