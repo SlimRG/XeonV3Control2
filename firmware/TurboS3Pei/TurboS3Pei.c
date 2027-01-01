@@ -610,9 +610,9 @@ static void RestorePowerLimit(const SETUP_SETTINGS *settings)
     uint64_t limit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
     if (limit & MSR_LOCK) return;
     uint32_t scale = 1U << (ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF);
-    uint32_t pl1 = SetupWord(settings->LongLimit);
-    uint32_t pl2 = SetupWord(settings->ShortLimit);
-    uint64_t target = EncodePowerLimit(limit, pl1 ? pl1 : 200U, pl2 ? pl2 : 250U, settings->Tau, scale,
+    uint32_t pl1, pl2;
+    ResolvePowerLimits(settings, 200U, 250U, &pl1, &pl2);
+    uint64_t target = EncodePowerLimit(limit, pl1, pl2, settings->Tau, scale,
         settings->PowerMask ? settings->PowerMask : 3);
     if (target != limit) WriteMsr(MSR_PACKAGE_POWER_LIMIT, target);
 }
@@ -625,6 +625,7 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
     if (!services || !*services || !(*services)->GetBootMode || !(*services)->LocatePpi ||
         (*services)->GetBootMode(services, &mode) != EFI_SUCCESS || mode != BOOT_ON_S3_RESUME)
         return EFI_SUCCESS;
+    if (!UvSupportedCpu(Cpuid(0), Cpuid(1))) return EFI_SUCCESS;
     uint8_t *diag = OpenDiag(services);
     DiagStage(diag, S3DiagResume);
     DiagRatios(diag, S3_DIAG_RATIO_BEFORE_OFFSET);

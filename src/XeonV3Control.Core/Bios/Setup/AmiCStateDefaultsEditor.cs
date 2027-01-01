@@ -56,9 +56,9 @@ internal static class AmiCStateDefaultsEditor
     private const string Pl2Prompt = "Short Dur Pwr Limit";
     private static readonly (string Prompt, ushort Desired)[] NumericSettings =
     [
-        (Pl1Prompt, 250),
+        (Pl1Prompt, TurboPowerLimits.DefaultPl1Watts),
         ("Long Dur Time Window", 56),
-        (Pl2Prompt, 300),
+        (Pl2Prompt, TurboPowerLimits.DefaultPl2Watts),
         (IccPrompt, 2048),
         ("FAST_RAPL_NSTRIKE_PL2_DUTY_CYCLE", 64)
     ];

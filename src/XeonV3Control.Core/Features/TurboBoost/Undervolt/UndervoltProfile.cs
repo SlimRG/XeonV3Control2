@@ -219,7 +219,8 @@ internal static class UndervoltFfsProfile
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, CancellationToken token) =>
         Customize(template, profile, false, 0, token);
     internal static byte[] Customize(byte[] template, UndervoltProfile profile, bool powerCut, uint vccin,
-        CancellationToken token, TurboBootAppearance? appearance = null, byte tStates = 0, byte powerTechnology = 0)
+        CancellationToken token, TurboBootAppearance? appearance = null, byte tStates = 0, byte powerTechnology = 0,
+        TurboPowerLimits powerLimits = default)
     {
         token.ThrowIfCancellationRequested();
         TurboBootAppearance display = appearance ?? TurboBootAppearance.Default;
@@ -230,8 +231,9 @@ internal static class UndervoltFfsProfile
             throw new ArgumentOutOfRangeException(nameof(vccin));
         if (tStates > 2) throw new ArgumentOutOfRangeException(nameof(tStates));
         if (powerTechnology > 3) throw new ArgumentOutOfRangeException(nameof(powerTechnology));
+        if (!powerLimits.IsCompletePair) throw new ArgumentOutOfRangeException(nameof(powerLimits));
         if (!profile.Enabled && !powerCut && display == TurboBootAppearance.Default &&
-            tStates == 0 && powerTechnology == 0) return template;
+            tStates == 0 && powerTechnology == 0 && powerLimits == default) return template;
         if (!TryExpand(template, token, out byte[] expanded, out _, out _))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         int offset = ConfigOffset(expanded);
@@ -257,9 +259,11 @@ internal static class UndervoltFfsProfile
             expanded[policy] = tStates;
             expanded[policy + 1] = powerTechnology;
         }
+        if (powerLimits != default) TurboPowerLimitsProfile.Write(expanded, powerLimits);
         byte[] result = AmiLzmaFfsEditor.RepackFinalGuidedSection(template, expanded, token);
         if (!TryRecognize(result, template, token, out UndervoltProfile actual, out bool actualCut, out uint actualVccin,
-                out TurboBootAppearance actualDisplay, out var actualPolicy) || actualDisplay != display ||
+                out TurboBootAppearance actualDisplay, out var actualPolicy, out var actualPowerLimits) ||
+            actualDisplay != display || actualPowerLimits != powerLimits ||
             actualPolicy != (tStates, powerTechnology) || actual != profile || actualCut != powerCut || actualVccin != vccin)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         return result;
@@ -276,9 +280,17 @@ internal static class UndervoltFfsProfile
     internal static bool TryRecognize(ReadOnlySpan<byte> candidate, byte[] template, CancellationToken token,
         out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
         out (byte TStates, byte PowerTechnology) policy,
+        bool allowLegacyOptions = false, bool legacySystemAgent = false) =>
+        TryRecognize(candidate, template, token, out profile, out powerCut, out vccin, out appearance,
+            out policy, out _, allowLegacyOptions, legacySystemAgent);
+
+    internal static bool TryRecognize(ReadOnlySpan<byte> candidate, byte[] template, CancellationToken token,
+        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
+        out (byte TStates, byte PowerTechnology) policy, out TurboPowerLimits powerLimits,
         bool allowLegacyOptions = false, bool legacySystemAgent = false)
     {
         policy = default;
+        powerLimits = default;
         profile = default; powerCut = false; vccin = 0;
         appearance = TurboBootAppearance.Default;
         if (!TryExpand(candidate, token, out byte[] actual, out int offset, out int dataOffset) ||
@@ -296,6 +308,12 @@ internal static class UndervoltFfsProfile
         if (displayOffset >= 0 && !NormalizeAppearance(actual, displayOffset, out appearance)) return false;
         int policyOffset = PolicyOffset(expected);
         if (policyOffset >= 0 && !NormalizePolicy(actual, policyOffset, out policy)) return false;
+        if (TurboPowerLimitsProfile.TryRead(expected, out int expectedPowerOffset, out var templateLimits))
+        {
+            if (templateLimits != default || !TurboPowerLimitsProfile.TryRead(actual, out int powerOffset, out powerLimits) ||
+                powerOffset != expectedPowerOffset) return false;
+            actual.AsSpan(powerOffset, sizeof(uint)).Clear();
+        }
         if (!HasValidHeader(candidate) ||
             !TryNormalizeConfig(actual.AsSpan(config, ConfigSize), allowLegacyOptions, legacySystemAgent,
                 out UndervoltProfile parsed, out bool cut, out uint setpoint) ||
@@ -362,7 +380,8 @@ internal static class UndervoltFfsProfile
                   "67A91A70FE03FAAF7ADA61DDECA314B2E4AECD7D503AB29891DA897D34BF44A6" or // 0.48
                   "C16379FDEA9C2BAA2AFA4F7BD4CE54C50E62B62C658054C1498867B2B4B894BC" or // 0.49
                   "E91CE75D2F6F370C5924FF838AB3B2B6D26A5DA752024B4CFAF43E4191214F01" or // 0.50
-                  "9016B95EA3AAEF0D4489C2D68216ECA95DA537CBFE9A164000DA22D304369D3C")) // 0.51
+                  "9016B95EA3AAEF0D4489C2D68216ECA95DA537CBFE9A164000DA22D304369D3C" or // 0.51
+                  "B975078128C6077BF3ACB2D9A2A859D255D9CBD2FB99056270BD6760E60EE5ED")) // 0.52
         {
             // Retired three-byte policy builds can be identified for replacement/removal only.
             // The third byte must never be normalized in the current two-byte policy.

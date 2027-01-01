@@ -102,7 +102,7 @@ public sealed class TurboCheckDriverTests
                 driver.FileGuid == TurboBoostUnlockImageUpdater.FileGuid);
             Assert.AreEqual(UnlockResourceSha256("XeonV3TurboUnlock.ffs"), module.Sha256);
             Assert.AreEqual("SlimRG TurboBoost Unlock", module.Name);
-            Assert.AreEqual("0.52", module.Version);
+            Assert.AreEqual("0.53", module.Version);
             UefiDriverInfo check = unlocked.UefiDrivers.Drivers.Single(driver =>
                 driver.FileGuid == TurboCheckDriverImageUpdater.FileGuid);
             Assert.AreEqual(check.VolumeOffset, module.VolumeOffset);
@@ -631,7 +631,7 @@ public sealed class TurboCheckDriverTests
         string path = RepositoryTestFiles.Find("tests", "8DPV11.bin");
         byte[] source = await File.ReadAllBytesAsync(path);
         BiosImage image = BiosImageLoader.Analyze(source);
-        byte[] prepared = AmiCStateDefaultsEditor.Apply(source, image, default);
+        byte[] prepared = TurboBoostSetupImageUpdater.Apply(source, TurboBoostSetupImageUpdater.Plan(source, image));
         BiosImage preparedImage = BiosImageLoader.Analyze(prepared);
         Assert.AreEqual(new TurboPowerLimits(250, 300), preparedImage.SetupPowerLimits);
 
@@ -662,6 +662,9 @@ public sealed class TurboCheckDriverTests
                     Assert.IsTrue(stores.Any(store => offset >= store.Start && offset < store.Start + store.Length),
                         $"Change outside IntelSetup at 0x{offset:X}.");
             }
+            var installed = await TurboBoostUnlockImageUpdater.InstallFileAsync(
+                output, Path.Combine(directory, "unlock.bin"), result.Sha256);
+            Assert.AreEqual(new TurboPowerLimits(120, 300), TurboBoostUnlockImageUpdater.InstalledPowerLimits(installed));
         }
         finally
         {

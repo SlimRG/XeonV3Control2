@@ -60,7 +60,8 @@ public static class TurboS3ResumeImageUpdater
         stream.ReadExactly(file);
         if (!UefiFfsFileParser.TryRead(file, 0, file.Length, byte.MaxValue, out FfsFileHeaderInfo header) ||
             header.Guid != FileGuid || header.Type != peim || header.Attributes != attributes ||
-            header.State != FfsFileState.DataValid || header.Size != file.Length)
+            header.State != FfsFileState.DataValid || header.Size != file.Length ||
+            !TurboPowerLimitsProfile.TryRead(file, out _, out var limits) || limits != default)
             return [];
         int marker = file.AsSpan().IndexOf(Marker);
         return marker >= 0 && marker == file.AsSpan().LastIndexOf(Marker) &&
@@ -195,7 +196,8 @@ public static class TurboS3ResumeImageUpdater
             throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
 
         UndervoltProfile profile = TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value;
-        Apply(bytes, image, enabled ? null : profile, enabled ? profile : default, preferRelocated);
+        Apply(bytes, image, enabled ? null : profile, enabled ? profile : default, preferRelocated,
+            TurboBoostUnlockImageUpdater.InstalledPowerLimits(image));
         BiosImage result = BiosImageLoader.Analyze(bytes, Path.GetFullPath(destinationPath), token);
         BiosImageLoader.EnsureValidBiosImage(result);
         if (enabled)
@@ -214,33 +216,31 @@ public static class TurboS3ResumeImageUpdater
     // Existing installations track changes to the DXE profile. With allowInstall, an available
     // module is embedded automatically when the platform supports sleep and the profile has offsets.
     internal static void Synchronize(BiosImage image, byte[] output, UndervoltProfile profile,
-        bool allowInstall = false, bool preferRelocated = false)
+        bool allowInstall = false, bool preferRelocated = false, TurboPowerLimits powerLimits = default)
     {
         if (image.TurboS3Resume == TurboS3ResumeState.Installed)
         {
             Apply(output, image, TurboBoostUnlockImageUpdater.InstalledUndervolt(image)!.Value, profile,
-                preferRelocated);
+                preferRelocated, powerLimits);
         }
         else if (allowInstall && image.TurboS3Resume == TurboS3ResumeState.Available &&
                  image.SleepSupport.State != PlatformSleepSupport.NotSupported && HasOffsets(profile))
         {
-            Apply(output, image, null, profile, preferRelocated);
+            Apply(output, image, null, profile, preferRelocated, powerLimits);
         }
     }
 
     private static bool HasOffsets(UndervoltProfile profile)
         => profile.Count is 1 or 2 or 4 && profile.HasOffsets;
 
-    private static byte[] Customize(UndervoltProfile profile) => Customize(Template, profile);
-    private static byte[] CustomizeRelocated(UndervoltProfile profile) => Customize(RelocatedTemplate, profile);
-
-    private static byte[] Customize(byte[] template, UndervoltProfile profile)
+    private static byte[] Customize(byte[] template, UndervoltProfile profile, TurboPowerLimits powerLimits)
     {
         byte[] file = template.ToArray();
         int marker = file.AsSpan().IndexOf(Marker);
         if (marker < 0)
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         profile.ToBytes().CopyTo(file, marker + Marker.Length);
+        TurboPowerLimitsProfile.Write(file, powerLimits);
         if (!UefiFfsChecksum.TryRecalculate(file, HeaderSize))
             throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         return file;
@@ -415,11 +415,13 @@ public static class TurboS3ResumeImageUpdater
     {
         if (volume.Length < PadEnd - FileOffset + (FileOffset - volumeStart)) return null;
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
-        if (slot.StartsWith(Customize(profile))) return IdentifyLayout(volume, true, volumeStart, preferRelocated);
+        bool validFixed = UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header);
+        if (validFixed && RecognizesTemplate(slot[..header.Size], profile, Template))
+            return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         // A smaller historical PEIM can be upgraded within its pad or removed even
         // when the current template no longer fits before the volume top file.
         ReadOnlySpan<byte> bounded = BoundedVolume(volume);
-        if (UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header) &&
+        if (validFixed &&
             header.Size < Template.Length && header.Size + HeaderSize <= Template.Length &&
             header.Size + HeaderSize <= slot.Length &&
             MatchesPreviousPeim(slot[..header.Size], profile) &&
@@ -451,7 +453,11 @@ public static class TurboS3ResumeImageUpdater
     }
 
     private static bool RecognizesRelocatedTemplate(ReadOnlySpan<byte> file, UndervoltProfile profile) =>
-        file.StartsWith(CustomizeRelocated(profile)) || MatchesPreviousRelocatedPeim(file, profile);
+        RecognizesTemplate(file, profile, RelocatedTemplate) || MatchesPreviousRelocatedPeim(file, profile);
+
+    private static bool RecognizesTemplate(ReadOnlySpan<byte> file, UndervoltProfile profile, byte[] template) =>
+        file.Length == template.Length && TurboPowerLimitsProfile.TryRead(file, out _, out var limits) &&
+        file.SequenceEqual(Customize(template, profile, limits));
 
     internal static bool MatchesPreviousPeim(ReadOnlySpan<byte> file, UndervoltProfile profile) =>
         MatchesNormalizedPreviousPeim(file, profile, isRelocated: false);
@@ -497,7 +503,8 @@ public static class TurboS3ResumeImageUpdater
                 "34AF5AB3172B2B94CFE32E45E882FBFCB70C6E8C0F776A1DC884EFA8AF21A8DF" or // 6216
                 "DACBBABC058AE167AB4B19017915603FA94ACD3B8BB21BB06EEB459A469C33D6" or // 6504
                 "1475C6C2EF546AD82C7BF72D4E40D73156898A79202519983FDDA154B6C4283F" or // 7304
-                "74E7ABB834BA347B2DA37FA37144B8E0D3F6668F6DECAA519171D7B7A161A546"    // 7368
+                "74E7ABB834BA347B2DA37FA37144B8E0D3F6668F6DECAA519171D7B7A161A546" or // 7368
+                "45139AEB7B010178A59951BB7690473CBB08DB1F71510D222C4209C5B7CBC339"    // 7464
             : hash is
                 "D52E65EBEEF45C498FD022BD83F0CFD1ACF172CAD269A87B0708A936DECD8F42" or
                 "A268AA70DAC16664828F6DE2536BE6F3132D8CA76E5B1D59C2D97A08F04EFA29" or
@@ -506,22 +513,24 @@ public static class TurboS3ResumeImageUpdater
                 "23FA7B6E74CF01650780BC64779BC4077F8DD4CFA1FB3E0D5745E00880F3572E" or // 6192
                 "C5F87B86BCBA569BE4D04F889B6C5A2A2F3490213818CD36A403AF6160EC520F" or // 6480
                 "42E36D34606AD01757DB7C3BE0181273F87D21A6F0AFF0E7E084A8C6FEB4D145" or // 7280
-                "4CD3ECD61211211D707710BAD68BCA76A17D1DEF400AF630A59AA64D21F10AA5";   // 7312
+                "4CD3ECD61211211D707710BAD68BCA76A17D1DEF400AF630A59AA64D21F10AA5" or // 7312
+                "7A857F55AAEAEAE859A6DDB408388F41B1604A306130CF3BF2AFFD68C98CDF15";   // 7408
     }
 
     private static void Apply(Span<byte> bytes, BiosImage image, UndervoltProfile? installed, UndervoltProfile profile,
-        bool preferRelocated = false)
+        bool preferRelocated, TurboPowerLimits powerLimits)
     {
         int volumeStart = VolumeStart(image);
         Layout layout = (installed is { } previous
                 ? InstalledLayout(bytes[volumeStart..], previous, volumeStart, preferRelocated)
                 : IdentifyLayout(bytes[volumeStart..], false, volumeStart, preferRelocated))
             ?? throw new InvalidDataException(TurboBoostUnlockImageUpdater.ModuleConflict);
-        Apply(bytes, layout, profile);
+        Apply(bytes, layout, profile, powerLimits);
     }
 
     // Works on a copy and publishes it only after the result re-identifies as the same layout.
-    internal static void Apply(Span<byte> bytes, Layout layout, UndervoltProfile profile)
+    internal static void Apply(Span<byte> bytes, Layout layout, UndervoltProfile profile,
+        TurboPowerLimits powerLimits = default)
     {
         byte[] candidate = bytes.ToArray();
         Span<byte> volume = candidate.AsSpan(layout.Volume);
@@ -541,7 +550,7 @@ public static class TurboS3ResumeImageUpdater
             {
                 int module = ModuleOffset(target);
                 PadHeader(module - target.Pad).CopyTo(candidate.AsSpan(target.Pad));
-                CustomizeRelocated(profile).CopyTo(candidate.AsSpan(module));
+                Customize(RelocatedTemplate, profile, powerLimits).CopyTo(candidate.AsSpan(module));
                 PadHeader(target.End - (module + RelocatedTemplate.Length)).CopyTo(
                     candidate.AsSpan(module + RelocatedTemplate.Length));
             }
@@ -558,7 +567,7 @@ public static class TurboS3ResumeImageUpdater
                     bounded[growthStart..growthEnd].IndexOfAnyExcept(byte.MaxValue) >= 0)
                     throw new InvalidDataException(OperationError.S3LayoutUnstable);
                 PadHeader(FileOffset - target.Pad).CopyTo(candidate.AsSpan(target.Pad));
-                Customize(profile).CopyTo(candidate.AsSpan(FileOffset));
+                Customize(Template, profile, powerLimits).CopyTo(candidate.AsSpan(FileOffset));
                 PadHeader(target.End - RightPad).CopyTo(candidate.AsSpan(RightPad));
             }
         }

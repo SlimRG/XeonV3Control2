@@ -272,6 +272,20 @@ static void TestSavedPowerLimits(void)
     assert(testRapl == (POWER_PL1_ENABLE | POWER_PL2_ENABLE | (200U * 8U) | (UINT64_C(250) * 8U << 32)));
 
     Init(2);
+    mImagePowerLimits.LongWatts = 120;
+    mImagePowerLimits.ShortWatts = 190;
+    Resume();
+    assert(testRapl == (POWER_PL1_ENABLE | POWER_PL2_ENABLE | (120U * 8U) | (UINT64_C(190) * 8U << 32)));
+
+    Init(1);
+    mImagePowerLimits.LongWatts = 120;
+    mImagePowerLimits.ShortWatts = 190;
+    test.Signature++;
+    testRapl = POWER_PL2_ENABLE;
+    ExpectSkipped();
+    assert(testRapl == POWER_PL2_ENABLE);
+
+    Init(2);
     /* Keep the clamp bits and use the stored watts, time window and enable mask. */
     const uint64_t clamp = (UINT64_C(1) << 16) | (UINT64_C(1) << 48);
     testRapl = clamp | POWER_PL2_ENABLE;
@@ -288,6 +302,7 @@ static void TestSavedPowerLimits(void)
     testRapl = locked;
     Resume();
     assert(testRapl == locked);
+    mImagePowerLimits.LongWatts = mImagePowerLimits.ShortWatts = 0;
 }
 
 static void TestSystemAgent(void)
@@ -454,7 +469,7 @@ int main(void)
     Init(2); test.Mode = 0x12; ExpectSkipped();
     ExpectStage(0, 0, 0); // boot mode gate runs before the page is opened
     Init(2); test.Signature++; ExpectSkipped();
-    ExpectStage(S3DiagPackages, S3DiagProbeFail, 0);
+    ExpectStage(0, 0, 0); // CPU identity gate also runs before opening the page
     Init(2); test.Microcode = 1; Resume();
     assert(test.Writes == 4 && test.Values[0][0] == (UvEncode(-50) | 0x135));
     ExpectStage(S3DiagDone, 0, 0);
