@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild locally-authored UEFI FFS resources and compare them with embedded copies."""
+"""Verify bundled vendor resources and compare locally built UEFI FFS with embedded copies."""
 from __future__ import annotations
 
 import argparse
@@ -14,10 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / "src/XeonV3Control.Core/Firmware"
 BUILD_DRIVER = ROOT / "firmware/TurboCheckDxe/build_driver.py"
 BUILD_PEIM = ROOT / "firmware/TurboS3Pei/build_peim.py"
+NVUNLOCK_SHA256 = {
+    "src/XeonV3Control.Core/Firmware/NvUnlock/NvUnlockDxe.ffs":
+        "AA41D209658B5C1CED1388B6CAE81CD0F00A088AB5DB6FB4C68233459F18AD5D",
+    "third_party/nv-uu/BOOTX64.EFI":
+        "C1530CE3368BF8EAEED102B04A52AE08F01097D2F79943904AD3BBEED1AF3F47",
+    "third_party/nv-uu/assets-x86_64-windows.exe":
+        "400BC25DDA024B0197DCA41904CC1A30B055BB3634A1F484FD1F37FCE4530EF9",
+    "third_party/nv-uu/make-usbroot.ps1":
+        "F16437DC3E75608B4D90EF53717CBE7BBA30B6403EFD2364E8493A999448431C",
+}
 
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().upper()
+
+
+def verify_nvunlock_resources() -> None:
+    for relative, expected in NVUNLOCK_SHA256.items():
+        actual = sha256((ROOT / relative).read_bytes())
+        if actual != expected:
+            raise RuntimeError(f"{relative}: SHA-256 mismatch (expected {expected}, got {actual})")
+        print(f"PASS NvUnlock: {relative} SHA-256 {actual}")
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> None:
@@ -40,7 +58,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang")
     parser.add_argument("--lld-link", dest="lld")
+    parser.add_argument("--vendor-only", action="store_true", help="Verify bundled NvUnlock resources without a C toolchain")
     args = parser.parse_args()
+
+    verify_nvunlock_resources()
+    if args.vendor_only:
+        return 0
 
     clang = resolve_tool(args.clang, "clang")
     lld = resolve_tool(args.lld, "lld-link")
