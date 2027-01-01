@@ -9,6 +9,28 @@ namespace XeonV3Control.Tests;
 public sealed class UndervoltProfileTests
 {
     [TestMethod]
+    public void ManualOffsetsWithoutImageTopologyRoundTripAsCommonOffsets()
+    {
+        UndervoltProfile manual = UndervoltProfile.CreateManual(null, -40, -60, -20);
+        Assert.IsTrue(manual.AppliesToAllPackages);
+        Assert.AreEqual(-20, manual.P0.SaMv);
+        Assert.IsTrue(UndervoltProfile.TryParse(manual.ToBytes(), out UndervoltProfile restored));
+        Assert.AreEqual(manual, restored);
+        Assert.IsFalse(UndervoltCheckpoint.SupportsResult(manual, UndervoltCheckpoint.CurrentSearchVersion));
+        Assert.IsFalse((manual with { Count = 2, P1 = new(3, -30, -50) }).IsValid);
+    }
+
+    [TestMethod]
+    public void ManualOffsetsKeepExistingPackageIdsOrClearTheProfile()
+    {
+        UndervoltProfile installed = UndervoltProfile.Create([new(3, -10, -20), new(11, -15, -35)]);
+        UndervoltProfile manual = UndervoltProfile.CreateManual(installed, -40, -60, -20);
+        Assert.AreEqual(new UndervoltPackage(3, -40, -60, -20), manual.P0);
+        Assert.AreEqual(new UndervoltPackage(11, -40, -60, -20), manual.P1);
+        Assert.AreEqual(UndervoltProfile.Disabled, UndervoltProfile.CreateManual(installed, 0, 0, 0));
+    }
+
+    [TestMethod]
     public void ProfilesRoundTripForOneThroughFourPackages()
     {
         for (int count = 1; count <= 4; count++)

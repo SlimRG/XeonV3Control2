@@ -20,13 +20,16 @@ public readonly record struct UndervoltPackage(uint Id, int CoreMv, int CacheMv,
     };
 }
 
-/// <summary>Fixed size, canonical package-ID keyed profile. Zero offset means leave unchanged in firmware.</summary>
+/// <summary>Fixed-size image profile with package-specific offsets or one profile shared by all packages.</summary>
 public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, UndervoltPackage P1, UndervoltPackage P2, UndervoltPackage P3)
 {
+    private const uint AllPackageIds = uint.MaxValue;
     public static UndervoltProfile Disabled => default;
     public const int ByteSize = 68;
     public const uint OffsetMask = 0xFFE00000;
     public bool Enabled => Count > 0;
+    [JsonIgnore]
+    public bool AppliesToAllPackages => Count == 1 && P0.Id == AllPackageIds;
     [JsonIgnore]
     public bool HasOffsets => IsValid && (P0.HasOffsets || P1.HasOffsets || P2.HasOffsets || P3.HasOffsets);
     public UndervoltPackage Entry(int index) => index switch
@@ -44,7 +47,8 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
             {
                 var p = Entry(i);
                 if (i >= Count) { if (p != default) return false; }
-                else if (!p.IsValid || (i > 0 && Entry(i-1).Id >= p.Id)) return false;
+                else if (!p.IsValid || (p.Id == AllPackageIds && !AppliesToAllPackages) ||
+                    (i > 0 && Entry(i-1).Id >= p.Id)) return false;
             }
             return true;
         }
@@ -57,6 +61,14 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
         for (int i = 0; i < entries.Length; i++) profile = profile.WithEntry(i, entries[i]);
         if (!profile.IsValid) throw new ArgumentException("Invalid voltage profile.", nameof(packages));
         return profile;
+    }
+    public static UndervoltProfile CreateManual(UndervoltProfile? existing, int coreMv, int cacheMv, int saMv)
+    {
+        if (coreMv == 0 && cacheMv == 0 && saMv == 0) return Disabled;
+        return existing is { Enabled: true } layout
+            ? Create(Enumerable.Range(0, layout.Count)
+                .Select(index => new UndervoltPackage(layout.Entry(index).Id, coreMv, cacheMv, saMv)))
+            : Create([new UndervoltPackage(AllPackageIds, coreMv, cacheMv, saMv)]);
     }
     public byte[] ToBytes()
     {
@@ -349,7 +361,8 @@ internal static class UndervoltFfsProfile
                   "B110702D18ADA6F7202E9FFFC9ABE199A95DA5DEDCB03A4AFD8CB059D65D6FD7" or // 0.47
                   "67A91A70FE03FAAF7ADA61DDECA314B2E4AECD7D503AB29891DA897D34BF44A6" or // 0.48
                   "C16379FDEA9C2BAA2AFA4F7BD4CE54C50E62B62C658054C1498867B2B4B894BC" or // 0.49
-                  "E91CE75D2F6F370C5924FF838AB3B2B6D26A5DA752024B4CFAF43E4191214F01")) // 0.50
+                  "E91CE75D2F6F370C5924FF838AB3B2B6D26A5DA752024B4CFAF43E4191214F01" or // 0.50
+                  "9016B95EA3AAEF0D4489C2D68216ECA95DA537CBFE9A164000DA22D304369D3C")) // 0.51
         {
             // Retired three-byte policy builds can be identified for replacement/removal only.
             // The third byte must never be normalized in the current two-byte policy.

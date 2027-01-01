@@ -458,6 +458,7 @@
   "TurboOffsets": "Undervolt",
   "TurboMeasuredOffsets": "IA {0} / CLR {1} / SA {2}",
   "TurboCpuOffsets": "CPU{0} · IA {1} / CLR {2} / SA {3} мВ",
+  "TurboCommonOffsets": "Усі процесори · IA {0} / CLR {1} / SA {2} мВ",
   "TurboKeepPerCpu": "Установлено індивідуальний профіль. Щоб зберегти його, залиште обидва поля зміщень без змін.",
   "TurboReplacePerCpu": "Спільні зміщення замінять індивідуальні налаштування всіх процесорів. Продовжити?",
   "TurboDisplayMode": "Відображення під час запуску",

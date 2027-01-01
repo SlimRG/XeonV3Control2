@@ -139,6 +139,26 @@ static int ReadIdleMailbox(uint64_t *response)
 #define UV_OVERRIDE UINT32_C(0x00100000)
 #define UV_VERIFY_MASK (UV_MASK | UV_OVERRIDE)
 typedef struct { uint32_t Id; int32_t Mv[UV_DOMAIN_COUNT]; uint32_t Reserved; } UV_ENTRY;
+#define UV_ALL_PACKAGES UINT32_MAX
+
+static int UvIsCommonProfile(const volatile UV_ENTRY *entries, size_t count)
+{
+    return count == 1 && entries[0].Id == UV_ALL_PACKAGES;
+}
+
+static const volatile UV_ENTRY *UvFindEntry(const volatile UV_ENTRY *entries, size_t count, uint32_t id)
+{
+    if (UvIsCommonProfile(entries, count)) return &entries[0];
+    const volatile UV_ENTRY *match = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        if (entries[i].Id == UV_ALL_PACKAGES) return NULL;
+        if (entries[i].Id != id) continue;
+        if (match) return NULL;
+        match = &entries[i];
+    }
+    return match;
+}
+
 static const uint32_t mUvDomains[UV_DOMAIN_COUNT] = {0, 2};
 
 static int UvValid(int32_t mv, size_t domain)

@@ -81,7 +81,7 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
 
     // Legacy results can still describe a screened Core/Cache pair, never a verified SA offset.
     public static bool SupportsResult(UndervoltProfile profile, int version) =>
-        profile.Enabled && profile.IsValid && (version == CurrentSearchVersion ||
+        profile.Enabled && profile.IsValid && !profile.AppliesToAllPackages && (version == CurrentSearchVersion ||
             version == 0 && Enumerable.Range(0, profile.Count).All(i => profile.Entry(i).SaMv == 0));
 
     public static int Limit(int domain) => domain switch

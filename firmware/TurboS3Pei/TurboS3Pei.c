@@ -371,13 +371,7 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
     // The embedded profile supplies the defaults; Setup overrides them where set.
     if (mProfile.Count) {
         if (mProfile.Count > MAX_SOCKETS) return 0;
-        const volatile UV_ENTRY *match = NULL;
-        for (size_t i = 0; i < mProfile.Count; ++i) {
-            const volatile UV_ENTRY *entry = &mProfile.Entries[i];
-            if (entry->Id != cpu->Id) continue;
-            if (match) return 0;
-            match = entry;
-        }
+        const volatile UV_ENTRY *match = UvFindEntry(mProfile.Entries, mProfile.Count, cpu->Id);
         if (!match) return 0;
         for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
             cpu->Requested[d] = match->Mv[d];
@@ -563,7 +557,8 @@ static void RestoreOffsets(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
         else DiagFail(diag, S3DiagPackagesFail, 0);
         return;
     }
-    if ((settings->Values.Undervolt == UvImage && ctx->Count != mProfile.Count) ||
+    if ((settings->Values.Undervolt == UvImage && !UvIsCommonProfile(mProfile.Entries, mProfile.Count) &&
+            ctx->Count != mProfile.Count) ||
         (settings->Values.Undervolt == UvPerSocket && ctx->Count != settings->Count)) {
         DiagFail(diag, S3DiagPackagesFail, 1);
         return;

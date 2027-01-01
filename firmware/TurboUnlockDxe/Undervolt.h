@@ -1,4 +1,4 @@
-/* Per-package adaptive offsets. Match CPUID x2APIC package IDs, never enumeration order. */
+/* Adaptive offsets. Match explicit CPUID x2APIC package IDs, never enumeration order. */
 /* Fixed VCCIN setpoint carried by Bug FIVR, in 1/1024 V units. */
 #define UvVccinMinimum UINT32_C(0x667)
 #define UvVccinMaximum UINT32_C(0x867)
@@ -47,20 +47,16 @@ static int UvProbe(SOCKET *socket)
     socket->UvSaRequested = -(int32_t)mSetupBoot.Values.Reserved;
     if (mUvConfig.Count) {
         if (mUvConfig.Count > MAX_SOCKETS || !UvPackageId(&socket->UvPackageId)) return 0;
-        size_t matches = 0;
-        for (size_t i = 0; i < mUvConfig.Count; ++i) {
-            if (mUvConfig.Entries[i].Id != socket->UvPackageId) continue;
-            ++matches;
-            int32_t sa = (int32_t)mUvConfig.Entries[i].Reserved;
-            if (sa < -SETUP_SA_LIMIT || sa > 0) return 0; /* SA is clamped */
-            socket->UvSaRequested = sa;
-            for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
-                int32_t mv = mUvConfig.Entries[i].Mv[d];
-                if (!UvValid(mv, d)) return 0;
-                socket->UvRequested[d] = mv;
-            }
+        const volatile UV_ENTRY *entry = UvFindEntry(mUvConfig.Entries, mUvConfig.Count, socket->UvPackageId);
+        if (!entry) return 0;
+        int32_t sa = (int32_t)entry->Reserved;
+        if (sa < -SETUP_SA_LIMIT || sa > 0) return 0;
+        socket->UvSaRequested = sa;
+        for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
+            int32_t mv = entry->Mv[d];
+            if (!UvValid(mv, d)) return 0;
+            socket->UvRequested[d] = mv;
         }
-        if (matches != 1) return 0;
     }
     const uint8_t *offsets = NULL;
     if (mSetupBoot.Values.Undervolt == UvAll) offsets = mSetupBoot.Values.All;
@@ -84,7 +80,7 @@ static int UvProbe(SOCKET *socket)
 static int UvTopologyValid(const TOPOLOGY *topology)
 {
     if (mSetupBoot.Values.Undervolt != UvImage || !mUvConfig.Count) return 1;
-    if (mUvConfig.Count != topology->Count) return 0;
+    if (!UvIsCommonProfile(mUvConfig.Entries, mUvConfig.Count) && mUvConfig.Count != topology->Count) return 0;
     for (size_t i = 0; i < topology->Count; ++i)
         for (size_t j = 0; j < i; ++j)
             if (topology->Sockets[i].UvPackageId == topology->Sockets[j].UvPackageId) return 0;

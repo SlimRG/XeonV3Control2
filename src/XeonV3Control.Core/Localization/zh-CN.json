@@ -458,6 +458,7 @@
   "TurboOffsets": "降压",
   "TurboMeasuredOffsets": "IA {0} / CLR {1} / SA {2}",
   "TurboCpuOffsets": "CPU{0} · IA {1} / CLR {2} / SA {3} mV",
+  "TurboCommonOffsets": "所有处理器 · IA {0} / CLR {1} / SA {2} mV",
   "TurboKeepPerCpu": "已安装逐 CPU 配置。保持两个偏移量不变即可保留该配置。",
   "TurboReplacePerCpu": "所有 CPU 的独立设置将替换为相同的偏移量。是否继续？",
   "TurboDisplayMode": "启动显示模式",
