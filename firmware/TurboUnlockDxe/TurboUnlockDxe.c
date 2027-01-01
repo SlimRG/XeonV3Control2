@@ -159,20 +159,6 @@ static int SetLimits(const uint64_t from[3], const uint64_t to[3], size_t cores)
     return 1;
 }
 
-/* Raise the RAPL package limits for the overclock, preserving time windows,
-   clamp and enable bits. A firmware-locked MSR is left untouched. */
-static uint64_t EncodePowerLimit(uint64_t limit, uint32_t pl1, uint32_t pl2, uint32_t tau, uint32_t scale,
-    uint8_t mask)
-{
-    uint64_t target = limit;
-    if (mask & 1) target |= POWER_PL1_ENABLE; else target &= ~POWER_PL1_ENABLE;
-    if (mask & 2) target |= POWER_PL2_ENABLE; else target &= ~POWER_PL2_ENABLE;
-    target = (target & ~POWER_PL1_MASK) | ((uint64_t)pl1 * scale & POWER_PL1_MASK);
-    target = (target & ~POWER_PL2_MASK) | (((uint64_t)pl2 * scale) << 32 & POWER_PL2_MASK);
-    if (tau != 0) target = (target & ~POWER_TAU_MASK) | ((uint64_t)tau << POWER_TAU_SHIFT);
-    return target;
-}
-
 static STAGE SetPowerLimits(SOCKET *socket)
 {
     uint64_t limit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);

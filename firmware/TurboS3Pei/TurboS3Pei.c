@@ -604,16 +604,17 @@ static void RestoreOffsets(RESUME_CONTEXT *ctx, const SETUP_SETTINGS *settings)
     DiagStage(diag, S3DiagApplied);
 }
 
-// Re-raise RAPL limits after the platform reset that happens before this PEIM.
-static void RestorePowerLimit(void)
+// Restore the saved limits after the platform reset that precedes this PEIM.
+static void RestorePowerLimit(const SETUP_SETTINGS *settings)
 {
-    uint64_t limit = ReadMsr(0x610);
-    if (limit & (UINT64_C(1) << 63)) return; /* Power Limit Lock */
-    uint32_t scale = 1U << (ReadMsr(0x606) & 0xF);
-    uint64_t target = limit | (UINT64_C(1) << 15) | (UINT64_C(1) << 47);
-    target = (target & ~UINT64_C(0x7FFF)) | ((uint32_t)200 * scale);
-    target = (target & ~(UINT64_C(0x7FFF) << 32)) | ((uint64_t)((uint32_t)250 * scale) << 32);
-    WriteMsr(0x610, target);
+    uint64_t limit = ReadMsr(MSR_PACKAGE_POWER_LIMIT);
+    if (limit & MSR_LOCK) return;
+    uint32_t scale = 1U << (ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF);
+    uint32_t pl1 = SetupWord(settings->LongLimit);
+    uint32_t pl2 = SetupWord(settings->ShortLimit);
+    uint64_t target = EncodePowerLimit(limit, pl1 ? pl1 : 200U, pl2 ? pl2 : 250U, settings->Tau, scale,
+        settings->PowerMask ? settings->PowerMask : 3);
+    if (target != limit) WriteMsr(MSR_PACKAGE_POWER_LIMIT, target);
 }
 
 EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
@@ -643,7 +644,7 @@ EFI_STATUS EFIAPI TurboS3Entry(EFI_HANDLE file, PEI services)
     context.Diag = diag;
     context.Mp = NULL;
     RestoreOffsets(&context, &settings);
-    RestorePowerLimit();
+    RestorePowerLimit(&settings);
     if (diag) {
         uint64_t power = ReadMsr(0x610);
         for (size_t i = 0; i < 8; ++i) diag[S3_DIAG_POWER_AFTER_OFFSET + i] = (uint8_t)(power >> (i * 8));
