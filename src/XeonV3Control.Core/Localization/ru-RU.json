@@ -859,6 +859,8 @@
   "FlashEngineChangedTitle": "Изменён регион Intel ME/SPS — он будет прошит",
   "FlashEngineChangedMessage": "Исходный регион: {0}. Рабочая копия: {1}. При прошивке будет также записан изменённый регион Intel ME/SPS после полной резервной копии SPI.",
   "FlashEngineCompletedMessage": "Регион Intel ME/SPS прошит: изменено секторов {0}, SHA-256 {1}.",
+  "FlashCombinedBiosUnverified": "Результат записи BIOS не подтверждён. {0}",
+  "FlashCombinedBiosNotStarted": "Запись BIOS не началась. {0}",
   "FlashEngineBackupSavedMessage": "Полная резервная копия SPI: {0}.",
   "SavingImage": "Сохранение образа BIOS…",
   "FlashingImage": "Прошивка BIOS…",

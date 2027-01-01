@@ -8,6 +8,9 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    private sealed record FlashOutcome(FirmwareFlashResult? Bios, FirmwareRegionFlashResult? Engine = null,
+        string? BackupPath = null, Exception? BiosError = null, bool BiosStarted = false);
+
     private void ShowSaveDetails(BiosImage image)
     {
         StackPanel save = Card(SaveResults, text["SaveImage"]);
@@ -211,7 +214,7 @@ public sealed partial class MainWindow
                     Progress.Value = (0.2 + 0.4 * value) * UiDesign.ProgressPercentageScale);
                 var backupProgress = new Progress<double>(value =>
                     Progress.Value = 0.2 * value * UiDesign.ProgressPercentageScale);
-                var result = await Task.Run(async () =>
+                FlashOutcome result = await Task.Run(async () =>
                 {
                     using var gate = new Semaphore(1, 1, ApplicationIdentity.SpiReadSemaphoreName);
                     if (!gate.WaitOne(0)) throw new IOException(OperationError.SpiBusy);
@@ -221,8 +224,7 @@ public sealed partial class MainWindow
                         var flasher = new X99SpiFlasher(driver);
                         if (engineBackupPath is null)
                         {
-                            return (Bios: flasher.FlashBios(target, targetImage, biosProgress, token),
-                                Engine: (FirmwareRegionFlashResult?)null, BackupPath: (string?)null);
+                            return new FlashOutcome(flasher.FlashBios(target, targetImage, biosProgress, token));
                         }
 
                         VerifiedFirmwareDump backup = await VerifiedDump.CreateAsync(
@@ -245,8 +247,18 @@ public sealed partial class MainWindow
                             checked((int)targetEngine.Offset), checked((int)targetEngine.Length)).ToArray();
                         FirmwareRegionFlashResult engine = flasher.FlashEngineRegion(
                             liveBackupBytes, backup.Image, engineBytes, engineProgress, token);
-                        FirmwareFlashResult bios = flasher.FlashBios(target, targetImage, biosProgress, token);
-                        return (Bios: bios, Engine: engine, BackupPath: backup.Image.FilePath);
+                        bool biosStarted = false;
+                        try
+                        {
+                            token.ThrowIfCancellationRequested();
+                            biosStarted = true;
+                            FirmwareFlashResult bios = flasher.FlashBios(target, targetImage, biosProgress, token);
+                            return new FlashOutcome(bios, engine, backup.Image.FilePath);
+                        }
+                        catch (Exception error)
+                        {
+                            return new FlashOutcome(null, engine, backup.Image.FilePath, error, biosStarted);
+                        }
                     }
                     finally
                     {
@@ -254,8 +266,25 @@ public sealed partial class MainWindow
                     }
                 }, token);
 
-                string message = string.Format(text.Culture, text["FlashCompletedMessage"],
-                    result.Bios.ChangedSectors, result.Bios.BiosSha256);
+                string message;
+                string title;
+                InfoBarSeverity severity;
+                if (result.Bios is { } bios)
+                {
+                    message = string.Format(text.Culture, text["FlashCompletedMessage"], bios.ChangedSectors, bios.BiosSha256);
+                    title = text["FlashCompletedTitle"];
+                    severity = InfoBarSeverity.Success;
+                }
+                else
+                {
+                    Exception error = result.BiosError!;
+                    AppLog.ReportError(error, "BIOS stage after Intel ME/SPS programming");
+                    string detail = error is OperationCanceledException ? text["Cancelled"] : LocalizedErrorMessage(error);
+                    string key = result.BiosStarted ? "FlashCombinedBiosUnverified" : "FlashCombinedBiosNotStarted";
+                    message = string.Format(text.Culture, text[key], detail);
+                    title = text["Error"];
+                    severity = InfoBarSeverity.Error;
+                }
                 if (result.Engine is { } engine)
                 {
                     message += Environment.NewLine + string.Format(text.Culture, text["FlashEngineCompletedMessage"],
@@ -263,7 +292,7 @@ public sealed partial class MainWindow
                     message += Environment.NewLine + string.Format(text.Culture,
                         text["FlashEngineBackupSavedMessage"], result.BackupPath);
                 }
-                ShowOperationNotice(UiOperationKind.FlashingImage, text["FlashCompletedTitle"], message, InfoBarSeverity.Success);
+                ShowOperationNotice(UiOperationKind.FlashingImage, title, message, severity);
             }, UiOperationKind.FlashingImage);
         }
         catch (Exception error)

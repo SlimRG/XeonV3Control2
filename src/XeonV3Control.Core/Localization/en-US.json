@@ -1127,6 +1127,8 @@
   "FlashEngineChangedTitle": "The Intel ME/SPS region changed — it will also be flashed",
   "FlashEngineChangedMessage": "Original region: {0}. Working copy: {1}. Flash will also write the changed Intel ME/SPS region after saving a full SPI backup.",
   "FlashEngineCompletedMessage": "Intel ME/SPS region flashed: {0} sectors changed, SHA-256 {1}.",
+  "FlashCombinedBiosUnverified": "BIOS could not be verified. {0}",
+  "FlashCombinedBiosNotStarted": "BIOS flashing did not start. {0}",
   "FlashEngineBackupSavedMessage": "Full SPI backup: {0}.",
   "IntelMeCleanTitle": "ME cleanup",
   "IntelMePrivacyScope": "Removes optional components in the working ME/SPS region. Save or flash the image afterwards.",

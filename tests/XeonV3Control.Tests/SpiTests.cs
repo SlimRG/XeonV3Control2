@@ -1807,7 +1807,9 @@ public sealed class SpiTests
     }
 
     [TestMethod]
-    public async Task CombinedEngineAndBiosFlashUsesLiveSourceForEngineVerification()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CombinedEngineAndBiosFlashUsesLiveSourceForEngineVerification(bool revokeBiosWriteAfterEngine)
     {
         byte[] source = await CreateSignedMeImageAsync();
         BiosImage sourceImage = BiosImageLoader.Analyze(source);
@@ -1831,14 +1833,23 @@ public sealed class SpiTests
 
         var registers = new WritableRegisters(source) { BiosControl = 0x08 };
         var flasher = new X99SpiFlasher(registers);
+        flasher.CheckBiosFlash(target, targetImage);
         FirmwareRegionFlashResult engine = flasher.FlashEngineRegion(source, sourceImage, plan.Target);
-        FirmwareFlashResult bios = flasher.FlashBios(target, targetImage);
 
         Assert.IsTrue(engine.ChangedSectors > 0);
-        Assert.IsTrue(bios.ChangedSectors > 0);
         byte[] expected = source.ToArray();
         plan.Target.CopyTo(expected, (int)WritableRegisters.EngineStart);
-        expected[biosOffset] ^= 0x7E;
+        if (revokeBiosWriteAfterEngine)
+        {
+            registers.Permissions &= ~(1u << (8 + (int)FlashRegionKind.BIOS));
+            Assert.Throws<IOException>(() => flasher.FlashBios(target, targetImage));
+        }
+        else
+        {
+            FirmwareFlashResult bios = flasher.FlashBios(target, targetImage);
+            Assert.IsTrue(bios.ChangedSectors > 0);
+            expected[biosOffset] ^= 0x7E;
+        }
         CollectionAssert.AreEqual(expected, registers.Flash);
     }
 

@@ -1244,6 +1244,9 @@ public sealed class UiSourceContractTests
         int preflight = save.IndexOf("flasher.CheckBiosFlash(target, targetImage, token)", StringComparison.Ordinal);
         int writeEngine = save.IndexOf("flasher.FlashEngineRegion(", StringComparison.Ordinal);
         Assert.IsTrue(backup >= 0 && verify > backup && preflight > verify && writeEngine > preflight);
+        StringAssert.Contains(save, "new FlashOutcome(null, engine, backup.Image.FilePath, error, biosStarted)");
+        StringAssert.Contains(save, "FlashCombinedBiosUnverified");
+        StringAssert.Contains(save, "FlashCombinedBiosNotStarted");
 
         string driver = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Hardware", "ThrottleStopDriver.cs")).ReplaceLineEndings("\n");
