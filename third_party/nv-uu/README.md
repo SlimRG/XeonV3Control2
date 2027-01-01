@@ -16,6 +16,8 @@ License: GPL-2.0-only (`LICENSE` here). The user explicitly allowed using this c
   `XeonV3Control.Core` as `XeonV3NvUu.*` resources. The wizard extracts them to a temp
   directory and runs `make-usbroot.ps1 -Family <40|30|20|16> -NoInstallPrompt -Quiet
   -SkipGspCheck` to download/generate NVIDIA firmware assets on demand.
+- The release pipeline checks all four bundled files against the SHA-256 pins in
+  `scripts/Verify-FirmwareResources.py`. Each vendor update must include the updated pins.
 - NVUX2 authorization: `NvUnlockDxeArm` = `NVUX2` + 16-byte GPT/MBR partition identity
   + 32-byte SHA-256 fingerprint of the exact `CONFIG_PATHS` snapshot (see
   `NvUnlockNvux2.cs` and `loader/src/dxe_policy.rs`). Markers `tx-dxe-noconfirm.txt`

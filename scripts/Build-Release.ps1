@@ -101,6 +101,9 @@ try {
     }
 
     Write-Host '[PASS] Driver integrity and signature'
+    Invoke-ReleaseCommand -Label 'NvUnlock resource integrity' -TimeoutSeconds 60 -CommandArguments @(
+        $python, (Join-Path $PSScriptRoot 'Verify-FirmwareResources.py'), '--vendor-only'
+    )
     Write-Host '[Release 2/5] .NET regression tests'
     $results = Join-Path $root ('artifacts/test-results-' + $releaseId)
     New-Item -ItemType Directory -Path $results -Force | Out-Null
