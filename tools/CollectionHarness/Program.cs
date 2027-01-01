@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using XeonV3Control.Core;
 
 namespace CollectionHarness;
 
@@ -40,7 +41,9 @@ internal static class Program
         if (options.ReportOnly)
         {
             MergeReports(options, resultsRoot);
-            Console.WriteLine($"Report written to {Path.Combine(options.WorkRoot, "report.md")}");
+            var text = new LocalizationCatalog(options.Language);
+            Console.WriteLine(string.Format(text.Culture, text["CollectionReportWritten"],
+                Path.Combine(options.WorkRoot, "report.md")));
             return 0;
         }
 
@@ -221,11 +224,23 @@ internal static class Program
         File.WriteAllText(jsonPath, JsonSerializer.Serialize(results, JsonOptions));
 
         var sb = new StringBuilder();
-        sb.AppendLine("# Collection offline harness report");
+        var text = new LocalizationCatalog(options.Language);
+        string Label(string key) => text["CollectionReport" + key];
+        string Format(string key, params object[] values) => string.Format(text.Culture, Label(key), values);
+        string Pct(int part, int whole) => whole == 0 ? "0%" : (part / (double)whole).ToString("P1", text.Culture);
+        void Header(params string[] columns) =>
+            sb.AppendLine($"| {string.Join(" | ", columns.Select(Label))} |");
+        string Status(string status)
+        {
+            string translated = Label("Status" + status);
+            return translated == "CollectionReportStatus" + status ? status : translated;
+        }
+
+        sb.AppendLine($"# {Label("Title")}");
         sb.AppendLine();
-        sb.AppendLine($"- Collection: `{options.CollectionRoot}`");
-        sb.AppendLine($"- Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"- Unique images processed: **{results.Count}**");
+        sb.AppendLine($"- {Label("Collection")}: `{options.CollectionRoot}`");
+        sb.AppendLine($"- {Label("Generated")}: {DateTime.Now.ToString("G", text.Culture)}");
+        sb.AppendLine($"- {Label("UniqueProcessed")}: **{results.Count}**");
         sb.AppendLine();
 
         int Opened() => results.Count(r => r.FinalStatus is not "Failed");
@@ -238,21 +253,21 @@ internal static class Program
         int FilesPrepared() => results.Where(r => r.FinalStatus is
             "Prepared" or "UnlockInstalled" or "S3Installed" or "S3Removed" or "Complete").Sum(r => r.Paths.Count);
 
-        sb.AppendLine("## Coverage");
+        sb.AppendLine($"## {Label("Coverage")}");
         sb.AppendLine();
-        sb.AppendLine("| Metric | Count | % of unique |");
+        Header("Metric", "Count", "UniqueShare");
         sb.AppendLine("| --- | --- | --- |");
-        sb.AppendLine($"| Opened (any) | {Opened()} | {Pct(Opened(), results.Count)} |");
-        sb.AppendLine($"| Opened + prepared | {Prepared()} | {Pct(Prepared(), results.Count)} |");
-        sb.AppendLine($"| S3 PEIM installed | {S3Installed()} | {Pct(S3Installed(), results.Count)} |");
-        sb.AppendLine($"| Full cycle (complete) | {Complete()} | {Pct(Complete(), results.Count)} |");
+        sb.AppendLine($"| {Label("OpenedAny")} | {Opened()} | {Pct(Opened(), results.Count)} |");
+        sb.AppendLine($"| {Label("OpenedPrepared")} | {Prepared()} | {Pct(Prepared(), results.Count)} |");
+        sb.AppendLine($"| {Label("S3Installed")} | {S3Installed()} | {Pct(S3Installed(), results.Count)} |");
+        sb.AppendLine($"| {Label("FullCycle")} | {Complete()} | {Pct(Complete(), results.Count)} |");
         sb.AppendLine();
-        sb.AppendLine($"Files on disk represented: {TotalFiles()}");
+        sb.AppendLine($"{Label("DiskFiles")}: {TotalFiles()}");
         sb.AppendLine();
-        sb.AppendLine("| File-level metric | Count | % of files |");
+        Header("FileMetric", "Count", "FileShare");
         sb.AppendLine("| --- | --- | --- |");
-        sb.AppendLine($"| Files opened | {FilesOpened()} | {Pct(FilesOpened(), TotalFiles())} |");
-        sb.AppendLine($"| Files opened + prepared | {FilesPrepared()} | {Pct(FilesPrepared(), TotalFiles())} |");
+        sb.AppendLine($"| {Label("FilesOpened")} | {FilesOpened()} | {Pct(FilesOpened(), TotalFiles())} |");
+        sb.AppendLine($"| {Label("FilesPrepared")} | {FilesPrepared()} | {Pct(FilesPrepared(), TotalFiles())} |");
         sb.AppendLine();
 
         HashSet<string> serverVendors = new(StringComparer.OrdinalIgnoreCase)
@@ -264,47 +279,49 @@ internal static class Program
         int ConsumerOpened() => consumers.Count(r => r.FinalStatus is not "Failed");
         int ConsumerPrepared() => consumers.Count(r => r.FinalStatus is
             "Prepared" or "UnlockInstalled" or "S3Installed" or "S3Removed" or "Complete");
-        sb.AppendLine("| Segment | Unique | Opened | Prepared | Prepared/Opened |");
+        Header("Segment", "Unique", "Opened", "Prepared", "PreparationShare");
         sb.AppendLine("| --- | --- | --- | --- | --- |");
-        sb.AppendLine($"| Consumer X99 | {consumers.Count} | {ConsumerOpened()} | {ConsumerPrepared()} | {Pct(ConsumerPrepared(), ConsumerOpened())} |");
-        sb.AppendLine($"| Server / vendor boards | {servers.Count} | {servers.Count(r => r.FinalStatus is not "Failed")} | {servers.Count(r => r.FinalStatus is "Prepared" or "UnlockInstalled" or "S3Installed" or "S3Removed" or "Complete")} | {Pct(servers.Count(r => r.FinalStatus is "Prepared" or "UnlockInstalled" or "S3Installed" or "S3Removed" or "Complete"), servers.Count(r => r.FinalStatus is not "Failed"))} |");
+        sb.AppendLine($"| {Label("ConsumerBoards")} | {consumers.Count} | {ConsumerOpened()} | {ConsumerPrepared()} | {Pct(ConsumerPrepared(), ConsumerOpened())} |");
+        int serverOpened = servers.Count(r => r.FinalStatus is not "Failed");
+        int serverPrepared = servers.Count(r => r.FinalStatus is "Prepared" or "UnlockInstalled" or "S3Installed" or "S3Removed" or "Complete");
+        sb.AppendLine($"| {Label("ServerBoards")} | {servers.Count} | {serverOpened} | {serverPrepared} | {Pct(serverPrepared, serverOpened)} |");
         sb.AppendLine();
 
-        sb.AppendLine("## Final status");
+        sb.AppendLine($"## {Label("FinalStatus")}");
         sb.AppendLine();
-        sb.AppendLine("| Status | Count |");
+        Header("Status", "Count");
         sb.AppendLine("| --- | --- |");
         foreach (IGrouping<string, FileResult> g in results.GroupBy(r => r.FinalStatus).OrderByDescending(g => g.Count()))
-            sb.AppendLine($"| {g.Key} | {g.Count()} |");
+            sb.AppendLine($"| {Status(g.Key)} | {g.Count()} |");
         sb.AppendLine();
 
-        sb.AppendLine("## Container format");
+        sb.AppendLine($"## {Label("Container")}");
         sb.AppendLine();
-        sb.AppendLine("| Extension | Count | In-process |");
+        Header("Extension", "Count", "InProcess");
         sb.AppendLine("| --- | --- | --- |");
         foreach (IGrouping<string, FileResult> g in results.GroupBy(r => r.Container).OrderByDescending(g => g.Count()))
-            sb.AppendLine($"| {g.Key} | {g.Count()} | {(InProcess(g.Key) ? "yes" : "no")} |");
+            sb.AppendLine($"| {g.Key} | {g.Count()} | {text[InProcess(g.Key) ? "Yes" : "No"]} |");
         sb.AppendLine();
 
-        sb.AppendLine("## Extension-unsupported files by real content");
+        sb.AppendLine($"## {Label("Unsupported")}");
         sb.AppendLine();
         List<FileResult> unsupported = [.. results.Where(r => !r.ExtensionSupported)];
-        sb.AppendLine($"Total: **{unsupported.Count}** (opened: {unsupported.Count(r => r.FinalStatus is not "Failed")})");
+        sb.AppendLine(Format("UnsupportedSummary", unsupported.Count, unsupported.Count(r => r.FinalStatus is not "Failed")));
         sb.AppendLine();
-        sb.AppendLine("| Extension | Sniffed | Opened | Count |");
+        Header("Extension", "DetectedFormat", "Opened", "Count");
         sb.AppendLine("| --- | --- | --- | --- |");
         foreach (IGrouping<(string, string, bool), FileResult> g in unsupported
                      .GroupBy(r => (r.Container, r.SniffedContainer, r.FinalStatus is not "Failed"))
                      .OrderByDescending(g => g.Count()))
-            sb.AppendLine($"| {g.Key.Item1} | {g.Key.Item2} | {(g.Key.Item3 ? "yes" : "no")} | {g.Count()} |");
+            sb.AppendLine($"| {g.Key.Item1} | {g.Key.Item2} | {text[g.Key.Item3 ? "Yes" : "No"]} | {g.Count()} |");
         sb.AppendLine();
 
-        sb.AppendLine("## S3 detection");
+        sb.AppendLine($"## {Label("DetectS3")}");
         sb.AppendLine();
         int withS3 = results.Count(r => r.S3ResumeProfile);
-        sb.AppendLine($"- Images with an S3 resume profile: **{withS3}** / {results.Count}");
+        sb.AppendLine($"- {Format("S3Summary", withS3, results.Count)}");
         sb.AppendLine();
-        sb.AppendLine("| Diagnose block | Count |");
+        Header("S3Block", "Count");
         sb.AppendLine("| --- | --- |");
         foreach (IGrouping<string?, FileResult> g in results
                      .Where(r => r.S3Block is not null)
@@ -312,7 +329,7 @@ internal static class Program
             sb.AppendLine($"| {g.Key} | {g.Count()} |");
         sb.AppendLine();
 
-        sb.AppendLine("## Prepare reasons (blocked / failed)");
+        sb.AppendLine($"## {Label("PrepareReasons")}");
         sb.AppendLine();
         foreach (IGrouping<string?, FileResult> g in results
                      .Where(r => r.PrepareReason is not null && !r.PrepareCanExecute)
@@ -320,7 +337,7 @@ internal static class Program
             sb.AppendLine($"- **{g.Key}** — {g.Count()}");
         sb.AppendLine();
 
-        sb.AppendLine("## Failure classes");
+        sb.AppendLine($"## {Label("FailureClasses")}");
         sb.AppendLine();
         foreach (IGrouping<(string?, string?), FileResult> g in results
                      .Where(r => r.FailureReason is not null)
@@ -328,9 +345,9 @@ internal static class Program
             sb.AppendLine($"- **{g.Key.Item1}** / {g.Key.Item2} — {g.Count()}");
         sb.AppendLine();
 
-        sb.AppendLine("## Vendor");
+        sb.AppendLine($"## {Label("Vendor")}");
         sb.AppendLine();
-        sb.AppendLine("| Vendor | Count | Opened | Prepared |");
+        Header("Vendor", "Count", "Opened", "Prepared");
         sb.AppendLine("| --- | --- | --- | --- |");
         foreach (IGrouping<string?, FileResult> g in results
                      .GroupBy(r => r.Manufacturer).OrderByDescending(g => g.Count()))
@@ -342,11 +359,11 @@ internal static class Program
         }
         sb.AppendLine();
 
-        sb.AppendLine("## Non-X99 / server boards (Grantley/Supermax candidates)");
+        sb.AppendLine($"## {Label("NonX99")}");
         sb.AppendLine();
-        sb.AppendLine($"Server / vendor-board images: **{servers.Count}** of {results.Count}");
+        sb.AppendLine(Format("ServersSummary", servers.Count, results.Count));
         sb.AppendLine();
-        sb.AppendLine("| Vendor | Count | Opened | Prepared | Complete | Top failure class |");
+        Header("Vendor", "Count", "Opened", "Prepared", "Complete", "TopFailure");
         sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
         foreach (IGrouping<string?, FileResult> g in servers
                      .GroupBy(r => r.Manufacturer).OrderByDescending(g => g.Count()))
@@ -363,9 +380,9 @@ internal static class Program
         sb.AppendLine();
 
         int unchanged = results.Count(r => r.OriginalUnchanged);
-        sb.AppendLine("## Original integrity");
+        sb.AppendLine($"## {Label("Integrity")}");
         sb.AppendLine();
-        sb.AppendLine($"- Originals unchanged after the run: **{unchanged}** / {results.Count}");
+        sb.AppendLine($"- {Format("IntegritySummary", unchanged, results.Count)}");
         sb.AppendLine();
 
         File.WriteAllText(Path.Combine(options.WorkRoot, "report.md"), sb.ToString());
@@ -375,9 +392,6 @@ internal static class Program
         extension is ".zip" or ".7z" or ".rar" or ".tar" or ".tgz" or ".tbz" or ".tbz2" or ".txz"
             or ".gz" or ".bz2" or ".xz" or ".zst" or ".lzip" or ".exe"
             or ".bin" or ".rom" or ".fd" or ".cap" or ".bio" or ".bios" or ".img" or ".dump";
-
-    private static string Pct(int part, int whole) =>
-        whole == 0 ? "0%" : $"{100.0 * part / whole:F1}%";
 
     private static string ComputeSha256(string path)
     {
@@ -446,6 +460,7 @@ internal sealed class Options
     public bool ReportOnly { get; init; }
     public bool PrepareOnly { get; init; }
     public string? Vendor { get; init; }
+    public string Language { get; init; } = LocalizationCatalog.DefaultCulture;
 
     private const string DefaultCollectionRoot =
         @"D:\Experiments\Xeon_E5v3_LGA2011-3_BIOS_collection_2026-09-06";
@@ -458,6 +473,7 @@ internal sealed class Options
         int limit = 0;
         bool force = false, keep = false, reportOnly = false, prepareOnly = false;
         string? vendor = null;
+        string language = LocalizationCatalog.DefaultCulture;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -468,6 +484,7 @@ internal sealed class Options
                 case "--workers": workers = int.Parse(Args(args, ref i)); break;
                 case "--limit": limit = int.Parse(Args(args, ref i)); break;
                 case "--vendor": vendor = Args(args, ref i); break;
+                case "--language": language = Args(args, ref i); break;
                 case "--force": force = true; break;
                 case "--keep-artifacts": keep = true; break;
                 case "--report-only": reportOnly = true; break;
@@ -490,6 +507,7 @@ internal sealed class Options
             ReportOnly = reportOnly,
             PrepareOnly = prepareOnly,
             Vendor = vendor,
+            Language = language,
         };
     }
 
