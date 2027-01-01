@@ -100,8 +100,10 @@ public sealed class ResidentConfigTests
         byte[] withReBar = ReBarImageUpdater.Apply(source, ReBarModule.ReBarUefi);
         BiosImage image = BiosImageLoader.Analyze(withReBar);
 
-        ReBarSystemReport fileReport = ReBarSystemConfigurator.Inspect(image, liveDump: false, (_, _) => null);
+        ReBarSystemReport fileReport = ReBarSystemConfigurator.Inspect(image, liveDump: false,
+            (_, _) => throw new AssertFailedException("A file image must not query the host firmware."));
         Assert.IsFalse(fileReport.CanConfigure);
+        Assert.IsFalse(fileReport.State.Present);
         Assert.AreEqual("ReBarSystemNeedsDump", fileReport.Reason);
 
         ReBarSystemReport report = ReBarSystemConfigurator.Inspect(image, liveDump: true, (name, _) =>
@@ -214,6 +216,11 @@ public sealed class ResidentConfigTests
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
         byte[] withNvStraps = ReBarImageUpdater.Apply(source, ReBarModule.NvStrapsReBar);
         BiosImage image = BiosImageLoader.Analyze(withNvStraps);
+        ReBarSystemReport fileReport = ReBarSystemConfigurator.Inspect(image, liveDump: false,
+            (_, _) => throw new AssertFailedException("A file image must not query the host firmware."));
+        Assert.IsFalse(fileReport.CanConfigure);
+        Assert.IsFalse(fileReport.State.Present);
+
         byte[] variable = new byte[11];
         variable[0] = 32;
         variable[1] = 1;

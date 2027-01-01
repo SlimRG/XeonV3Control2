@@ -1216,6 +1216,24 @@ public sealed class UiSourceContractTests
 
 
     [TestMethod]
+    public void GpuFirmwareActionsRequireTheCurrentLiveDump()
+    {
+        string setup = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "Views", "SystemSetupView.cs"));
+        StringAssert.Contains(setup, "private bool CanAccessLiveGpuState => smokeDirectory is null &&");
+        StringAssert.Contains(setup, "ImageSourceKind.FullSpi or ImageSourceKind.PartialSpi or ImageSourceKind.BiosRegion");
+        StringAssert.Contains(setup, "CanAccessLiveGpuState && operation is null && ReferenceEquals(activeImage, image)");
+        StringAssert.Contains(setup, "ReBarSystemConfigurator.Inspect(image, CanAccessLiveGpuState, ReadVariable)");
+        foreach (string action in new[] { "DisarmResidentConfigAsync", "ShowSystemSetupWizardAsync", "ApplyReBarSystemStateAsync" })
+        {
+            int start = setup.IndexOf("private async Task " + action + "(", StringComparison.Ordinal);
+            Assert.IsTrue(start >= 0, action);
+            int firstStatement = setup.IndexOf('{', start) + 1;
+            Assert.IsTrue(setup.AsSpan(firstStatement).TrimStart().StartsWith(
+                "if (!CanChangeLiveGpuState(image)) return;", StringComparison.Ordinal), action);
+        }
+    }
+
+    [TestMethod]
     public void UiSmokeInvokesWorkspaceSaveAndVerifiesTheExplicitExport()
     {
         string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));

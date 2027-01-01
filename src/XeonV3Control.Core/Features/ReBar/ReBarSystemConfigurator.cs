@@ -49,10 +49,10 @@ public static class ReBarSystemConfigurator
         else if (installed.Package is null || installed.Version is null)
             reason = "ReBarUnknown";
 
-        ReBarRuntimeState state = module switch
+        ReBarRuntimeState state = (liveDump, module) switch
         {
-            ReBarModule.ReBarUefi => ReadReBarUefiState(readVariable),
-            ReBarModule.NvStrapsReBar => ReadNvStrapsState(readVariable),
+            (true, ReBarModule.ReBarUefi) => ReadReBarUefiState(readVariable),
+            (true, ReBarModule.NvStrapsReBar) => ReadNvStrapsState(readVariable),
             _ => new ReBarRuntimeState(false, false, null, null)
         };
 
