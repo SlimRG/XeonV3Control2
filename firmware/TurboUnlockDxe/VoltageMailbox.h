@@ -39,6 +39,19 @@
 #define POWER_TAU_SHIFT 17
 #define MAILBOX_BUSY (UINT64_C(1) << 63)
 
+/* Keep the package power fields identical on boot and S3 resume. */
+static uint64_t EncodePowerLimit(uint64_t limit, uint32_t pl1, uint32_t pl2, uint32_t tau, uint32_t scale,
+    uint8_t mask)
+{
+    uint64_t target = limit;
+    if (mask & 1) target |= POWER_PL1_ENABLE; else target &= ~POWER_PL1_ENABLE;
+    if (mask & 2) target |= POWER_PL2_ENABLE; else target &= ~POWER_PL2_ENABLE;
+    target = (target & ~POWER_PL1_MASK) | ((uint64_t)pl1 * scale & POWER_PL1_MASK);
+    target = (target & ~POWER_PL2_MASK) | (((uint64_t)pl2 * scale) << 32 & POWER_PL2_MASK);
+    if (tau != 0) target = (target & ~POWER_TAU_MASK) | ((uint64_t)tau << POWER_TAU_SHIFT);
+    return target;
+}
+
 /* OC mailbox command 0x15 payload bits. Bit 0 keeps FIVR faults (OVP/OCP) enabled;
    bit 1 is FIVR efficiency management. Never write this command without bit 0. */
 #define FIVR_FAULTS_ENABLE UINT32_C(1)

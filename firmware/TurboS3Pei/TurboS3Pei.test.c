@@ -220,6 +220,7 @@ static void Init(size_t count)
 {
     ++caseNumber;
     memset(&test, 0, sizeof(test));
+    testRapl = 0;
     memset(diagPage, 0, sizeof(diagPage));
     memcpy(diagPage, S3_DIAG_MAGIC, sizeof(S3_DIAG_MAGIC) - 1);
     test.DiagToken = UINT64_C(0x1122334455667788);
@@ -262,6 +263,31 @@ static void ExpectStage(uint8_t stage, uint8_t fail, uint8_t detail)
     assert(diagPage[S3_DIAG_STAGE_OFFSET] == stage &&
            diagPage[S3_DIAG_FAIL_OFFSET] == fail &&
            diagPage[S3_DIAG_DETAIL_OFFSET] == detail);
+}
+
+static void TestSavedPowerLimits(void)
+{
+    Init(1);
+    Resume();
+    assert(testRapl == (POWER_PL1_ENABLE | POWER_PL2_ENABLE | (200U * 8U) | (UINT64_C(250) * 8U << 32)));
+
+    Init(2);
+    /* Keep the clamp bits and use the stored watts, time window and enable mask. */
+    const uint64_t clamp = (UINT64_C(1) << 16) | (UINT64_C(1) << 48);
+    testRapl = clamp | POWER_PL2_ENABLE;
+    test.Settings.LongLimit[0] = 230;
+    test.Settings.ShortLimit[0] = 24;
+    test.Settings.ShortLimit[1] = 1; /* 280 watts */
+    test.Settings.Tau = 42;
+    test.Settings.PowerMask = 1;
+    Resume();
+    assert(testRapl == (clamp | POWER_PL1_ENABLE | (UINT64_C(42) << 17) |
+                        (230U * 8U) | (UINT64_C(280) * 8U << 32)));
+
+    const uint64_t locked = MSR_LOCK | POWER_PL2_ENABLE | POWER_PL2_MASK;
+    testRapl = locked;
+    Resume();
+    assert(testRapl == locked);
 }
 
 static void TestSystemAgent(void)
@@ -389,6 +415,7 @@ static void TestSystemAgent(void)
 
 int main(void)
 {
+    TestSavedPowerLimits();
     TestSystemAgent();
     for (size_t count = 1; count <= 4; count *= 2) {
         Init(count);
