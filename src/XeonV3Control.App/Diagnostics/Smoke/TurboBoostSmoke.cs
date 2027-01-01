@@ -7,6 +7,86 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    private async Task VerifyWorkspaceSmokeAsync(string outputDirectory, string imagePath)
+    {
+        await LoadFileAsync(imagePath);
+        if (activeImage is not BiosImage original)
+            throw new IOException("Image workflow failed: " + NoticeMessage(StatusBar));
+
+        NavigateTo(WorkspacePage.TurboBoost);
+        if (!TurboBoostSetupImageUpdater.IsPrepared(original))
+            await MutateTurboCheckDriverAsync(TurboCheckDriverRequest.EnsureCurrent);
+        if (!await VerifyManualUndervoltSaveAsync(original, outputDirectory))
+            throw new IOException("Workspace smoke requires an image eligible for manual Undervolt without confirmation.");
+        await VerifyWorkspaceExportAsync(outputDirectory);
+    }
+
+    private async Task<bool> VerifyManualUndervoltSaveAsync(BiosImage original, string outputDirectory)
+    {
+        if (activeImage is not BiosImage before ||
+            TurboTabElements().OfType<Button>().SingleOrDefault(button =>
+                button.Name == "TurboUndervoltSaveButton") is not { IsEnabled: true } save)
+            return false;
+
+        UndervoltProfile? installed = TurboBoostUnlockImageUpdater.InstalledUndervolt(before);
+        if (manualPowerCut ||
+            installed is { Enabled: true } oldProfile && !HasCommonOffsets(oldProfile))
+            return false; // These configurations require interactive confirmations.
+
+        TurboTabs.SelectedItem = TurboSettingsTab;
+        await Task.Delay(UiDesign.AdaptiveLayoutSettleMilliseconds);
+        Root.UpdateLayout();
+        NumberBox core = TurboTabElements().OfType<NumberBox>()
+            .Single(box => Equals(box.Header, text["UndervoltManualCore"]));
+        NumberBox cache = TurboTabElements().OfType<NumberBox>()
+            .Single(box => Equals(box.Header, text["UndervoltManualCache"]));
+        NumberBox sa = TurboTabElements().OfType<NumberBox>()
+            .Single(box => Equals(box.Header, text["UndervoltManualSa"]));
+        int newCore = core.Value == -20 ? -25 : -20;
+        UndervoltProfile expected = UndervoltProfile.CreateManual(installed, newCore, (int)cache.Value, (int)sa.Value);
+        core.Value = newCore;
+        await InvokeAnalysisControlAsync(save);
+        await WaitForSmokeOperationAsync(() => !ReferenceEquals(activeImage, before));
+        if (activeImage is not BiosImage updated || updated.Sha256 == before.Sha256 ||
+            TurboBoostUnlockImageUpdater.InstalledUndervolt(updated) != expected ||
+            File.Exists(Path.Combine(outputDirectory, "exported.bin")))
+            throw new IOException("Manual Undervolt save did not update only the workspace image.");
+        _ = await BiosImageLoader.ReadVerifiedBytesAsync(original);
+        return true;
+    }
+
+    private async Task VerifyWorkspaceExportAsync(string outputDirectory)
+    {
+        NavigateTo(WorkspacePage.Save);
+        Root.UpdateLayout();
+        Button[] actions = SaveResults.Children.OfType<Border>()
+            .Select(card => card.Child).OfType<StackPanel>()
+            .SelectMany(panel => panel.Children.OfType<Button>()).ToArray();
+        if (SavePage.Visibility != Visibility.Visible || !ReferenceEquals(ShellNavigation.SelectedItem, SaveNavigationItem) ||
+            actions.SingleOrDefault(button => button.Name == "SaveBiosImageButton") is not { IsEnabled: true } export ||
+            activeImage is not BiosImage imageToExport ||
+            !actions.Any(button => button.Name == "FlashBiosButton" && !button.IsEnabled))
+        {
+            throw new IOException("Save page must expose file export and a BIOS flash action disabled during smoke tests.");
+        }
+        string exported = Path.Combine(outputDirectory, "exported.bin");
+        if (File.Exists(exported)) throw new IOException("Unexpected firmware export before invoking Save.");
+        await InvokeAnalysisControlAsync(export);
+        await WaitForSmokeOperationAsync(() => File.Exists(exported));
+        _ = await BiosImageLoader.ReadVerifiedBytesAsync(imageToExport with { FilePath = exported });
+    }
+
+    private async Task WaitForSmokeOperationAsync(Func<bool> completed)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
+        while (operation is not null || !completed())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new IOException("The invoked workspace save or export did not complete.");
+            await Task.Delay(50);
+        }
+    }
+
     private void CheckTurboPowerLimitControls(TurboPowerLimits limits)
     {
         NumberBox[] boxes = TurboTabElements().OfType<NumberBox>().ToArray();

@@ -1216,6 +1216,25 @@ public sealed class UiSourceContractTests
 
 
     [TestMethod]
+    public void UiSmokeInvokesWorkspaceSaveAndVerifiesTheExplicitExport()
+    {
+        string main = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        string turbo = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Diagnostics", "Smoke", "TurboBoostSmoke.cs"));
+        string save = File.ReadAllText(RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs"));
+
+        StringAssert.Contains(main, "await VerifyManualUndervoltSaveAsync(smokeSource, smokeDirectory)");
+        StringAssert.Contains(turbo, "await InvokeAnalysisControlAsync(save)");
+        StringAssert.Contains(turbo, "InstalledUndervolt(updated) != expected");
+        StringAssert.Contains(turbo, "ReadVerifiedBytesAsync(original)");
+        StringAssert.Contains(main, "await VerifyWorkspaceExportAsync(smokeDirectory)");
+        StringAssert.Contains(turbo, "await InvokeAnalysisControlAsync(export)");
+        StringAssert.Contains(turbo, "ReadVerifiedBytesAsync(imageToExport with { FilePath = exported })");
+        StringAssert.Contains(save, "Path.Combine(smokeOutput, \"exported.bin\")");
+        StringAssert.Contains(save, "await SaveVerifiedAsync(image, destination, token)");
+    }
+
+    [TestMethod]
     public void SavePageFlashesOnlyAfterConfirmationAndDisablesFlashingInSmoke()
     {
         string savePath = RepositoryTestFiles.Find("src", "XeonV3Control.App", "SaveView.cs");

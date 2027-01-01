@@ -68,7 +68,9 @@ public sealed partial class MainWindow
         {
             nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             string baseName = Path.GetFileNameWithoutExtension(activeInputPath ?? image.FilePath);
-            string? destination = SystemFileSaveDialog.PickFile(hwnd, baseName + "-modified.bin", text["BiosImageFilter"], ".bin");
+            string? destination = smokeDirectory is { } smokeOutput
+                ? Path.Combine(smokeOutput, "exported.bin")
+                : SystemFileSaveDialog.PickFile(hwnd, baseName + "-modified.bin", text["BiosImageFilter"], ".bin");
             if (string.IsNullOrWhiteSpace(destination) || operation is not null ||
                 !ReferenceEquals(activeImage, image) || currentPage != WorkspacePage.Save)
             {

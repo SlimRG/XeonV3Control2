@@ -32,7 +32,8 @@ public partial class App : Application
             ApplicationLaunchRequest launch = ApplicationLaunchRequest.Parse(Environment.GetCommandLineArgs());
             if (launch.UiSmoke is UiSmokeRequest smoke)
             {
-                window = new MainWindow(smoke.Culture, session, ReleaseResources, smoke.OutputDirectory, smoke.ImagePath);
+                window = new MainWindow(smoke.Culture, session, ReleaseResources, smoke.OutputDirectory, smoke.ImagePath,
+                    workspaceSmoke: smoke.WorkspaceOnly);
             }
             else
             {
