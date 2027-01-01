@@ -159,6 +159,35 @@ static size_t Find(uint8_t index, uint8_t value)
     return SIZE_MAX;
 }
 
+static void CheckResumeEnableOrder(void)
+{
+    uint8_t bank = 0;
+    uint64_t restored[3] = {0};
+    uint64_t required = 0;
+    for (size_t i = 0; i < sizeof(FanRegisters); ++i)
+        if (FanRegisters[i] != 0x02) required |= UINT64_C(1) << FanRegisters[i];
+
+    int peciPolling = 0, peciReading = 0;
+    for (size_t i = 0; i < mScript.Count; ++i) {
+        uint8_t index = mScript.Records[i][0], value = mScript.Records[i][1];
+        if (index == BankSelect) {
+            bank = value;
+        } else if (bank == Peci && index == 0x01) {
+            peciPolling = 1;
+        } else if (bank == 0 && index == PeciReading) {
+            assert(peciPolling);
+            peciReading = 1;
+        } else if (bank == SysFan || bank == CpuFan) {
+            assert(index < 64);
+            if (index == 0x02)
+                assert(peciReading && (restored[bank] & required) == required);
+            restored[bank] |= UINT64_C(1) << index;
+        } else if (bank == 0 && index == 0x04) {
+            assert((restored[SysFan] & (UINT64_C(1) << 0x02)) != 0);
+        }
+    }
+}
+
 static void TestBothFans(void)
 {
     Init();
@@ -187,6 +216,7 @@ static void TestBothFans(void)
         }
     }
     assert(bank == 0);
+    CheckResumeEnableOrder();
 
     // A failed write at any position must terminate the script.
     size_t total = mScript.Count;
@@ -195,6 +225,7 @@ static void TestBothFans(void)
         mScript.Fail = failed;
         Prepare();
         assert(mScript.Count == failed && mScript.Attempts == failed + 1);
+        CheckResumeEnableOrder();
     }
 }
 
