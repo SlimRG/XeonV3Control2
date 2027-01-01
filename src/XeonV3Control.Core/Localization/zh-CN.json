@@ -913,6 +913,7 @@
   "BiosImageFilter": "BIOS image",
   "SaveSameFileMessage": "所选目标已经是当前已验证镜像。",
   "SaveCompletedMessage": "已保存并验证：{0}",
+  "FlashRs9BackupRequired": "刷写 X99-RS9 前必须保存经过验证的完整 SPI 备份。",
   "FlashCompletedTitle": "BIOS 刷写完成",
   "FlashCompletedMessage": "已验证 {0} 个发生变化的 4 KiB 扇区。最终 BIOS SHA-256：{1}",
   "Completed": "完成",

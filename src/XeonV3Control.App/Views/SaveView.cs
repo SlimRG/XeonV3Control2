@@ -163,9 +163,12 @@ public sealed partial class MainWindow
             }
 
             bool engineChanged = EngineRegionChanged(targetImage);
+            bool rs9Backup = ThrottleStopDriver.IsMachinistRs9Host();
             string flashAction = engineChanged ? "FlashImageAndEngineButton" : "FlashImageButton";
             var content = new StackPanel { Spacing = UiDesign.DialogContentSpacing };
             content.Children.Add(Label(text[engineChanged ? "FlashBothConfirmMessage" : "FlashConfirmMessage"]));
+            if (rs9Backup && !engineChanged)
+                content.Children.Add(Label(text["FlashRs9BackupRequired"]));
             AddRow(content, text["Path"], targetImage.FilePath);
             AddRow(content, text["Sha256"], targetImage.Sha256);
             if (TurboBoostUnlockImageUpdater.InstalledDriverVersion(targetImage) is { Length: > 0 } unlockVersion)
@@ -189,7 +192,7 @@ public sealed partial class MainWindow
             }
 
             string? engineBackupPath = null;
-            if (engineChanged)
+            if (engineChanged || rs9Backup)
             {
                 nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
                 engineBackupPath = SystemFileSaveDialog.PickFile(hwnd,
@@ -209,7 +212,8 @@ public sealed partial class MainWindow
             await RunOperation(async token =>
             {
                 var biosProgress = new Progress<double>(value =>
-                    Progress.Value = (engineChanged ? 0.6 + 0.4 * value : value) * UiDesign.ProgressPercentageScale);
+                    Progress.Value = (engineChanged ? 0.6 + 0.4 * value :
+                        rs9Backup ? 0.2 + 0.8 * value : value) * UiDesign.ProgressPercentageScale);
                 var engineProgress = new Progress<double>(value =>
                     Progress.Value = (0.2 + 0.4 * value) * UiDesign.ProgressPercentageScale);
                 var backupProgress = new Progress<double>(value =>
@@ -220,7 +224,8 @@ public sealed partial class MainWindow
                     if (!gate.WaitOne(0)) throw new IOException(OperationError.SpiBusy);
                     try
                     {
-                        using var driver = ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged);
+                        using var driver = ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged,
+                            plannedRs9Backup: rs9Backup && engineBackupPath is not null);
                         var flasher = new X99SpiFlasher(driver);
                         if (engineBackupPath is null)
                         {
@@ -232,6 +237,13 @@ public sealed partial class MainWindow
                             requiredScope: FirmwareReadScope.FullSpi);
                         using FileStream backupLock = File.OpenRead(backup.Image.FilePath);
                         byte[] liveBackupBytes = await BiosImageLoader.ReadVerifiedBytesAsync(backup.Image, token);
+                        if (!engineChanged)
+                        {
+                            driver.AllowRs9BiosFlashAfterBackup(backup);
+                            return new FlashOutcome(flasher.FlashBios(target, targetImage, biosProgress, token),
+                                BackupPath: backup.Image.FilePath);
+                        }
+
                         FlashRegion? targetEngine = targetImage.Regions.SingleOrDefault(region =>
                             region.Kind == FlashRegionKind.ME && region.WithinImage &&
                             region.Offset >= 0 && region.Length > 0 && region.Offset <= target.LongLength - region.Length);
@@ -289,8 +301,11 @@ public sealed partial class MainWindow
                 {
                     message += Environment.NewLine + string.Format(text.Culture, text["FlashEngineCompletedMessage"],
                         engine.ChangedSectors, engine.RegionSha256);
+                }
+                if (result.BackupPath is { } backupPath)
+                {
                     message += Environment.NewLine + string.Format(text.Culture,
-                        text["FlashEngineBackupSavedMessage"], result.BackupPath);
+                        text["FlashEngineBackupSavedMessage"], backupPath);
                 }
                 ShowOperationNotice(UiOperationKind.FlashingImage, title, message, severity);
             }, UiOperationKind.FlashingImage);

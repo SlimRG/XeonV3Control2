@@ -1226,9 +1226,12 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(save, "FlashBios(target, targetImage, biosProgress, token)");
         StringAssert.Contains(save, "IsEnabled = smokeDirectory is null");
         int confirm = save.IndexOf("await ShowDialogAsync(dialog) != ContentDialogResult.Primary", StringComparison.Ordinal);
-        int open = save.IndexOf("ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged)",
+        int open = save.IndexOf("ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged,",
             StringComparison.Ordinal);
         Assert.IsTrue(confirm >= 0 && open > confirm);
+        int backup = save.IndexOf("ReadVerifiedBytesAsync(backup.Image, token)", StringComparison.Ordinal);
+        int allow = save.IndexOf("driver.AllowRs9BiosFlashAfterBackup(backup)", StringComparison.Ordinal);
+        Assert.IsTrue(backup > open && allow > backup);
     }
 
     [TestMethod]

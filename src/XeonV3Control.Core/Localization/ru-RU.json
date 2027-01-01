@@ -919,6 +919,7 @@
   "BiosImageFilter": "Образ BIOS",
   "SaveSameFileMessage": "Выбранный путь уже является текущим проверенным образом.",
   "SaveCompletedMessage": "Сохранено и проверено: {0}",
+  "FlashRs9BackupRequired": "Перед прошивкой X99-RS9 необходимо сохранить проверенную полную резервную копию SPI.",
   "FlashCompletedTitle": "Прошивка BIOS завершена",
   "FlashCompletedMessage": "Проверено изменённых секторов 4 КиБ: {0}. Итоговый SHA-256 BIOS: {1}",
   "Completed": "Готово",

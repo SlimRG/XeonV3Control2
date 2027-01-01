@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.Security.Principal;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using XeonV3Control.Core;
 
@@ -44,6 +45,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     private uint biosRegionStart;
     private uint biosRegionEndExclusive;
     private bool engineFlashAllowed;
+    private bool rs9B85BackupRequired;
     private uint engineRegionStart;
     private uint engineRegionEndExclusive;
     private uint pendingFlashAddress;
@@ -57,8 +59,16 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
     }
 
 #if DESKTOP_APP
-    internal static ThrottleStopDriver OpenForFirmwareFlash(CancellationToken cancellationToken, bool allowEngineFlash) =>
-        OpenSpi(null, cancellationToken, dumpOnly: false, allowEngineFlash: allowEngineFlash);
+    internal static ThrottleStopDriver OpenForFirmwareFlash(CancellationToken cancellationToken,
+        bool allowEngineFlash, bool plannedRs9Backup) =>
+        OpenSpi(null, cancellationToken, dumpOnly: false, allowEngineFlash: allowEngineFlash,
+            plannedRs9Backup: plannedRs9Backup);
+
+    internal static bool IsMachinistRs9Host()
+    {
+        var (manufacturer, product) = ReadHostBaseboard();
+        return X99Platform.IsMachinistRs9Board(manufacturer, product);
+    }
 #else
     internal static ThrottleStopDriver Open(Action<string>? diagnostic = null, CancellationToken cancellationToken = default) =>
         OpenSpi(diagnostic, cancellationToken, dumpOnly: false, allowEngineFlash: true);
@@ -68,7 +78,7 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
         OpenSpi(null, cancellationToken, dumpOnly: true);
 
     private static ThrottleStopDriver OpenSpi(Action<string>? diagnostic, CancellationToken cancellationToken,
-        bool dumpOnly, bool allowEngineFlash = false)
+        bool dumpOnly, bool allowEngineFlash = false, bool plannedRs9Backup = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var identity = WindowsIdentity.GetCurrent();
@@ -118,7 +128,15 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
 
             uint id = driver.ReadLpc(X99Platform.LpcVendorDeviceRegister);
             diagnostic?.Invoke($"PCI.LPC=0x{id:X8}");
-            if (!(dumpOnly ? X99Platform.IsSpiDumpLpcDeviceId(id) : X99Platform.IsSupportedLpcDeviceId(id)))
+            bool supported = dumpOnly ? X99Platform.IsSpiDumpLpcDeviceId(id) : X99Platform.IsSupportedLpcDeviceId(id);
+            if (!supported && !dumpOnly && !allowEngineFlash && plannedRs9Backup && id == X99Platform.B85LpcDeviceId8C50)
+            {
+                var (manufacturer, product) = ReadHostBaseboard();
+                supported = X99Platform.IsMachinistRs9B85BiosFlash(id, manufacturer, product);
+                driver.rs9B85BackupRequired = supported;
+                driver.spiDumpOnly = true;
+            }
+            if (!supported)
             {
                 throw new NotSupportedException(OperationError.PlatformUnsupported)
                 {
@@ -173,6 +191,29 @@ internal sealed partial class ThrottleStopDriver : IX99SpiFlashAccess, ISpiDataW
             driver.Dispose();
             throw;
         }
+    }
+
+    private static (string? Manufacturer, string? Product) ReadHostBaseboard()
+    {
+        try
+        {
+            using RegistryKey? bios = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            return (bios?.GetValue("BaseBoardManufacturer") as string, bios?.GetValue("BaseBoardProduct") as string);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return default;
+        }
+    }
+
+    internal void AllowRs9BiosFlashAfterBackup(VerifiedFirmwareDump backup)
+    {
+        if (!rs9B85BackupRequired) return;
+        if (backup.Scope != FirmwareReadScope.FullSpi || !backup.Image.Regions.Any(region =>
+                region.Kind == FlashRegionKind.BIOS && region.WithinImage &&
+                region.Offset == biosRegionStart && region.Length == biosRegionEndExclusive - biosRegionStart))
+            throw new InvalidDataException(OperationError.FlashLayoutMismatch);
+        spiDumpOnly = false;
     }
 
     // Separate CPU-only session; do not depend on an accessible SPI descriptor.

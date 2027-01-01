@@ -913,6 +913,7 @@
   "BiosImageFilter": "BIOS image",
   "SaveSameFileMessage": "The selected destination is already the current verified image.",
   "SaveCompletedMessage": "Saved and verified: {0}",
+  "FlashRs9BackupRequired": "A verified full SPI backup must be saved before programming this X99-RS9.",
   "FlashCompletedTitle": "BIOS flashing completed",
   "FlashCompletedMessage": "Verified {0} changed 4 KiB sector(s). Final BIOS SHA-256: {1}",
   "Completed": "Completed",
