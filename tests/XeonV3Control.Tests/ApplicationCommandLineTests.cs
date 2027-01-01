@@ -24,18 +24,21 @@ public sealed class ApplicationCommandLineTests
     }
 
     [TestMethod]
-    public void UiSmokeRequiresExactlyOutputCultureAndImageArguments()
+    [DataRow(ApplicationLaunchRequest.UiSmokeSwitch, false)]
+    [DataRow(ApplicationLaunchRequest.WorkspaceSmokeSwitch, true)]
+    public void UiSmokeRequiresExactlyOutputCultureAndImageArguments(string option, bool workspaceOnly)
     {
         ApplicationLaunchRequest request = ApplicationLaunchRequest.Parse(
-            ["app.exe", ApplicationLaunchRequest.UiSmokeSwitch, "out", "culture", "bios.bin"]);
+            ["app.exe", option, "out", "culture", "bios.bin"]);
         Assert.IsNull(request.ImagePath);
         UiSmokeRequest smoke = request.UiSmoke ?? throw new AssertFailedException("UI smoke request was not parsed.");
         Assert.AreEqual("out", smoke.OutputDirectory);
         Assert.AreEqual("culture", smoke.Culture);
         Assert.AreEqual("bios.bin", smoke.ImagePath);
+        Assert.AreEqual(workspaceOnly, smoke.WorkspaceOnly);
 
         Assert.Throws<ArgumentException>(() => ApplicationLaunchRequest.Parse(
-            ["app.exe", ApplicationLaunchRequest.UiSmokeSwitch, "out", "culture"]));
+            ["app.exe", option, "out", "culture"]));
     }
 
     [TestMethod]

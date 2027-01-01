@@ -25,6 +25,7 @@ public sealed partial class MainWindow : Window
     private readonly SessionLifetime temporary;
     private readonly Action releaseResources;
     private readonly string? smokeDirectory;
+    private readonly bool workspaceSmoke;
     private readonly string? smokeImage;
     private readonly string? startupImage;
     private CancellationTokenSource? operation;
@@ -102,7 +103,8 @@ public sealed partial class MainWindow : Window
 
 
     public MainWindow(string? culture, SessionLifetime temporary, Action releaseResources,
-        string? smokeDirectory = null, string? smokeImage = null, string? startupImage = null)
+        string? smokeDirectory = null, string? smokeImage = null, string? startupImage = null,
+        bool workspaceSmoke = false)
     {
         settingsPersistenceEnabled = smokeDirectory is null;
         preferences = settingsPersistenceEnabled ? UserPreferences.Load() : new UserPreferences();
@@ -110,6 +112,7 @@ public sealed partial class MainWindow : Window
         this.temporary = temporary;
         this.releaseResources = releaseResources;
         this.smokeDirectory = smokeDirectory;
+        this.workspaceSmoke = workspaceSmoke;
         this.smokeImage = smokeImage;
         this.startupImage = startupImage;
 
@@ -275,6 +278,12 @@ public sealed partial class MainWindow : Window
             // UI smoke never queries the host TPM or BitLocker service.
             windowsTpmStatusProvider = static () => new WindowsTpmReport(WindowsTpmState.Ready, "2.0");
             bitLockerStatusProvider = static () => BitLockerProtectionStatus.NotEncrypted;
+            if (workspaceSmoke)
+            {
+                await VerifyWorkspaceSmokeAsync(smokeDirectory, smokeImage);
+                File.WriteAllText(Path.Combine(smokeDirectory, "result.txt"), "PASS workspace " + text.Language);
+                return;
+            }
             if (AnalysisNavigationItem.Visibility != Visibility.Collapsed ||
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
@@ -527,6 +536,7 @@ public sealed partial class MainWindow : Window
                 }
                 if (activeImage is { CStateDefaults: TurboBoostCStateDefaults.Configured, SetupPowerLimits: { } limits })
                     CheckTurboPowerLimitControls(limits);
+                await VerifyManualUndervoltSaveAsync(smokeSource, smokeDirectory);
             }
 
             NavigateTo(WorkspacePage.Personalization);
@@ -591,19 +601,7 @@ public sealed partial class MainWindow : Window
             await VerifyTpmSystemStatusAsync(smokeDirectory);
             await VerifyTpmSocketMapAsync(smokeDirectory);
 
-            NavigateTo(WorkspacePage.Save);
-            if (SavePage.Visibility != Visibility.Visible || !ReferenceEquals(ShellNavigation.SelectedItem, SaveNavigationItem))
-            {
-                throw new IOException("Save page failed.");
-            }
-            Button[] saveActions = SaveResults.Children.OfType<Border>()
-                .Select(card => card.Child).OfType<StackPanel>()
-                .SelectMany(panel => panel.Children.OfType<Button>()).ToArray();
-            if (!saveActions.Any(button => button.Name == "SaveBiosImageButton" && button.IsEnabled) ||
-                !saveActions.Any(button => button.Name == "FlashBiosButton" && !button.IsEnabled))
-            {
-                throw new IOException("Save page must expose file export and a BIOS flash action disabled during smoke tests.");
-            }
+            await VerifyWorkspaceExportAsync(smokeDirectory);
             await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
             Root.UpdateLayout();
             string savePage = Path.Combine(smokeDirectory, "save.png");
@@ -1193,7 +1191,7 @@ public sealed partial class MainWindow : Window
             FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetPattern(PatternInterface.Invoke)
                 is not IInvokeProvider invocation)
         {
-            throw new IOException("The analysis action is not focusable or invokable.");
+            throw new IOException($"The smoke action '{control.Name}' is not focusable or invokable.");
         }
 
         invocation.Invoke();

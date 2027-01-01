@@ -1,22 +1,24 @@
 namespace XeonV3Control.App;
 
-internal sealed record UiSmokeRequest(string OutputDirectory, string Culture, string ImagePath);
+internal sealed record UiSmokeRequest(string OutputDirectory, string Culture, string ImagePath, bool WorkspaceOnly);
 
 internal sealed record ApplicationLaunchRequest(string? ImagePath, UiSmokeRequest? UiSmoke)
 {
     internal const string UiSmokeSwitch = "--ui-smoke";
+    internal const string WorkspaceSmokeSwitch = "--ui-workspace-smoke";
 
     internal static ApplicationLaunchRequest Parse(string[] arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        if (arguments.Length > 1 && string.Equals(arguments[1], UiSmokeSwitch, StringComparison.Ordinal))
+        if (arguments.Length > 1 && arguments[1] is UiSmokeSwitch or WorkspaceSmokeSwitch)
         {
             if (arguments.Length != 5)
             {
                 throw new ArgumentException("The UI smoke command requires output directory, culture and image path.", nameof(arguments));
             }
 
-            return new(null, new UiSmokeRequest(arguments[2], arguments[3], arguments[4]));
+            return new(null, new UiSmokeRequest(arguments[2], arguments[3], arguments[4],
+                arguments[1] == WorkspaceSmokeSwitch));
         }
 
         return arguments.Length switch
