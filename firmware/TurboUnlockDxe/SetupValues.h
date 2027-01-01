@@ -83,6 +83,30 @@ static uint16_t SetupWord(const uint8_t word[2])
     return (uint16_t)(word[0] | (uint16_t)word[1] << 8);
 }
 
+typedef struct {
+    char Signature[16];
+    uint16_t LongWatts, ShortWatts;
+} IMAGE_POWER_LIMITS;
+#ifdef TURBO_UNLOCK_TEST
+static volatile IMAGE_POWER_LIMITS mImagePowerLimits = {"SLIMRG_PWR_DEF1", 0, 0};
+#else
+static const volatile IMAGE_POWER_LIMITS mImagePowerLimits = {"SLIMRG_PWR_DEF1", 0, 0};
+#endif
+_Static_assert(sizeof(IMAGE_POWER_LIMITS) == 20, "Image power limits layout");
+
+static void ResolvePowerLimits(const SETUP_SETTINGS *settings, uint32_t defaultPl1, uint32_t defaultPl2,
+    uint32_t *pl1, uint32_t *pl2)
+{
+    *pl1 = SetupWord(settings->LongLimit);
+    *pl2 = SetupWord(settings->ShortLimit);
+    if (*pl1 != 0 && *pl2 != 0) return;
+    uint32_t imagePl1 = mImagePowerLimits.LongWatts;
+    uint32_t imagePl2 = mImagePowerLimits.ShortWatts;
+    int valid = imagePl1 != 0 && imagePl1 <= imagePl2 && imagePl2 <= SETUP_POWER_LIMIT;
+    *pl1 = valid ? imagePl1 : defaultPl1;
+    *pl2 = valid ? imagePl2 : defaultPl2;
+}
+
 static int ValidPause(uint8_t pause)
 {
     return pause == 0 || pause == 2 || pause == 5 || pause == 10;

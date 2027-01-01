@@ -168,12 +168,9 @@ static STAGE SetPowerLimits(SOCKET *socket)
     socket->RaplLimit = limit;
     if (limit & MSR_LOCK) return Applied; /* firmware locked RAPL: keep it */
     uint32_t scale = 1U << (ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF); /* 1 W in power units */
-    /* Setup values win; zero keeps the built-in defaults. */
-    uint32_t pl1 = SetupWord(mSetupBoot.LongLimit);
-    uint32_t pl2 = SetupWord(mSetupBoot.ShortLimit);
+    uint32_t pl1, pl2;
+    ResolvePowerLimits(&mSetupBoot, OVERRIDE_PL1_WATTS, OVERRIDE_PL2_WATTS, &pl1, &pl2);
     uint32_t tau = mSetupBoot.Tau;
-    if (pl1 == 0) pl1 = OVERRIDE_PL1_WATTS;
-    if (pl2 == 0) pl2 = OVERRIDE_PL2_WATTS;
     uint8_t mask = mSetupBoot.PowerMask;
     if (mask == 0) mask = 3; /* legacy default: enforce both limits */
     uint64_t target = EncodePowerLimit(limit, pl1, pl2, tau, scale, mask);

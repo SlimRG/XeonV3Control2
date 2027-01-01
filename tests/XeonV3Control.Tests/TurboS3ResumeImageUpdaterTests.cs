@@ -185,9 +185,12 @@ public sealed class TurboS3ResumeImageUpdaterTests
     }
 
     [TestMethod]
-    [DataRow("XeonV3TurboS3Pei.6480.ffs", false)]
-    [DataRow("XeonV3TurboS3PeiReloc.6504.ffs", true)]
-    public async Task PreviousHeadDxeAndS3PeimUpgradeTogether(string file, bool relocated)
+    [DataRow("PreviousS3", "XeonV3TurboUnlock.33622.ffs", "XeonV3TurboS3Pei.6480.ffs", false, false)]
+    [DataRow("PreviousS3", "XeonV3TurboUnlock.33622.ffs", "XeonV3TurboS3PeiReloc.6504.ffs", true, false)]
+    [DataRow("PowerLimits052", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3Pei.ffs", false, true)]
+    [DataRow("PowerLimits052", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3PeiReloc.ffs", true, true)]
+    public async Task PreviousHeadDxeAndS3PeimUpgradeTogether(
+        string fixture, string dxeFile, string peiFile, bool relocated, bool editPower)
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find(
             "tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
@@ -195,13 +198,13 @@ public sealed class TurboS3ResumeImageUpdaterTests
             TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
         var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, -15)]);
         byte[] dxe = UndervoltFfsProfile.Customize(File.ReadAllBytes(RepositoryTestFiles.Find(
-            "tests", "TurboUnlock", "PreviousS3", "XeonV3TurboUnlock.33622.ffs")), profile, default);
+            "tests", "TurboUnlock", fixture, dxeFile)), profile, default);
         var driver = new EmbeddedTurboDriver(
             TurboBoostUnlockImageUpdater.FileGuid, dxe, TurboCheckDriverImageUpdater.FileGuid);
         var plan = driver.Plan(image, BiosImageLoader.Analyze(image), TurboCheckDriverRequest.EnsureCurrent, default);
         dxe.CopyTo(image, checked((int)plan.FileOffset!.Value));
         byte[] pei = File.ReadAllBytes(RepositoryTestFiles.Find(
-            "tests", "TurboUnlock", "PreviousS3", file));
+            "tests", "TurboUnlock", fixture, peiFile));
         int marker = pei.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8);
         Assert.IsTrue(marker > 0);
         profile.ToBytes().CopyTo(pei, marker + 16);
@@ -219,16 +222,36 @@ public sealed class TurboS3ResumeImageUpdaterTests
         {
             string input = Path.Combine(directory.FullName, "before.bin");
             await File.WriteAllBytesAsync(input, image);
-            var updated = await TurboBoostUnlockImageUpdater.InstallFileAsync(input,
-                Path.Combine(directory.FullName, "after.bin"), previous.Sha256);
+            string output = Path.Combine(directory.FullName, "after.bin");
+            var updated = editPower
+                ? await TurboBoostSetupImageUpdater.ApplyPowerLimitsFileAsync(input, output, previous.Sha256, new(160, 195))
+                : await TurboBoostUnlockImageUpdater.InstallFileAsync(input, output, previous.Sha256);
             Assert.IsTrue(TurboBoostUnlockImageUpdater.IsInstalled(updated));
             Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(updated));
             Assert.AreEqual(TurboS3ResumeState.Installed, updated.TurboS3Resume);
+            if (editPower)
+            {
+                await AssertPowerLimitsInBothModulesAsync(updated, new(160, 195));
+                var second = await TurboBoostSetupImageUpdater.ApplyPowerLimitsFileAsync(updated.FilePath,
+                    Path.Combine(directory.FullName, "second.bin"), updated.Sha256, new(0, 210));
+                Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(second));
+                Assert.AreEqual(TurboS3ResumeState.Installed, second.TurboS3Resume);
+                await AssertPowerLimitsInBothModulesAsync(second, new(160, 210));
+            }
         }
         finally
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    private static async Task AssertPowerLimitsInBothModulesAsync(BiosImage image, TurboPowerLimits expected)
+    {
+        Assert.AreEqual(expected, image.SetupPowerLimits);
+        Assert.AreEqual(expected, TurboBoostUnlockImageUpdater.InstalledPowerLimits(image));
+        byte[] bytes = await BiosImageLoader.ReadVerifiedBytesAsync(image);
+        Assert.IsTrue(TurboPowerLimitsProfile.TryRead(bytes, out _, out TurboPowerLimits pei));
+        Assert.AreEqual(expected, pei);
     }
 
     [TestMethod]

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace XeonV3Control.Core;
@@ -5,9 +6,39 @@ namespace XeonV3Control.Core;
 public readonly record struct TurboPowerLimits(int Pl1Watts, int Pl2Watts)
 {
     public const int MaximumWatts = 4095;
+    internal const ushort DefaultPl1Watts = 250;
+    internal const ushort DefaultPl2Watts = 300;
+    internal static TurboPowerLimits UnlockDefaults => new(DefaultPl1Watts, DefaultPl2Watts);
 
     public bool IsValid => Pl1Watts is >= 0 and <= MaximumWatts && Pl2Watts is >= 0 and <= MaximumWatts &&
         (Pl1Watts == 0 || Pl2Watts == 0 || Pl1Watts <= Pl2Watts);
+
+    internal bool IsCompletePair => IsValid && (Pl1Watts == 0) == (Pl2Watts == 0);
+}
+
+internal static class TurboPowerLimitsProfile
+{
+    private static ReadOnlySpan<byte> Marker => "SLIMRG_PWR_DEF1\0"u8;
+
+    public static bool TryRead(ReadOnlySpan<byte> module, out int offset, out TurboPowerLimits limits)
+    {
+        limits = default;
+        int marker = module.IndexOf(Marker);
+        offset = marker + Marker.Length;
+        if (marker < 0 || offset > module.Length - sizeof(uint) || marker != module.LastIndexOf(Marker))
+            return false;
+        limits = new(BinaryPrimitives.ReadUInt16LittleEndian(module[offset..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(module[(offset + sizeof(ushort))..]));
+        return limits.IsCompletePair;
+    }
+
+    public static void Write(Span<byte> module, TurboPowerLimits limits)
+    {
+        if (!TryRead(module, out int offset, out var template) || template != default || !limits.IsCompletePair)
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
+        BinaryPrimitives.WriteUInt16LittleEndian(module[offset..], (ushort)limits.Pl1Watts);
+        BinaryPrimitives.WriteUInt16LittleEndian(module[(offset + sizeof(ushort))..], (ushort)limits.Pl2Watts);
+    }
 }
 
 public sealed record TurboBoostSetupPlan(
@@ -37,7 +68,7 @@ public sealed record TurboBoostSetupPlan(
 /// </summary>
 public static class TurboBoostSetupImageUpdater
 {
-    /// <summary>Updates only the verified AMI power limits in a new BIOS image.</summary>
+    /// <summary>Updates AMI defaults and the installed Turbo Unlock in a new BIOS image.</summary>
     public static async Task<BiosImage> ApplyPowerLimitsFileAsync(
         string sourcePath, string destinationPath, string expectedSourceSha256, TurboPowerLimits limits,
         CancellationToken token = default)
@@ -52,12 +83,14 @@ public static class TurboBoostSetupImageUpdater
             throw new InvalidDataException(TurboBoostUnlockImageUpdater.PreparationRequired);
 
         TurboPowerLimits existing = image.SetupPowerLimits ?? throw new InvalidDataException(OperationError.TurboPowerLimitsUnsupported);
-        byte[] output = AmiCStateDefaultsEditor.ApplyPowerLimits(source, image, limits, token);
-        BiosImage verified = BiosImageLoader.Analyze(output, cancellationToken: token);
-        ValidatePreparationStage(source, image, output, verified);
         var expected = new TurboPowerLimits(
             limits.Pl1Watts == 0 ? existing.Pl1Watts : limits.Pl1Watts,
             limits.Pl2Watts == 0 ? existing.Pl2Watts : limits.Pl2Watts);
+        if (!expected.IsCompletePair) throw new InvalidDataException(OperationError.TurboPowerLimitsInvalid);
+        byte[] output = AmiCStateDefaultsEditor.ApplyPowerLimits(source, image, limits, token);
+        BiosImage verified = BiosImageLoader.Analyze(output, cancellationToken: token);
+        (output, verified) = TurboBoostUnlockImageUpdater.SynchronizePowerLimits(output, verified, token);
+        ValidatePreparationStage(source, image, output, verified);
         if (verified.SetupPowerLimits != expected || verified.CStateDefaults != image.CStateDefaults)
             throw new InvalidDataException(OperationError.TurboBoostCStateOutputInvalid);
 

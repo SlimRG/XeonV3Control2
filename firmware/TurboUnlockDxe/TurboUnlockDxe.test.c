@@ -1554,14 +1554,16 @@ static void TestPowerLimitEncoding(void)
 static void TestRaplS3Record(void)
 {
     SetupF8dS3();
+    mImagePowerLimits.LongWatts = 120;
+    mImagePowerLimits.ShortWatts = 190;
     cpus[0].RaplUnits = cpus[1].RaplUnits = 3;
     cpus[0].Rapl = UINT64_C(0x0000000000C86400);
     cpus[1].Rapl = UINT64_C(0x0000000000FA0A00);
     Boot(1);
     assert(mS3Status == S3Configured);
     for (size_t i = 0; i < 2; ++i) {
-        assert((cpus[i].Rapl & 0x7FFF) == 2000);              /* 250 W at 1/8 W */
-        assert(((cpus[i].Rapl >> 32) & 0x7FFF) == 2400);      /* 300 W */
+        assert((cpus[i].Rapl & POWER_PL1_MASK) == 120U * 8U);
+        assert(((cpus[i].Rapl & POWER_PL2_MASK) >> 32) == 190U * 8U);
         assert((cpus[i].Rapl & POWER_PL1_ENABLE) && (cpus[i].Rapl & POWER_PL2_ENABLE));
     }
     size_t records = 0;
@@ -1577,6 +1579,7 @@ static void TestRaplS3Record(void)
         }
     }
     assert(records == F8dSockets);
+    mImagePowerLimits.LongWatts = mImagePowerLimits.ShortWatts = 0;
 
     /* A locked MSR is never replayed: the SMM write would fault. */
     Reset(2);

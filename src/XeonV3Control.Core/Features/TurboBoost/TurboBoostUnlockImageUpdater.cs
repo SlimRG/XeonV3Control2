@@ -32,21 +32,23 @@ public static class TurboBoostUnlockImageUpdater
 
     private readonly record struct InstalledProfile(bool SupportsS3, bool IsCurrent, UndervoltProfile Profile,
         bool PowerCut = false, uint Vccin = 0, TurboBootAppearance? Appearance = null,
-        byte TStates = 0, byte PowerTechnology = 0);
+        byte TStates = 0, byte PowerTechnology = 0, TurboPowerLimits PowerLimits = default);
 
     private static string ProfileMarker(InstalledProfile profile) =>
         $"UVCFG:{(profile.SupportsS3 ? "1" : "0")}:{(profile.IsCurrent ? "1" : "0")}:{Convert.ToHexString(profile.Profile.ToBytes())}" +
         $":{(profile.PowerCut ? "1" : "0")}:{profile.Vccin:X}" +
         (profile.Appearance is { } mode
-            ? $":{(mode.Compact ? "1" : "0")}:{mode.Seconds:X}:{profile.TStates:X}:{profile.PowerTechnology:X}"
+            ? $":{(mode.Compact ? "1" : "0")}:{mode.Seconds:X}:{profile.TStates:X}:{profile.PowerTechnology:X}" +
+              (profile.PowerLimits == default ? string.Empty : $":{profile.PowerLimits.Pl1Watts:X}:{profile.PowerLimits.Pl2Watts:X}")
             : string.Empty);
 
     internal static string? RecognizeProfile(ReadOnlySpan<byte> ffs, CancellationToken token)
     {
         if (UndervoltFfsProfile.TryRecognize(ffs, Driver.TemplateBytes, token, out UndervoltProfile current,
-                out bool currentCut, out uint currentVccin, out TurboBootAppearance display, out var policy))
+                out bool currentCut, out uint currentVccin, out TurboBootAppearance display, out var policy,
+                out var powerLimits))
             return ProfileMarker(new(true, true, current, currentCut, currentVccin, display,
-                policy.TStates, policy.PowerTechnology));
+                policy.TStates, policy.PowerTechnology, powerLimits));
         if (UndervoltFfsProfile.TryRecognizePreviousFingerprint(ffs, token, out UndervoltProfile previous,
                 out bool cut, out uint setpoint, out TurboBootAppearance previousDisplay, out var previousPolicy))
             return ProfileMarker(new(true, false, previous, cut, setpoint, previousDisplay,
@@ -82,7 +84,7 @@ public static class TurboBoostUnlockImageUpdater
             foreach (string marker in finding.MarkerHits)
             {
                 string[] parts = marker.Split(':');
-                if (parts.Length is not (4 or 6 or 8 or 10) || parts[0] != "UVCFG" || parts[1] is not ("0" or "1") ||
+                if (parts.Length is not (4 or 6 or 8 or 10 or 12) || parts[0] != "UVCFG" || parts[1] is not ("0" or "1") ||
                     parts[2] is not ("0" or "1") || parts[3].Length != UndervoltProfile.ByteSize * 2)
                     continue;
                 UndervoltProfile value;
@@ -101,12 +103,17 @@ public static class TurboBoostUnlockImageUpdater
                     !TurboBootAppearance.TryRead((byte)(parts[6][0] - '0'), seconds, out appearance)))
                     continue;
                 byte tStates = 0, powerTechnology = 0;
-                if (parts.Length == 10 &&
+                if (parts.Length >= 10 &&
                     (!byte.TryParse(parts[8], hex, null, out tStates) || tStates > 2 ||
                      !byte.TryParse(parts[9], hex, null, out powerTechnology) || powerTechnology > 3))
                     continue;
+                TurboPowerLimits limits = default;
+                if (parts.Length == 12 &&
+                    (!ushort.TryParse(parts[10], hex, null, out ushort pl1) ||
+                     !ushort.TryParse(parts[11], hex, null, out ushort pl2) ||
+                     !(limits = new(pl1, pl2)).IsCompletePair)) continue;
                 profile = new(parts[1] == "1", parts[2] == "1", value, cut, setpoint, appearance,
-                    tStates, powerTechnology);
+                    tStates, powerTechnology, limits);
                 return true;
             }
         }
@@ -153,6 +160,9 @@ public static class TurboBoostUnlockImageUpdater
 
     public static TurboBootAppearance? InstalledBootAppearance(BiosImage image) =>
         SingleProfile(image)?.Appearance;
+
+    internal static TurboPowerLimits InstalledPowerLimits(BiosImage image) =>
+        SingleProfile(image)?.PowerLimits ?? default;
 
     public static string? InstalledDriverVersion(BiosImage image)
     {
@@ -419,6 +429,19 @@ public static class TurboBoostUnlockImageUpdater
         {
             (source, image) = RemoveForeignUnlockModules(source, image, token);
         }
+        (byte[] output, _) = EnsureCurrentImage(source, image, requestedSettings, token, tStates, powerTechnology);
+        return await EmbeddedTurboDriver.CommitAsync(destinationPath, output, token);
+    }
+
+    internal static (byte[] Bytes, BiosImage Image) SynchronizePowerLimits(byte[] source, BiosImage image,
+        CancellationToken token) => InstalledUnlockCopies(image) == 0
+            ? (source, image)
+            : EnsureCurrentImage(source, image, null, token, synchronizePower: true);
+
+    private static (byte[] Bytes, BiosImage Image) EnsureCurrentImage(byte[] source, BiosImage image,
+        InstalledProfile? requestedSettings, CancellationToken token, byte tStates = 0, byte powerTechnology = 0,
+        bool synchronizePower = false)
+    {
         if (HasModuleConflict(image))
         {
             throw new InvalidDataException(ModuleConflict);
@@ -426,7 +449,7 @@ public static class TurboBoostUnlockImageUpdater
 
         EmbeddedTurboDriver driver = Driver;
         bool overrideCpuPolicy = tStates != 0 || powerTechnology != 0;
-        if (requestedSettings is null && !overrideCpuPolicy && IsInstalled(image))
+        if (requestedSettings is null && !overrideCpuPolicy && !synchronizePower && IsInstalled(image))
             throw new InvalidDataException(TurboCheckDriverReason.AlreadyCurrent);
         // Multiple copies reach this path only if their bytes or supported settings agree.
         UefiDriverInfo? installed = EmbeddedTurboDriver.AllDrivers(image).FirstOrDefault(item => item.FileGuid == FileGuid);
@@ -437,7 +460,8 @@ public static class TurboBoostUnlockImageUpdater
                 {
                     Appearance = requested.Appearance ?? previous.Appearance,
                     TStates = previous.TStates,
-                    PowerTechnology = previous.PowerTechnology
+                    PowerTechnology = previous.PowerTechnology,
+                    PowerLimits = previous.PowerLimits
                 }
                 : previous;
         }
@@ -450,11 +474,18 @@ public static class TurboBoostUnlockImageUpdater
                 PowerTechnology = powerTechnology
             };
         }
+        if (image.SetupPowerLimits is { IsCompletePair: true } defaults && defaults != default &&
+            (synchronizePower || defaults != TurboPowerLimits.UnlockDefaults ||
+             (requestedSettings?.PowerLimits ?? default) != default))
+        {
+            InstalledProfile settings = requestedSettings ?? new(true, true, UndervoltProfile.Disabled);
+            requestedSettings = settings with { PowerLimits = defaults };
+        }
         if (requestedSettings is { } settingsToApply)
         {
             byte[] customized = UndervoltFfsProfile.Customize(driver.TemplateBytes, settingsToApply.Profile,
                 settingsToApply.PowerCut, settingsToApply.Vccin, token, settingsToApply.Appearance,
-                settingsToApply.TStates, settingsToApply.PowerTechnology);
+                settingsToApply.TStates, settingsToApply.PowerTechnology, settingsToApply.PowerLimits);
             if (!ReferenceEquals(customized, driver.TemplateBytes))
                 driver = new EmbeddedTurboDriver(FileGuid, customized, TurboCheckDriverImageUpdater.FileGuid);
         }
@@ -465,16 +496,27 @@ public static class TurboBoostUnlockImageUpdater
             image = BiosImageLoader.Analyze(source, cancellationToken: token);
         }
         TurboCheckDriverPlan plan = driver.Plan(source, image, TurboCheckDriverRequest.EnsureCurrent, token);
-        if (plan.Mutation is not (TurboCheckDriverMutation.Install or TurboCheckDriverMutation.Update) || !plan.CanExecute)
+        byte[] output;
+        if (plan.CanExecute && plan.Mutation is (TurboCheckDriverMutation.Install or TurboCheckDriverMutation.Update))
+        {
+            output = driver.Apply(source, plan, token);
+        }
+        else if (synchronizePower && plan.Reason == TurboCheckDriverReason.AlreadyCurrent)
+        {
+            output = source.ToArray();
+        }
+        else
         {
             throw new InvalidDataException(plan.Reason);
         }
-        byte[] output = driver.Apply(source, plan, token);
-        TurboS3ResumeImageUpdater.Synchronize(image, output,
-            requestedSettings?.Profile ?? default, allowInstall: true);
+        TurboPowerLimits powerLimits = requestedSettings?.PowerLimits ?? default;
+        UndervoltProfile offsets = requestedSettings?.Profile ?? default;
+        TurboS3ResumeImageUpdater.Synchronize(image, output, offsets, allowInstall: true, powerLimits: powerLimits);
         BiosImage result = BiosImageLoader.Analyze(output, cancellationToken: token);
+        if (powerLimits != default && InstalledPowerLimits(result) != powerLimits)
+            throw new InvalidDataException(TurboCheckDriverReason.OutputInvalid);
         TurboBoostSetupImageUpdater.ValidatePreparationStage(source, image, output, result);
-        return await EmbeddedTurboDriver.CommitAsync(destinationPath, output, token);
+        return (output, result);
     }
 
     public static async Task<BiosImage> RemoveFileAsync(

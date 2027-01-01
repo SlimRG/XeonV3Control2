@@ -272,6 +272,12 @@ static void TestSavedPowerLimits(void)
     assert(testRapl == (POWER_PL1_ENABLE | POWER_PL2_ENABLE | (200U * 8U) | (UINT64_C(250) * 8U << 32)));
 
     Init(2);
+    mImagePowerLimits.LongWatts = 120;
+    mImagePowerLimits.ShortWatts = 190;
+    Resume();
+    assert(testRapl == (POWER_PL1_ENABLE | POWER_PL2_ENABLE | (120U * 8U) | (UINT64_C(190) * 8U << 32)));
+
+    Init(2);
     /* Keep the clamp bits and use the stored watts, time window and enable mask. */
     const uint64_t clamp = (UINT64_C(1) << 16) | (UINT64_C(1) << 48);
     testRapl = clamp | POWER_PL2_ENABLE;
@@ -288,6 +294,7 @@ static void TestSavedPowerLimits(void)
     testRapl = locked;
     Resume();
     assert(testRapl == locked);
+    mImagePowerLimits.LongWatts = mImagePowerLimits.ShortWatts = 0;
 }
 
 static void TestSystemAgent(void)
