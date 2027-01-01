@@ -137,26 +137,33 @@ public sealed partial class MainWindow
 
     private async Task DisarmResidentConfigAsync()
     {
-        if (operation is not null) return;
+        if (operation is not null || !IsLiveSystemDump) return;
         try
         {
             await RunOperation(token =>
             {
                 token.ThrowIfCancellationRequested();
                 string braced = "{" + NvUnlockNvux2.VendorGuid.ToUpperInvariant() + "}";
-                FirmwareVariableWriter.DeleteVerified(NvUnlockNvux2.ArmVariable, braced, out string armError);
-                FirmwareVariableWriter.DeleteVerified(NvUnlockNvux2.FailVariable, braced, out string failError);
-                _ = armError;
-                _ = failError;
+                DeleteRequiredGpuVariable(NvUnlockNvux2.ArmVariable, braced);
+                DeleteRequiredGpuVariable(NvUnlockNvux2.FailVariable, braced);
+                ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["Completed"],
+                    text["SetupWizardDisableDone"], InfoBarSeverity.Success);
                 return Task.CompletedTask;
             }, UiOperationKind.UpdatingUefiDriver);
-            ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["Completed"],
-                text["SetupWizardDisableDone"], InfoBarSeverity.Success);
         }
         catch (Exception error)
         {
             ShowError(error);
         }
+    }
+
+    private static string? DeleteGpuVariable(string name, string guid) =>
+        FirmwareVariableWriter.DeleteVerified(name, guid, out string error) ? null : error;
+
+    private static void DeleteRequiredGpuVariable(string name, string guid)
+    {
+        if (DeleteGpuVariable(name, guid) is { } error)
+            throw new IOException("NvUnlockNvramUpdateFailed") { Data = { [name] = error } };
     }
 
     private sealed record SetupTarget(string Label, ConfigVolumeInfo? Volume, StorageFreeExtent? Extent);
@@ -224,7 +231,7 @@ public sealed partial class MainWindow
                 DefaultButton = ContentDialogButton.Close
             };
             if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary ||
-                operation is not null || !ReferenceEquals(activeImage, image)) return;
+                operation is not null || !ReferenceEquals(activeImage, image) || !IsLiveSystemDump) return;
             SetupTarget selected = targets[Math.Max(0, combo.SelectedIndex)];
             string selectedFamily = NvUnlockAssetTool.SupportedFamilies[Math.Max(0, familyBox.SelectedIndex)];
 
@@ -238,20 +245,18 @@ public sealed partial class MainWindow
                     string root = selected.Volume is { } volume
                         ? volume.RootPath
                         : ResidentSystemService.CreateFat32ConfigPartition(selected.Extent!);
-                    NvUnlockProvisionedVolume provisioned = NvUnlockNvux2.PrepareVolume(root, generated.Directory);
-                    foreach (ResidentVariableWrite write in NvUnlockNvux2.BuildAuthorizationWrites(provisioned))
-                    {
-                        if (!FirmwareVariableWriter.WriteVerified(write.Name, write.Guid, write.Data,
-                                write.Attributes, out string error))
-                        {
-                            throw new InvalidDataException("NVRAM: " + write.Name + " (" + error + ")");
-                        }
-                    }
                     token.ThrowIfCancellationRequested();
+                    string braced = "{" + NvUnlockNvux2.VendorGuid.ToUpperInvariant() + "}";
+                    DeleteRequiredGpuVariable(NvUnlockNvux2.ArmVariable, braced);
+                    NvUnlockProvisionedVolume provisioned = NvUnlockNvux2.PrepareVolume(root, generated.Directory);
+                    NvUnlockNvux2.Authorize(provisioned,
+                        write => FirmwareVariableWriter.WriteVerified(write.Name, write.Guid, write.Data,
+                            write.Attributes, out string error) ? null : error,
+                        DeleteGpuVariable, token);
                 }, token);
+                ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["SetupWizardDoneTitle"],
+                    text["SetupWizardDoneMessage"], InfoBarSeverity.Success);
             }, UiOperationKind.UpdatingUefiDriver);
-            ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["SetupWizardDoneTitle"],
-                text["SetupWizardDoneMessage"], InfoBarSeverity.Success);
         }
         catch (Exception error)
         {
@@ -353,14 +358,15 @@ public sealed partial class MainWindow
                 return;
             }
 
-            await RunOperation(_ =>
+            await RunOperation(token =>
             {
+                token.ThrowIfCancellationRequested();
                 if (!FirmwareVariableWriter.WriteVerified(write.Name, write.Guid, write.Data, write.Attributes, out string error))
                     throw new InvalidDataException(text["ReBarSystemWriteFailed"] + " (" + error + ")");
+                ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["ReBarSystemDoneTitle"],
+                    text["ReBarSystemDoneMessage"], InfoBarSeverity.Success);
                 return Task.CompletedTask;
             }, UiOperationKind.UpdatingUefiDriver);
-            ShowOperationNotice(UiOperationKind.UpdatingUefiDriver, text["ReBarSystemDoneTitle"],
-                text["ReBarSystemDoneMessage"], InfoBarSeverity.Success);
         }
         catch (Exception error)
         {

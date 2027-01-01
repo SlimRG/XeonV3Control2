@@ -1234,6 +1234,7 @@
   "NvUnlockRemoveDone": "NvUnlockDxe removed from the image.",
   "NvUnlockIncomplete": "The firmware image analysis is incomplete; NvUnlockDxe cannot be changed safely.",
   "NvUnlockConflict": "The image contains more than one NvUnlockDxe copy.",
+  "NvUnlockNvramUpdateFailed": "The GPU firmware variable update could not be verified. Check the GPU configuration status before rebooting.",
   "NvUnlockStatusNone": "No status record yet",
   "NvUnlockStatusApplied": "Configuration loaded and verified",
   "NvUnlockStatusBadArm": "Authorization payload is invalid",

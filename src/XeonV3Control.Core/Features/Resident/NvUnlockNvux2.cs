@@ -197,9 +197,28 @@ public static class NvUnlockNvux2
         string braced = "{" + VendorGuid.ToUpperInvariant() + "}";
         return
         [
-            new(ArmVariable, braced, volume.ArmPayload, VariableAttributes),
-            new(FailVariable, braced, "0"u8.ToArray(), VariableAttributes)
+            new(FailVariable, braced, "0"u8.ToArray(), VariableAttributes),
+            new(ArmVariable, braced, volume.ArmPayload, VariableAttributes)
         ];
+    }
+
+    public static void Authorize(NvUnlockProvisionedVolume volume, Func<ResidentVariableWrite, string?> write,
+        Func<string, string, string?> delete, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ArgumentNullException.ThrowIfNull(delete);
+        foreach (ResidentVariableWrite variable in BuildAuthorizationWrites(volume))
+        {
+            token.ThrowIfCancellationRequested();
+            if (write(variable) is not { } failure) continue;
+
+            var error = new IOException("NvUnlockNvramUpdateFailed");
+            error.Data[variable.Name] = failure;
+            // The final firmware write can have succeeded even if its readback failed.
+            if (variable.Name == ArmVariable && delete(variable.Name, variable.Guid) is { } cleanupFailure)
+                error.Data["NvUnlock disarm"] = cleanupFailure;
+            throw error;
+        }
     }
 
     public static string? ReadExitReason(Func<string, string, byte[]?> readVariable)

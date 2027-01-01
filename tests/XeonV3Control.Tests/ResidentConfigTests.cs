@@ -172,6 +172,43 @@ public sealed class ResidentConfigTests
     }
 
     [TestMethod]
+    public void Nvux2FailedFinalWriteDisarmsTheUnverifiedAuthorization()
+    {
+        var volume = new NvUnlockProvisionedVolume("volume",
+            new ConfigVolumeIdentity("GPT", new byte[16], null, 0, 0), new byte[32], new byte[53], []);
+        var events = new List<string>();
+        IOException error = Assert.Throws<IOException>(() => NvUnlockNvux2.Authorize(volume, variable =>
+        {
+            events.Add(variable.Name);
+            return variable.Name == NvUnlockNvux2.ArmVariable ? "readback" : null;
+        }, (name, _) =>
+        {
+            events.Add("delete " + name);
+            return "access denied";
+        }, default));
+        CollectionAssert.AreEqual(new[] { NvUnlockNvux2.FailVariable, NvUnlockNvux2.ArmVariable,
+            "delete " + NvUnlockNvux2.ArmVariable }, events);
+        Assert.AreEqual("readback", error.Data[NvUnlockNvux2.ArmVariable]);
+        Assert.AreEqual("access denied", error.Data["NvUnlock disarm"]);
+    }
+
+    [TestMethod]
+    public void Nvux2CancellationAfterCounterWriteDoesNotArmTheDriver()
+    {
+        var volume = new NvUnlockProvisionedVolume("volume",
+            new ConfigVolumeIdentity("GPT", new byte[16], null, 0, 0), new byte[32], new byte[53], []);
+        using var cancellation = new CancellationTokenSource();
+        var events = new List<string>();
+        Assert.Throws<OperationCanceledException>(() => NvUnlockNvux2.Authorize(volume, variable =>
+        {
+            events.Add(variable.Name);
+            cancellation.Cancel();
+            return null;
+        }, (_, _) => throw new AssertFailedException("No arm write to undo."), cancellation.Token));
+        CollectionAssert.AreEqual(new[] { NvUnlockNvux2.FailVariable }, events);
+    }
+
+    [TestMethod]
     public void ReBarNvStrapsEnablesAndDisablesInSystem()
     {
         byte[] source = File.ReadAllBytes(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
