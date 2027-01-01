@@ -11,6 +11,27 @@ public sealed class SecureBootTests
     private const string LegacyX99Fixture = "8DPV11.bin";
 
     [TestMethod]
+    [DataRow("8DPV11_nalex_upt.bin")]
+    [DataRow("jg_x99m_gaming_d4_ser8989_unlock.bin")]
+    public async Task SecureBootUpdatePreservesForeignTurboUnlockBytes(string fixture)
+    {
+        byte[] source = await File.ReadAllBytesAsync(
+            RepositoryTestFiles.Find("tests", "TurboUnlock", "ForeignCleanup", fixture));
+        BiosImage before = BiosImageLoader.Analyze(source);
+        TurboBoostUnlockModule original = before.TurboBoostUnlock.ForeignUnlockModules.Single();
+
+        byte[] updated = SecureBootImageUpdater.Update(source);
+        BiosImage after = BiosImageLoader.Analyze(updated);
+        TurboBoostUnlockModule retained = after.TurboBoostUnlock.ForeignUnlockModules.Single();
+
+        Assert.AreNotEqual(before.Sha256, after.Sha256, "The fixture must exercise an actual Secure Boot update.");
+        Assert.AreEqual(original.FileGuid, retained.FileGuid);
+        Assert.AreEqual(original.FfsSha256, retained.FfsSha256);
+        Assert.IsTrue(source.AsSpan((int)original.FileOffset, original.FileSize)
+            .SequenceEqual(updated.AsSpan((int)retained.FileOffset, retained.FileSize)));
+    }
+
+    [TestMethod]
     public void DbxUpdateRequiresPinnedSizeHashAndValidAuthenticationStructure()
     {
         byte[] list = BuildSignatureList(EfiSignatureDatabaseSpecification.Sha256SignatureType, SHA256.HashSizeInBytes, 2);
