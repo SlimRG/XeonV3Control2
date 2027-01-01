@@ -47,6 +47,13 @@ public static class X99Platform
     public static bool IsSpiDumpLpcDeviceId(uint vendorDeviceId) =>
         IsSupportedLpcDeviceId(vendorDeviceId) || vendorDeviceId == B85LpcDeviceId8C50;
 
+    public static bool IsMachinistRs9Board(string? manufacturer, string? product) =>
+        string.Equals(manufacturer?.Trim(), "MACHINIST", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(product?.Trim(), "X99-RS9", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsMachinistRs9B85BiosFlash(uint vendorDeviceId, string? manufacturer, string? product) =>
+        vendorDeviceId == B85LpcDeviceId8C50 && IsMachinistRs9Board(manufacturer, product);
+
     /// <summary>Wellsburg/C610 SMBus host controller (PCI 0:31.3) constants.</summary>
     public static class Smbus
     {

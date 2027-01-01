@@ -913,6 +913,7 @@
   "BiosImageFilter": "BIOS image",
   "SaveSameFileMessage": "Вибраний шлях уже є поточним перевіреним образом.",
   "SaveCompletedMessage": "Збережено та перевірено: {0}",
+  "FlashRs9BackupRequired": "Перед прошиванням X99-RS9 потрібно зберегти перевірену повну резервну копію SPI.",
   "FlashCompletedTitle": "Прошивання BIOS завершено",
   "FlashCompletedMessage": "Перевірено {0} змінених 4 KiB секторів. Фінальний SHA-256 BIOS: {1}",
   "Completed": "Готово",

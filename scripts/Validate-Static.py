@@ -258,7 +258,7 @@ require("BiosImageLoader.ReadVerifiedBytesAsync(image, token)" in save_view and
         "Save must verify and publish an image file without touching BitLocker")
 require("flashButton.Click += FlashActiveImage" in save_view and
         "IsEnabled = smokeDirectory is null" in save_view and
-        "ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged)" in save_view and
+        "ThrottleStopDriver.OpenForFirmwareFlash(token, allowEngineFlash: engineChanged," in save_view and
         "FlashBios(target, targetImage, biosProgress, token)" in save_view and
         save_view.index("await ShowDialogAsync(dialog) != ContentDialogResult.Primary") <
         save_view.index("ThrottleStopDriver.OpenForFirmwareFlash("),
@@ -269,6 +269,10 @@ engine_checks = (
     "flasher.CheckBiosFlash(target, targetImage, token)",
     "flasher.FlashEngineRegion(",
 )
+require("plannedRs9Backup: rs9Backup && engineBackupPath is not null" in save_view and
+        save_view.index("ReadVerifiedBytesAsync(backup.Image, token)") <
+        save_view.index("driver.AllowRs9BiosFlashAfterBackup(backup)"),
+        "RS9 on B85 must verify its full SPI backup before opening the BIOS write window")
 require("bool engineChanged = EngineRegionChanged(targetImage)" in save_view and
         all(check in save_view for check in engine_checks) and
         [save_view.index(check) for check in engine_checks] == sorted(save_view.index(check) for check in engine_checks),

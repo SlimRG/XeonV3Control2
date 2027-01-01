@@ -30,14 +30,28 @@ public sealed class SpiTests
     }
 
     [TestMethod]
-    [DataRow(0x8C508086u, true, false)] // B85 is supported only for dumps.
+    [DataRow(0x8C508086u, true, false)] // The generic flasher still rejects B85.
     [DataRow(0x8D448086u, true, true)]
     [DataRow(0x8C501234u, false, false)]
     [DataRow(0x8C4C8086u, false, false)]
-    public void SpiDumpAllowsExactB85WithoutExtendingTheWriter(uint id, bool dump, bool write)
+    public void SpiDumpAllowsExactB85WithoutExtendingTheGenericWriter(uint id, bool dump, bool write)
     {
         Assert.AreEqual(dump, X99Platform.IsSpiDumpLpcDeviceId(id));
         Assert.AreEqual(write, X99Platform.IsSupportedLpcDeviceId(id));
+    }
+
+    [TestMethod]
+    [DataRow(0x8C508086u, "MACHINIST", "X99-RS9", true)]
+    [DataRow(0x8C508086u, "Machinist ", " x99-rs9", true)]
+    [DataRow(0x8C508086u, "MACHINIST", "X99-RS9 Plus", false)]
+    [DataRow(0x8C508086u, "Other", "X99-RS9", false)]
+    [DataRow(0x8C508086u, null, "X99-RS9", false)]
+    [DataRow(0x8C508086u, "MACHINIST", null, false)]
+    [DataRow(0x8C4F8086u, "MACHINIST", "X99-RS9", false)]
+    [DataRow(0x8C501234u, "MACHINIST", "X99-RS9", false)]
+    public void B85WriterRequiresExactBoardAndLpcIdentity(uint id, string? manufacturer, string? product, bool allowed)
+    {
+        Assert.AreEqual(allowed, X99Platform.IsMachinistRs9B85BiosFlash(id, manufacturer, product));
     }
 
     [TestMethod]
