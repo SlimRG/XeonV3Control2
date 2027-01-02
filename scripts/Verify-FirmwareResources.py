@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / "src/XeonV3Control.Core/Firmware"
 BUILD_DRIVER = ROOT / "firmware/TurboCheckDxe/build_driver.py"
 BUILD_PEIM = ROOT / "firmware/TurboS3Pei/build_peim.py"
+RAID0_FFS = "src/XeonV3Control.Core/Firmware/Raid0/XeonV3Raid0.ffs"
+RAID0_FFS_SHA256 = "DA523814DECB6C5A2AFE9F149F8ACF7B15B28F8F46C087050E253738CE92845F"
 NVUNLOCK_SHA256 = {
     "src/XeonV3Control.Core/Firmware/NvUnlock/NvUnlockDxe.ffs":
         "AA41D209658B5C1CED1388B6CAE81CD0F00A088AB5DB6FB4C68233459F18AD5D",
@@ -36,6 +38,18 @@ def verify_nvunlock_resources() -> None:
         if actual != expected:
             raise RuntimeError(f"{relative}: SHA-256 mismatch (expected {expected}, got {actual})")
         print(f"PASS NvUnlock: {relative} SHA-256 {actual}")
+
+
+def verify_raid0_pin() -> None:
+    path = ROOT / RAID0_FFS
+    if not path.is_file():
+        raise RuntimeError(f"missing embedded RAID0 driver: {RAID0_FFS}")
+    actual = sha256(path.read_bytes())
+    if actual != RAID0_FFS_SHA256:
+        raise RuntimeError(
+            f"{RAID0_FFS}: SHA-256 mismatch (expected {RAID0_FFS_SHA256}, got {actual}); "
+            "rebuild the FFS from firmware/Raid0Dxe and update RAID0_FFS_SHA256 after review")
+    print(f"PASS Raid0 pin: {RAID0_FFS} SHA-256 {actual}")
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> None:
@@ -62,6 +76,7 @@ def main() -> int:
     args = parser.parse_args()
 
     verify_nvunlock_resources()
+    verify_raid0_pin()
     if args.vendor_only:
         return 0
 
@@ -76,6 +91,7 @@ def main() -> int:
             ("smartfan", "SmartFan/XeonV3SmartFan.ffs"),
             ("check", "TurboCheck/XeonV3TurboCheck.ffs"),
             ("unlock", "TurboUnlock/XeonV3TurboUnlock.ffs"),
+            ("raid0", "Raid0/XeonV3Raid0.ffs"),
         ):
             built = temp / Path(relative).name
             run([

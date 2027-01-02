@@ -18,8 +18,10 @@ LZMA_GUID = uuid.UUID("ee4e5898-3914-4259-9d6e-dc7bd79403cf")
 VARIABLE_ARCH_GUID = uuid.UUID("1e5668e2-8481-11d4-bcf1-0080c73c8881")
 VARIABLE_WRITE_ARCH_GUID = uuid.UUID("6441f818-6362-4e44-b570-7dba31dd2453")
 MP_SERVICES_GUID = uuid.UUID("3fdda605-a76e-4f46-ad29-12f4531b3d08")
+BLOCK_IO_GUID = uuid.UUID("964e5b21-6459-11d2-8e39-00a0c969723b")
 # Keep the Unlock FFS GUID stable when updating its executable or version.
 UNLOCK_GUID = uuid.UUID("11a1ef73-78b8-45db-828b-fd01667e7e46")
+RAID0_GUID = uuid.UUID("b7c4a0e2-3f5d-4e8a-9c61-2d8f7b1a5e30")
 
 FFS_DRIVER = 0x07
 FFS_SMM = 0x0A
@@ -72,6 +74,8 @@ DRIVERS = {
                     "XeonV3 Turbo Check", "1.1", (VARIABLE_ARCH_GUID, VARIABLE_WRITE_ARCH_GUID)),
     "unlock": Driver("TurboUnlockDxe", "TurboUnlockEntry", UNLOCK_GUID, "TurboUnlock/XeonV3TurboUnlock.ffs",
                      "SlimRG TurboBoost Unlock", "0.54", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
+    "raid0": Driver("Raid0Dxe", "Raid0Entry", RAID0_GUID, "Raid0/XeonV3Raid0.ffs",
+                    "XeonV3 RAID0 S3", "1.0", (BLOCK_IO_GUID,), ("-Os", "-fno-builtin"), outer_metadata=True),
     # Debugging aid; its FFS stays outside the application resources.
     "postlog": Driver("PostCodeLog", "PostCodeLogEntry", uuid.UUID("7b3c2f10-5a4d-4e2b-8c1f-6d9a0e4b7c35"),
                       None, "XeonV3 Post Code Log", "1.1", (VARIABLE_ARCH_GUID,), ("-Os",), outer_metadata=True),
@@ -360,13 +364,14 @@ def main() -> int:
             str(qr_obj),
         )
         objects.append(str(qr_obj))
+    if args.driver in ("unlock", "raid0"):
         shim_obj = out / "RuntimeShims.obj"
         command(
             *compile_flags,
             "-fno-builtin",
             "-O1",
             "-c",
-            str(driver_dir / "RuntimeShims.c"),
+            str(here.parent / "TurboUnlockDxe" / "RuntimeShims.c"),
             "-o",
             str(shim_obj),
         )

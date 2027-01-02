@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from pathlib import Path
 import sys
@@ -307,5 +308,21 @@ for token in ("RouteFixVersion = 6", "RouteFixTraceBytes = 6196", "RouteFixRecor
 require("TRACE_VERSION 6U" in pei and "sizeof(PEI_TPM_TRACE_RECORD) == 772U" in pei,
         "PEI firmware ABI drift")
 require("REPORT_VERSION 5U" in dxe, "DXE firmware report version drift")
+
+# RAID0 DXE: the embedded FFS resource must exist, be included by Core and match its pin.
+raid0_resource = ROOT / "src/XeonV3Control.Core/Firmware/Raid0/XeonV3Raid0.ffs"
+require(all((ROOT / path).is_file() for path in (
+        "firmware/Raid0Dxe/Raid0Dxe.c",
+        "firmware/Raid0Dxe/Raid0.h",
+        "firmware/Raid0Dxe/Raid0Dxe.test.c")),
+        "RAID0 DXE sources or native harness missing")
+require('EmbeddedResource Include="Firmware/Raid0/*.ffs"' in
+        read("src/XeonV3Control.Core/XeonV3Control.Core.csproj"),
+        "RAID0 FFS resource is not embedded by Core")
+raid0_pin = re.search(r'RAID0_FFS_SHA256 = "([0-9A-F]{64})"', read("scripts/Verify-FirmwareResources.py"))
+require(raid0_pin is not None, "RAID0 FFS SHA-256 pin missing in Verify-FirmwareResources.py")
+require(raid0_resource.is_file() and
+        hashlib.sha256(raid0_resource.read_bytes()).hexdigest().upper() == raid0_pin.group(1),
+        "RAID0 FFS resource is missing or does not match its pinned SHA-256")
 
 print(f"PASS: static integration validation ({len(base_keys)} localization keys x {len(locales)})")

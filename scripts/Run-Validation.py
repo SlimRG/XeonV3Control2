@@ -44,6 +44,10 @@ def native_tests(clang, temp):
     run('Native PostCodeLog compile', clang, '-std=c11', '-Wall', '-Wextra', '-Werror',
         ROOT/'firmware/PostCodeLog/PostCodeLog.test.c', '-o', exe)
     run('Native PostCodeLog test', exe)
+    exe = temp/'raid0-dxe.exe'
+    run('Native Raid0Dxe compile', clang, '-std=c11', '-Wall', '-Wextra', '-Werror',
+        ROOT/'firmware/Raid0Dxe/Raid0Dxe.test.c', '-o', exe)
+    run('Native Raid0Dxe test', exe)
 
 @contextlib.contextmanager
 def validation_lock():
@@ -68,7 +72,7 @@ def validation_lock():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--rebuild', action='append', choices=('smartfan', 'check', 'unlock', 's3pei', 's3pei-reloc'), default=[])
+    p.add_argument('--rebuild', action='append', choices=('smartfan', 'check', 'unlock', 'raid0', 's3pei', 's3pei-reloc'), default=[])
     p.add_argument('--verify-resources', action='store_true', help='Rebuild local firmware FFS in a temporary directory and compare with embedded resources')
     p.add_argument('--native-only', action='store_true', help='Run static and native tests only; no Windows release')
     a = p.parse_args()
