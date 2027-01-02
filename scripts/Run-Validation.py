@@ -94,6 +94,7 @@ def main():
         total = 3 if a.native_only else 4
         print(f'[1/{total}] Static validation and process runner regression tests', flush=True)
         run('Process runner regression tests', sys.executable, ROOT/'scripts/test_process_runner.py')
+        run('RAID0 Windows preparation script tests', sys.executable, ROOT/'scripts/test_prepare_raid0_windows.py')
         run('Static integration validation', sys.executable, ROOT/'scripts/Validate-Static.py')
         print(f'[2/{total}] UEFI resource rebuild', flush=True)
         drivers = list(dict.fromkeys(a.rebuild))

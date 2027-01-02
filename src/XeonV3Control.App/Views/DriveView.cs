@@ -67,6 +67,43 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Content = Label(NvmeCatalog.LicenseText())
         });
+        AddWindowsRaid0PathCard(image);
+    }
+
+    private void AddWindowsRaid0PathCard(BiosImage image)
+    {
+        WindowsRaid0PathReport report = WindowsRaid0Path.Analyze(image);
+        StackPanel card = Card(DriveResults, text["Raid0WindowsTitle"]);
+        card.Name = "DriveWindowsRaid0Card";
+        AddRow(card, text["Raid0WindowsStatus"],
+            text[report.ReadyForSignedWindowsDriver ? "Raid0WindowsReady" : "Raid0WindowsUnavailable"]);
+        foreach (WindowsRaid0Module module in report.Modules)
+        {
+            AddRow(card, text["Raid0WindowsFirmware"],
+                string.Join(text["InlineListSeparator"], module.Component, module.Version ?? text["NotAvailable"],
+                    module.Branch ?? text["NotAvailable"]));
+        }
+        if (report.FirmwareUpdateAvailable)
+        {
+            card.Children.Add(Notice(text["Raid0WindowsTitle"], text["Raid0WindowsUpdateAvailable"],
+                InfoBarSeverity.Informational));
+        }
+        if (report.BlockReason is { } blockReason)
+        {
+            string key = blockReason switch
+            {
+                WindowsRaid0PathReport.NoFirmwareModule => "Raid0WindowsNoModule",
+                WindowsRaid0PathReport.MultipleFirmwareModules => "Raid0WindowsMultiple",
+                WindowsRaid0PathReport.UnknownBranch => "Raid0WindowsUnknownBranch",
+                _ => "Raid0WindowsUnavailable"
+            };
+            card.Children.Add(Notice(text["Raid0WindowsTitle"], text[key], InfoBarSeverity.Warning));
+        }
+        else
+        {
+            card.Children.Add(Label(text["Raid0WindowsHowTo"]));
+        }
+        card.Children.Add(Label(text["Raid0WindowsDriverNote"]));
     }
 
     private static NvmeReport InspectNvmeReport(BiosImage image)
