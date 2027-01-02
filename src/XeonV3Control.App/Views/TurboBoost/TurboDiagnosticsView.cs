@@ -18,6 +18,9 @@ namespace XeonV3Control.App;
 
 public sealed partial class MainWindow
 {
+    private const int QrPixelsPerModule = 2;
+    private const int QrDisplaySize = 112;
+
     private void RenderEngineDiagnostics(BiosImage image)
     {
         _ = image;
@@ -236,7 +239,7 @@ public sealed partial class MainWindow
             bool dark = Root.ActualTheme == ElementTheme.Dark;
             Color modules = dark ? Color.FromArgb(230, 230, 230) : Color.Black;
             Color background = dark ? Color.Black : Color.White;
-            byte[] png = new PngByteQRCode(data).GetGraphic(6, modules, background);
+            byte[] png = new PngByteQRCode(data).GetGraphic(QrPixelsPerModule, modules, background);
             var stream = new InMemoryRandomAccessStream();
             Stream output = stream.AsStreamForWrite();
             output.Write(png);
@@ -244,7 +247,7 @@ public sealed partial class MainWindow
             stream.Seek(0);
             var bitmap = new BitmapImage();
             bitmap.SetSource(stream);
-            return new Image { Source = bitmap, Width = 160, Height = 160, Stretch = Stretch.Uniform };
+            return new Image { Source = bitmap, Width = QrDisplaySize, Height = QrDisplaySize, Stretch = Stretch.Uniform };
         }
         catch (Exception failure)
         {

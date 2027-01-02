@@ -73,7 +73,7 @@ DRIVERS = {
     "check": Driver("TurboCheckDxe", "TurboCheckEntry", FILE_GUID, "TurboCheck/XeonV3TurboCheck.ffs",
                     "XeonV3 Turbo Check", "1.1", (VARIABLE_ARCH_GUID, VARIABLE_WRITE_ARCH_GUID)),
     "unlock": Driver("TurboUnlockDxe", "TurboUnlockEntry", UNLOCK_GUID, "TurboUnlock/XeonV3TurboUnlock.ffs",
-                     "SlimRG TurboBoost Unlock", "0.55", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
+                     "SlimRG TurboBoost Unlock", "0.56", (MP_SERVICES_GUID,), ("-O2",), outer_metadata=True),
     "raid0": Driver("Raid0Dxe", "Raid0Entry", RAID0_GUID, "Raid0/XeonV3Raid0.ffs",
                     "XeonV3 RAID0 S3", "1.0", (BLOCK_IO_GUID,), ("-Os", "-fno-builtin"), outer_metadata=True),
     # Debugging aid; its FFS stays outside the application resources.

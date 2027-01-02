@@ -163,14 +163,13 @@ static int DrawGopQr(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const uint8_t *
     size_t screenHeight = gop->Mode->Info->VerticalResolution;
     if (screenWidth == 0 || screenHeight == 0) return 0;
 
-    // Four-module quiet zone at the smallest still readable module size.
+    // Four-module quiet zone and one screen pixel per module: the smallest
+    // footprint that still preserves the QR symbol geometry exactly.
     const int quiet = 4;
     int total = count + quiet * 2;
-    int scale = 2;
+    const int scale = 1;
     if ((size_t)total * (size_t)scale + 8 > screenHeight ||
-        (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
-    if ((size_t)total * (size_t)scale + 8 > screenHeight ||
-        (size_t)total * (size_t)scale + 8 > screenWidth) scale = 1;
+        (size_t)total * (size_t)scale + 8 > screenWidth) return 0;
     size_t dimension = (size_t)total * (size_t)scale;
     size_t margin = (size_t)scale * 2;
     if (dimension + margin > screenWidth || dimension + margin > screenHeight) return 0;

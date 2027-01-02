@@ -416,7 +416,8 @@ internal static class UndervoltFfsProfile
                   "9016B95EA3AAEF0D4489C2D68216ECA95DA537CBFE9A164000DA22D304369D3C" or // 0.51
                   "B975078128C6077BF3ACB2D9A2A859D255D9CBD2FB99056270BD6760E60EE5ED" or // 0.52
                   "B680DA3608373FDA3EAE8E0DDCB8E252A6E70EC9FE58C5DF4850509FC20715B2" or // 0.53
-                  "605006700285194A89ED5DD454103AC25E94E46D3699A90682C4DBE1C8B2ADE1")) // 0.54
+                  "605006700285194A89ED5DD454103AC25E94E46D3699A90682C4DBE1C8B2ADE1" or // 0.54
+                  "CC733C4C9B0E59D34909655ACF7BCF3E888B4064C8A7F56C6E650CAB8BB75FCE")) // 0.55
         {
             // Retired three-byte policy builds can be identified for replacement/removal only.
             // The third byte must never be normalized in the current two-byte policy.

@@ -214,6 +214,25 @@ public sealed class UiSourceContractTests
     }
 
     [TestMethod]
+    public void QrUsesSmallestPixelScaleAndLowestErrorCorrection()
+    {
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboDiagnosticsView.cs"));
+        StringAssert.Contains(view, "QrPixelsPerModule = 2");
+        StringAssert.Contains(view, "QrDisplaySize = 112");
+        StringAssert.Contains(view, "QRCodeGenerator.ECCLevel.L");
+        StringAssert.Contains(view, "GetGraphic(QrPixelsPerModule, modules, background)");
+        StringAssert.Contains(view, "Width = QrDisplaySize, Height = QrDisplaySize");
+
+        string badge = File.ReadAllText(RepositoryTestFiles.Find(
+            "firmware", "TurboUnlockDxe", "BootBadge.h"));
+        StringAssert.Contains(badge, "const int scale = 1;");
+        string firmware = File.ReadAllText(RepositoryTestFiles.Find(
+            "firmware", "TurboUnlockDxe", "TurboUnlockDxe.c"));
+        StringAssert.Contains(firmware, "qrcodegen_Ecc_LOW");
+    }
+
+    [TestMethod]
     public void UndervoltDesktopReadsVoltageAndUpdatesTheWorkspaceImageWithoutExport()
     {
         string source = File.ReadAllText(RepositoryTestFiles.Find(
