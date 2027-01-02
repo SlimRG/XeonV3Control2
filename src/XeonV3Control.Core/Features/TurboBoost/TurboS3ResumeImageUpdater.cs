@@ -416,7 +416,8 @@ public static class TurboS3ResumeImageUpdater
         if (volume.Length < PadEnd - FileOffset + (FileOffset - volumeStart)) return null;
         ReadOnlySpan<byte> slot = volume.Slice(FileOffset - volumeStart, PadEnd - FileOffset);
         bool validFixed = UefiFfsFileParser.TryRead(slot, 0, slot.Length, byte.MaxValue, out FfsFileHeaderInfo header);
-        if (validFixed && RecognizesTemplate(slot[..header.Size], profile, Template))
+        if (validFixed && (RecognizesTemplate(slot[..header.Size], profile, Template) ||
+            MatchesPreviousPeim(slot[..header.Size], profile)))
             return IdentifyLayout(volume, true, volumeStart, preferRelocated);
         // A smaller historical PEIM can be upgraded within its pad or removed even
         // when the current template no longer fits before the volume top file.
