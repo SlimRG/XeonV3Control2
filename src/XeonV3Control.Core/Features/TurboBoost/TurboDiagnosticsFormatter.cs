@@ -29,6 +29,12 @@ public static partial class TurboDiagnosticsFormatter
     public static IReadOnlyList<TurboDiagnosticLine> Format(string? report)
     {
         if (string.IsNullOrWhiteSpace(report)) return [];
+        if (TurboCompactDiagnostics.LooksCompact(report))
+        {
+            if (!TurboCompactDiagnostics.TryExpand(report, out string expanded))
+                return [new(TurboCompactDiagnostics.InvalidLine, TurboDiagnosticStatus.Error, TurboCompactDiagnostics.InvalidCode)];
+            report = expanded;
+        }
         var lines = new List<TurboDiagnosticLine>();
         foreach (string raw in report.Replace("\r", string.Empty, StringComparison.Ordinal)
                      .Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -43,6 +49,11 @@ public static partial class TurboDiagnosticsFormatter
             }
             string label = line[..colon].Trim();
             string payload = line[(colon + 1)..].Trim();
+            if (IsDetailLabel(label))
+            {
+                lines.Add(new(line, TurboDiagnosticStatus.None));
+                continue;
+            }
             switch (label)
             {
                 case "Check CPU":
@@ -90,6 +101,22 @@ public static partial class TurboDiagnosticsFormatter
         line.Status == TurboDiagnosticStatus.None ? line.Text :
         line.Status == TurboDiagnosticStatus.Ok ? line.Text + " [OK]" :
         $"{line.Text} [ERROR {(string.IsNullOrWhiteSpace(line.ErrorCode) ? "error" : line.ErrorCode)}]"));
+
+    private static bool IsDetailLabel(string label)
+    {
+        if (label is "Setup" or "Setup limits" or "Setup policy" or "S3 diag") return true;
+        if (!label.StartsWith("CPU", StringComparison.Ordinal)) return false;
+        return label.EndsWith(" checks", StringComparison.Ordinal) ||
+            label.EndsWith(" stages", StringComparison.Ordinal) ||
+            label.EndsWith(" offsets", StringComparison.Ordinal) ||
+            label.EndsWith(" UV", StringComparison.Ordinal) ||
+            label.EndsWith(" FIVR", StringComparison.Ordinal) ||
+            label.EndsWith(" power", StringComparison.Ordinal) ||
+            label.EndsWith(" power change", StringComparison.Ordinal) ||
+            label.EndsWith(" ring", StringComparison.Ordinal) ||
+            label.EndsWith(" icc", StringComparison.Ordinal) ||
+            label.EndsWith(" policy", StringComparison.Ordinal);
+    }
 
     private static TurboDiagnosticLine Classify(string line, string payload, bool bad)
     {

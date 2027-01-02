@@ -398,6 +398,7 @@ static const char *CollectTopology(EFI_MP_SERVICES *mp, TOPOLOGY *topology)
         SOCKET *socket = &topology->Sockets[slot];
         if (slot == topology->Count) {
             if (slot == MAX_SOCKETS) return "more than four CPU sockets";
+            *socket = (SOCKET){0};
             socket->UvBugFivr = 0;
             socket->UvVccin = 0;
             socket->UvUncoreChanged = 0;
@@ -827,6 +828,8 @@ static TOPOLOGY mLastBootTopology;
 #endif
 /* Memory timings read from IntelSetup at boot, for the diagnostic QR. */
 static char mMemoryTimings[160];
+static uint8_t mMemoryTimingMask;
+static uint32_t mMemoryTimingValues[8];
 
 typedef struct {
     EFI_TEXT_OUTPUT *Console;
@@ -1058,9 +1061,344 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
     }
 }
 
+/* Compact, versioned QR diagnostics: "XV3D2:" + unpadded base64url(binary).
+ * The binary contains values only; the application expands it to readable
+ * lines and still accepts the old verbose text for existing photos. */
+#define DIAGNOSTIC_COMPACT_PREFIX "XV3D2:"
+#define DIAGNOSTIC_COMPACT_FORMAT 2U
+#define DIAGNOSTIC_COMPACT_BINARY_MAX 768U
+#define DIAGNOSTIC_TOKEN_MAX 63U
+
+typedef struct {
+    uint8_t *Data;
+    size_t Capacity, Length;
+    int Failed;
+} COMPACT_WRITER;
+
+static const char *const mDiagnosticErrors[] = {
+    "MP Services unavailable",
+    "invalid MP topology",
+    "cannot read MP topology",
+    "invalid BSP topology",
+    "more than four CPU sockets",
+    "more than 18 cores in a socket",
+    "inconsistent MP topology",
+    "disabled"
+};
+
+static const char *const mDiagnosticS3[] = {
+    "EndOfDxe not seen", "variable error", "event error", "CPU topology",
+    "CPU data missing", "memory map", "CPU data range", "CPU count",
+    "CPU table range", "APIC mismatch", "MSR row conflict", "MSR table full",
+    "NVS page allocation", "socket setup", "incomplete", "multiple CPU tables",
+    "configured", "skipped"
+};
+
+static int CompactTextEqual(const char *left, const char *right)
+{
+    while (*left != 0 && *left == *right) { ++left; ++right; }
+    return *left == 0 && *right == 0;
+}
+
+static void CompactU8(COMPACT_WRITER *writer, uint32_t value)
+{
+    if (writer->Failed || writer->Length >= writer->Capacity) { writer->Failed = 1; return; }
+    writer->Data[writer->Length++] = (uint8_t)value;
+}
+
+static void CompactU16(COMPACT_WRITER *writer, uint32_t value)
+{
+    CompactU8(writer, value & 0xFF);
+    CompactU8(writer, (value >> 8) & 0xFF);
+}
+
+static void CompactU32(COMPACT_WRITER *writer, uint32_t value)
+{
+    for (size_t i = 0; i < 4; ++i) CompactU8(writer, (value >> (i * 8)) & 0xFF);
+}
+
+static void CompactVarU32(COMPACT_WRITER *writer, uint32_t value)
+{
+    do {
+        uint8_t byte = (uint8_t)(value & 0x7FU);
+        value >>= 7;
+        if (value != 0) byte |= 0x80U;
+        CompactU8(writer, byte);
+    } while (value != 0);
+}
+
+static void CompactVarU64(COMPACT_WRITER *writer, uint64_t value)
+{
+    do {
+        uint8_t byte = (uint8_t)(value & 0x7FU);
+        value >>= 7;
+        if (value != 0) byte |= 0x80U;
+        CompactU8(writer, byte);
+    } while (value != 0);
+}
+
+static void CompactI16(COMPACT_WRITER *writer, int32_t value)
+{
+    if (value < -32768 || value > 32767) { writer->Failed = 1; return; }
+    CompactU16(writer, (uint16_t)(int16_t)value);
+}
+
+static void CompactToken(COMPACT_WRITER *writer, const char *text,
+    const char *const *table, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (CompactTextEqual(text, table[i])) { CompactU8(writer, (uint32_t)(i + 1)); return; }
+    }
+    size_t length = 0;
+    while (text[length] != 0 && length <= DIAGNOSTIC_TOKEN_MAX) ++length;
+    if (length > DIAGNOSTIC_TOKEN_MAX) { writer->Failed = 1; return; }
+    CompactU8(writer, 0xFF);
+    CompactU8(writer, (uint32_t)length);
+    for (size_t i = 0; i < length; ++i) CompactU8(writer, (uint8_t)text[i]);
+}
+
+static int CompactVersion(uint8_t *major, uint8_t *minor)
+{
+    const char *text = TURBO_UNLOCK_VERSION;
+    uint32_t first = 0, second = 0;
+    size_t digits = 0;
+    while (*text >= '0' && *text <= '9') {
+        first = first * 10 + (uint32_t)(*text - '0');
+        if (first > 255) return 0;
+        ++digits; ++text;
+    }
+    if (digits == 0 || *text != '.') return 0;
+    ++text; digits = 0;
+    while (*text >= '0' && *text <= '9') {
+        second = second * 10 + (uint32_t)(*text - '0');
+        if (second > 255) return 0;
+        ++digits; ++text;
+    }
+    if (digits == 0 || *text != 0) return 0;
+    *major = (uint8_t)first;
+    *minor = (uint8_t)second;
+    return 1;
+}
+
+static int CompactStageValid(STAGE stage)
+{
+    return (unsigned)stage <= (unsigned)RestoreFailed;
+}
+
+static int16_t CompactOffsetTicks(uint32_t value)
+{
+    int32_t ticks = (int32_t)((value >> 21) & 0x7FFU);
+    if ((ticks & 0x400) != 0) ticks -= 0x800;
+    return (int16_t)ticks;
+}
+
+static uint8_t CompactC1eFlags(uint64_t value)
+{
+    uint8_t flags = 0;
+    if ((value & C1E_ENABLE) != 0) flags |= 1;
+    if ((value & ENERGY_EFFICIENT_TURBO) != 0) flags |= 2;
+    if ((value & POWER_PERFORMANCE_SWITCH) != 0) flags |= 4;
+    if ((value & PKG_CSTATE_LATENCY_NEG) != 0) flags |= 8;
+    if ((value & PERF_P_LIMIT) != 0) flags |= 16;
+    return flags;
+}
+
+static void CompactRapl(COMPACT_WRITER *writer, uint64_t raw)
+{
+    uint64_t packed = (raw & 0x7FFFU)
+        | (((raw >> 32) & 0x7FFFU) << 15)
+        | (((raw >> POWER_TAU_SHIFT) & 0x7FU) << 30)
+        | (((raw >> 15) & 1U) << 37)
+        | (((raw >> 47) & 1U) << 38)
+        | (((raw >> 63) & 1U) << 39);
+    for (size_t i = 0; i < 5; ++i) CompactU8(writer, (uint32_t)((packed >> (i * 8)) & 0xFF));
+}
+
+static int RenderCompactDiagnostics(const BOOT_RESULT *result, char *out, size_t size)
+{
+    if (result == NULL || out == NULL || size <= sizeof(DIAGNOSTIC_COMPACT_PREFIX)) return 0;
+    static uint8_t binary[DIAGNOSTIC_COMPACT_BINARY_MAX];
+    COMPACT_WRITER writer = {binary, sizeof(binary), 0, 0};
+    const TOPOLOGY *topology = result->Topology;
+    size_t count = topology != NULL ? topology->Count : 0;
+    if (count > MAX_SOCKETS) return 0;
+
+    uint8_t flags1 = 0;
+    if (result->Applied) flags1 |= 1;
+    if (result->Error != NULL) flags1 |= 2;
+    if ((unsigned)mSetupSource > (unsigned)SetupInvalid) return 0;
+    flags1 |= (uint8_t)((unsigned)mSetupSource << 2);
+    if (mSetupSocketMismatch) flags1 |= 0x10;
+    if (mSetupBoot.Values.Enabled) flags1 |= 0x20;
+    if (mSetupBoot.Values.Undervolt > UvPerSocket) return 0;
+    flags1 |= (uint8_t)(mSetupBoot.Values.Undervolt << 6);
+
+    int hasMemoryTimings = mMemoryTimings[0] != 0 && mMemoryTimingMask != 0;
+    uint8_t flags2 = 0;
+    if (result->S3 != NULL) flags2 |= 1;
+    if (mS3DiagArmed) flags2 |= 2;
+    if (hasMemoryTimings) flags2 |= 4;
+
+    int reportUv = mSetupBoot.Values.Undervolt == UvImage
+        ? mUvConfig.Count != 0 || mSetupBoot.Values.Reserved != 0
+        : mSetupBoot.Values.Undervolt != UvOff;
+    uint8_t diagFlags = reportUv ? 1 : 0;
+
+    uint8_t versionMajor = 0, versionMinor = 0;
+    if (!CompactVersion(&versionMajor, &versionMinor)) return 0;
+
+    CompactU8(&writer, DIAGNOSTIC_COMPACT_FORMAT);
+    CompactU8(&writer, flags1);
+    CompactU8(&writer, flags2);
+    CompactU8(&writer, diagFlags);
+    CompactU8(&writer, (uint32_t)count);
+    CompactU8(&writer, versionMajor);
+    CompactU8(&writer, versionMinor);
+    if (result->Error != NULL)
+        CompactToken(&writer, result->Error, mDiagnosticErrors,
+            sizeof(mDiagnosticErrors) / sizeof(mDiagnosticErrors[0]));
+    if (result->S3 != NULL)
+        CompactToken(&writer, result->S3, mDiagnosticS3,
+            sizeof(mDiagnosticS3) / sizeof(mDiagnosticS3[0]));
+
+    if (mSetupBoot.BugFivr > 1 || mSetupBoot.PowerMask > 3 || mSetupBoot.C1e > 2 ||
+        mSetupBoot.PowerCtlPolicy > 1 || mSetupBoot.FivrEfficiency > 1 || mSetupBoot.Tau > 127 ||
+        mSetupBoot.Epb > 16 || mSetupBoot.Workload > 8 || mSetupBoot.TStates > 2 ||
+        mSetupBoot.PowerTechnology > 3 || mSetupBoot.PerfPLimit > 2 ||
+        mSetupBoot.Values.Reserved > SETUP_SA_LIMIT) return 0;
+    uint8_t setupFlags = (uint8_t)((mSetupBoot.BugFivr ? 1 : 0) |
+        (mSetupBoot.PowerMask << 1) | (mSetupBoot.C1e << 3) |
+        (mSetupBoot.PowerCtlPolicy << 5) | (mSetupBoot.FivrEfficiency << 6));
+    uint8_t policy = (uint8_t)(mSetupBoot.TStates | (mSetupBoot.PowerTechnology << 2) |
+        (mSetupBoot.PerfPLimit << 4));
+    uint32_t pl1 = 0, pl2 = 0;
+    ResolvePowerLimits(&mSetupBoot, OVERRIDE_PL1_WATTS, OVERRIDE_PL2_WATTS, &pl1, &pl2);
+    uint32_t iccMax = SetupWord(mSetupBoot.IccMax);
+    if (pl1 > SETUP_POWER_LIMIT || pl2 > SETUP_POWER_LIMIT || iccMax > SETUP_ICC_LIMIT) return 0;
+    CompactVarU32(&writer, UvEffectiveVccin(&mSetupBoot));
+    CompactU8(&writer, setupFlags);
+    CompactU8(&writer, mSetupBoot.Tau);
+    CompactU8(&writer, mSetupBoot.Epb);
+    CompactU8(&writer, mSetupBoot.Workload);
+    CompactU8(&writer, policy);
+    CompactU8(&writer, mSetupBoot.Values.Reserved);
+    CompactU16(&writer, pl1);
+    CompactU16(&writer, pl2);
+    CompactU16(&writer, iccMax);
+    uint32_t exponent = topology != NULL && topology->Count != 0
+        ? (uint32_t)(ReadMsr(MSR_RAPL_POWER_UNIT) & 0xF) : 0;
+    CompactU8(&writer, exponent);
+    if (hasMemoryTimings) {
+        CompactU8(&writer, mMemoryTimingMask);
+        for (size_t i = 0; i < 8; ++i)
+            if ((mMemoryTimingMask & (1U << i)) != 0) CompactVarU32(&writer, mMemoryTimingValues[i]);
+    }
+
+    for (size_t i = 0; i < count && !writer.Failed; ++i) {
+        size_t index = topology->Order[i];
+        if (index >= MAX_SOCKETS) return 0;
+        const SOCKET *socket = &topology->Sockets[index];
+        if (!CompactStageValid(socket->Stage) || !CompactStageValid(socket->Apply) ||
+            !CompactStageValid(socket->Restore) || !CompactStageValid(socket->FivrStage) ||
+            (unsigned)socket->UvFailure > (unsigned)UvRejected ||
+            (unsigned)socket->FivrFailure > (unsigned)UvRejected ||
+            socket->UvFailureDomain > 3 || socket->UvChanged > 3 ||
+            socket->CoreCount > MAX_CORES || (socket->Processor >> 32) != 0 ||
+            socket->UvVccin > 0xFFFF) return 0;
+        uint8_t socketFlags1 = (uint8_t)((socket->ChecksRead ? 1 : 0) | (socket->Locked ? 2 : 0) |
+            (socket->UvBugFivr ? 4 : 0) | (socket->SvidAttempted ? 8 : 0) |
+            (socket->SvidResetRequested ? 16 : 0) | (socket->UvSaChanged ? 32 : 0) |
+            (socket->UvFivrChanged ? 64 : 0) | (socket->UvUncoreChanged ? 128 : 0));
+        uint8_t socketFlags2 = (uint8_t)((socket->Changed ? 1 : 0) | (socket->PowerChanged ? 2 : 0) |
+            (socket->IccChanged ? 4 : 0) | (socket->C1eChanged ? 8 : 0) |
+            (socket->PmA01Changed ? 16 : 0) | (socket->PmEpbChanged ? 32 : 0) |
+            (socket->UvChanged << 6));
+        CompactU8(&writer, socketFlags1);
+        CompactU8(&writer, socketFlags2);
+        CompactU8(&writer, (uint32_t)socket->Stage);
+        CompactU8(&writer, (uint32_t)socket->Apply);
+        CompactU8(&writer, (uint32_t)socket->Restore);
+        CompactU8(&writer, (uint32_t)socket->FivrStage);
+        CompactVarU32(&writer, socket->Package);
+        CompactVarU32(&writer, (uint32_t)socket->Processor);
+        CompactU8(&writer, socket->CoreCount);
+        CompactVarU32(&writer, socket->UvPackageId);
+        CompactU32(&writer, socket->Signature);
+        CompactU32(&writer, socket->Microcode);
+        CompactU8(&writer, socket->Ratio);
+        CompactI16(&writer, socket->UvRequested[0]);
+        CompactI16(&writer, socket->UvRequested[1]);
+        CompactI16(&writer, socket->UvSaRequested);
+        CompactI16(&writer, CompactOffsetTicks(socket->UvPrevious[0]));
+        CompactI16(&writer, CompactOffsetTicks(socket->UvPrevious[1]));
+        CompactI16(&writer, CompactOffsetTicks(socket->UvSaPrevious));
+        CompactU8(&writer, (uint32_t)socket->UvFailure);
+        CompactU8(&writer, socket->UvFailureDomain);
+        CompactU8(&writer, socket->UvFailureCommand);
+        CompactU8(&writer, socket->UvCompletion);
+        CompactU8(&writer, (uint32_t)socket->FivrFailure);
+        CompactU8(&writer, socket->FivrFailureCommand);
+        CompactU8(&writer, socket->FivrCompletion);
+        CompactU8(&writer, socket->FivrDetail);
+        CompactU16(&writer, socket->UvVccin);
+        CompactRapl(&writer, socket->RaplLimit);
+        if (socket->PowerChanged) {
+            CompactRapl(&writer, socket->PowerPrevious);
+            CompactRapl(&writer, socket->PowerTarget);
+        }
+        if (socket->UvUncoreChanged) {
+            CompactVarU64(&writer, socket->UvUncore);
+            CompactVarU64(&writer, socket->UvUncoreTarget);
+        }
+        if (socket->IccChanged) {
+            CompactVarU64(&writer, socket->IccPrevious);
+            CompactVarU64(&writer, socket->IccTarget);
+        } else if (iccMax != 0) {
+            CompactVarU64(&writer, socket->IccPrevious);
+        }
+        if (socket->UvFivrChanged)
+            for (size_t domain = 0; domain < 3; ++domain)
+                CompactU32(&writer, socket->UvFivrPrevious[domain]);
+        if (socket->C1eChanged) {
+            CompactU8(&writer, CompactC1eFlags(socket->C1ePrevious));
+            CompactU8(&writer, CompactC1eFlags(socket->C1eTarget));
+        }
+        if (socket->PmA01Changed) {
+            CompactVarU64(&writer, socket->PmA01Previous);
+            CompactVarU64(&writer, socket->PmA01Target);
+        }
+        if (socket->PmEpbChanged) CompactVarU64(&writer, socket->PmEpbPrevious);
+    }
+    if (writer.Failed) return 0;
+
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t prefix = sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1;
+    size_t full = writer.Length / 3 * 4;
+    size_t remainder = writer.Length % 3;
+    size_t encoded = full + (remainder == 0 ? 0 : remainder == 1 ? 2 : 3);
+    if (prefix + encoded >= size) return 0;
+    for (size_t i = 0; i < prefix; ++i) out[i] = DIAGNOSTIC_COMPACT_PREFIX[i];
+    size_t position = prefix;
+    for (size_t i = 0; i < writer.Length; i += 3) {
+        uint32_t first = writer.Data[i];
+        uint32_t second = i + 1 < writer.Length ? writer.Data[i + 1] : 0;
+        uint32_t third = i + 2 < writer.Length ? writer.Data[i + 2] : 0;
+        uint32_t triple = (first << 16) | (second << 8) | third;
+        out[position++] = alphabet[(triple >> 18) & 63];
+        out[position++] = alphabet[(triple >> 12) & 63];
+        if (i + 1 < writer.Length) out[position++] = alphabet[(triple >> 6) & 63];
+        if (i + 2 < writer.Length) out[position++] = alphabet[triple & 63];
+    }
+    if (position != prefix + encoded) return 0;
+    out[position] = 0;
+    return 1;
+}
+
 /* Boot diagnostics are published for the Windows application, which reads UEFI
  * variables through GetFirmwareEnvironmentVariable. The QR code is regenerated
- * from this text, so only the text is stored. */
+ * from this text, so only the text is stored; the compact payload is the
+ * canonical form and legacy verbose text remains a fail-safe fallback. */
 static const EFI_GUID mDiagGuid = {0x2F6A1D83, 0x4C57, 0x4E8B, {
     0xA9, 0x14, 0x7E, 0x62, 0x35, 0xD8, 0xB1, 0x90}};
 static const CHAR16 mDiagName[] = {'X', 'V', '3', 'B', 'o', 'o', 't', 'D', 'i', 'a', 'g', 0};
@@ -1075,6 +1413,17 @@ typedef struct {
 } BOOT_DIAGNOSTIC;
 
 #define BOOT_DIAGNOSTIC_MAGIC UINT32_C(0x44335856) /* "XV3D" */
+#define BOOT_DIAGNOSTIC_VERSION 2
+#define BOOT_DIAGNOSTIC_VERSION_LEGACY 1
+
+static int FormatDiagnosticPayload(const BOOT_RESULT *result, char *text, size_t size)
+{
+    if (RenderCompactDiagnostics(result, text, size)) return BOOT_DIAGNOSTIC_VERSION;
+    DIAGNOSTIC_OUTPUT output = {NULL, text, size, 0};
+    text[0] = 0;
+    RenderDiagnostics(result, &output);
+    return output.TextLength != 0 ? BOOT_DIAGNOSTIC_VERSION_LEGACY : 0;
+}
 
 static void PublishDiagnostics(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result)
 {
@@ -1082,14 +1431,15 @@ static void PublishDiagnostics(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *resu
     if (runtime == NULL || runtime->SetVariable == NULL) return;
     if (result->Topology == NULL && result->Error == NULL) return;
     static BOOT_DIAGNOSTIC record;
-    DIAGNOSTIC_OUTPUT output = {NULL, record.Text, sizeof(record.Text), 0};
+    int version = FormatDiagnosticPayload(result, record.Text, sizeof(record.Text));
+    if (version == 0) return;
     record.Magic = BOOT_DIAGNOSTIC_MAGIC;
-    record.Version = 1;
-    record.Text[0] = 0;
-    RenderDiagnostics(result, &output);
-    record.Length = (uint16_t)output.TextLength;
+    record.Version = (uint16_t)version;
+    size_t length = 0;
+    while (length < sizeof(record.Text) && record.Text[length] != 0) ++length;
+    record.Length = (uint16_t)length;
     runtime->SetVariable(mDiagName, &mDiagGuid, DIAG_ATTRIBUTES,
-        8 + output.TextLength, &record);
+        8 + length, &record);
 }
 
 #include "SetupMenu.h"
@@ -1120,9 +1470,7 @@ static void DrawDiagnosticQr(EFI_SYSTEM_TABLE *system, const BOOT_RESULT *result
     static char text[2048];
     static uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
     static uint8_t temp[qrcodegen_BUFFER_LEN_MAX];
-    DIAGNOSTIC_OUTPUT output = {NULL, text, sizeof(text), 0};
-    text[0] = 0;
-    RenderDiagnostics(result, &output);
+    if (FormatDiagnosticPayload(result, text, sizeof(text)) == 0) return;
     if (!EncodeQrText(text, qr, temp)) return;
     int size = qrcodegen_getSize(qr);
     EFI_BOOT_SERVICES *boot = system->BootServices;

@@ -434,6 +434,24 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
+    public void Previous054ImageRetainsNegativeProfileIncludingImagePowerLimits()
+    {
+        byte[] original = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousUnlock054", "XeonV3TurboUnlock.ffs"));
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(original, CancellationToken.None, out _));
+        UndervoltProfile profile = UndervoltProfile.Create([new(0, -60, -90, -20)]);
+        byte[] configured = UndervoltFfsProfile.Customize(original, profile, false, 0,
+            CancellationToken.None, null, 0, 0, new TurboPowerLimits(160, 195));
+
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(configured, CancellationToken.None, out var decoded));
+        Assert.AreEqual(profile, decoded);
+        string? marker = TurboBoostUnlockImageUpdater.RecognizeProfile(configured, CancellationToken.None);
+        Assert.IsNotNull(marker);
+        StringAssert.Contains(marker, "UVCFG:1:0:");
+        StringAssert.Contains(marker, ":A0:C3");
+    }
+
+    [TestMethod]
     public void EmbeddedCurrentUnlockRoundTripsMixedSignedOffsets()
     {
         byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;

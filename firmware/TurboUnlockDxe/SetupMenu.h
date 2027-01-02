@@ -350,6 +350,8 @@ static void SetupFormatMemoryTimings(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVIC
     const HII_POLICY *policies, size_t first, size_t count)
 {
     mMemoryTimings[0] = 0;
+    mMemoryTimingMask = 0;
+    for (size_t i = 0; i < TimingCount; ++i) mMemoryTimingValues[i] = 0;
     const HII_POLICY *location = NULL;
     for (size_t i = first; i < first + count; ++i)
         if (policies[i].Found) { location = &policies[i]; break; }
@@ -371,6 +373,8 @@ static void SetupFormatMemoryTimings(EFI_BOOT_SERVICES *boot, EFI_RUNTIME_SERVIC
             for (size_t b = 0; b < policy->Width; ++b)
                 value |= (uint32_t)data[policy->Offset + b] << (8 * b);
             if (value == 0) continue;
+            mMemoryTimingMask |= (uint8_t)(1U << i);
+            mMemoryTimingValues[i] = value;
             if (out != mMemoryTimings + sizeof(prefix) - 1) *out++ = ' ';
             for (const char *label = mTimingLabels[i]; *label != 0; ++label) *out++ = *label;
             *out++ = '=';

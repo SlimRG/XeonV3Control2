@@ -102,7 +102,7 @@ public sealed class TurboCheckDriverTests
                 driver.FileGuid == TurboBoostUnlockImageUpdater.FileGuid);
             Assert.AreEqual(UnlockResourceSha256("XeonV3TurboUnlock.ffs"), module.Sha256);
             Assert.AreEqual("SlimRG TurboBoost Unlock", module.Name);
-            Assert.AreEqual("0.54", module.Version);
+            Assert.AreEqual("0.55", module.Version);
             UefiDriverInfo check = unlocked.UefiDrivers.Drivers.Single(driver =>
                 driver.FileGuid == TurboCheckDriverImageUpdater.FileGuid);
             Assert.AreEqual(check.VolumeOffset, module.VolumeOffset);
