@@ -379,7 +379,7 @@ static int SelectOffsets(RESUME_SOCKET *cpu, const SETUP_SETTINGS *settings)
         }
         // SA is programmed exactly like Core/Cache: read back, write, verify.
         cpu->SaRequested = (int32_t)match->Reserved;
-        if (cpu->SaRequested < -SETUP_SA_LIMIT || cpu->SaRequested > 0) return 0;
+        if (!UvValid(cpu->SaRequested, 2)) return 0;
     }
     if (values->Undervolt == UvAll) offsets = values->All;
     else if (values->Undervolt == UvPerSocket)

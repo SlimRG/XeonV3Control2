@@ -84,13 +84,7 @@ public sealed record UndervoltCheckpoint(UndervoltStage Stage, int Coordinate, U
         profile.Enabled && profile.IsValid && !profile.AppliesToAllPackages && (version == CurrentSearchVersion ||
             version == 0 && Enumerable.Range(0, profile.Count).All(i => profile.Entry(i).SaMv == 0));
 
-    public static int Limit(int domain) => domain switch
-    {
-        0 => -120,
-        1 => -150,
-        2 => UndervoltPackage.MinimumSaMv,
-        _ => throw new ArgumentOutOfRangeException(nameof(domain))
-    };
+    public static int Limit(int domain) => UndervoltPackage.MinimumOffset(domain);
     public static UndervoltProfile Guard(UndervoltProfile last, int coordinate)
     {
         if (!last.Enabled || !last.IsValid || coordinate < 0 || coordinate >= last.Count * UndervoltPackage.DomainCount)
