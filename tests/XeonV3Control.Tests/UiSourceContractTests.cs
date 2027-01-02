@@ -1517,4 +1517,31 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(app, "SolidBackgroundFillColorTertiaryBrush");
         StringAssert.Contains(app, "ControlStrokeColorDefaultBrush");
     }
+
+    [TestMethod]
+    public void ManualUndervoltUsesSignedBoundedInputs()
+    {
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboBoostUndervoltView.cs"));
+        StringAssert.Contains(view, "ManualOffsetBox(text[\"UndervoltManualCore\"], 0, manualCore)");
+        StringAssert.Contains(view, "ManualOffsetBox(text[\"UndervoltManualCache\"], 1, manualCache)");
+        StringAssert.Contains(view, "ManualOffsetBox(text[\"UndervoltManualSa\"], 2, manualSa)");
+        StringAssert.Contains(view, "Minimum = UndervoltPackage.MinimumOffset(domain)");
+        StringAssert.Contains(view, "Maximum = UndervoltPackage.MaximumOffset(domain)");
+        StringAssert.Contains(view, "ManualOffsetValue(coreBox, 0) is not int core");
+        StringAssert.Contains(view, "ManualOffsetValue(cacheBox, 1) is not int cache");
+        StringAssert.Contains(view, "ManualOffsetValue(saBox, 2) is not int sa");
+        StringAssert.Contains(view, "double.IsFinite(value)");
+        StringAssert.Contains(view, "text[\"UndervoltOffsetOutOfRange\"]");
+        foreach (string culture in LocalizationCatalog.SupportedCultures)
+        {
+            string localization = File.ReadAllText(RepositoryTestFiles.Find(
+                "src", "XeonV3Control.Core", "Localization", culture + ".json"));
+            StringAssert.Contains(localization, "\"UndervoltOffsetOutOfRange\"");
+            StringAssert.Contains(localization, "\"UndervoltManualHint\"");
+            StringAssert.Contains(localization, "+120");
+            StringAssert.Contains(localization, "+150");
+            StringAssert.Contains(localization, "+60");
+        }
+    }
 }

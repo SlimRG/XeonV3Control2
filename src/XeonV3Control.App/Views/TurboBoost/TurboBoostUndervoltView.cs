@@ -147,8 +147,8 @@ public sealed partial class MainWindow
         StackPanel offsets = Card(settings, text["UndervoltOffsetCardTitle"]);
         offsets.Children.Add(Label(text["UndervoltManualHint"]));
         SetHelpTooltip((TextBlock)offsets.Children[0], text["TurboBoostUndervoltHelp"]);
-        NumberBox coreBox = ManualOffsetBox(text["UndervoltManualCore"], -120, manualCore);
-        NumberBox cacheBox = ManualOffsetBox(text["UndervoltManualCache"], -150, manualCache);
+        NumberBox coreBox = ManualOffsetBox(text["UndervoltManualCore"], 0, manualCore);
+        NumberBox cacheBox = ManualOffsetBox(text["UndervoltManualCache"], 1, manualCache);
         coreBox.ValueChanged += (_, e) =>
         {
             manualOffsetsChanged = true;
@@ -159,7 +159,7 @@ public sealed partial class MainWindow
             manualOffsetsChanged = true;
             manualCache = ManualValue(e.NewValue);
         };
-        NumberBox saBox = ManualOffsetBox(text["UndervoltManualSa"], -60, manualSa);
+        NumberBox saBox = ManualOffsetBox(text["UndervoltManualSa"], 2, manualSa);
         saBox.ValueChanged += (_, e) =>
         {
             manualOffsetsChanged = true;
@@ -199,7 +199,13 @@ public sealed partial class MainWindow
         {
             if (writeBlockedReason is not null || operation is not null ||
                 !ReferenceEquals(activeImage, image)) return;
-            int core = (int)manualCore, cache = (int)manualCache, sa = (int)manualSa;
+            if (ManualOffsetValue(coreBox, 0) is not int core ||
+                ManualOffsetValue(cacheBox, 1) is not int cache ||
+                ManualOffsetValue(saBox, 2) is not int sa)
+            {
+                SetNotice(TurboBoostNoticeBar, text["Error"], text["UndervoltOffsetOutOfRange"], InfoBarSeverity.Error);
+                return;
+            }
             if (manualPowerCut && (!await ConfirmUndervolt(text["UndervoltManualWrite"], text["UndervoltPowerCutWarning"]) ||
                 operation is not null || !ReferenceEquals(activeImage, image))) return;
             UndervoltProfile? existing = TurboBoostUnlockImageUpdater.InstalledUndervolt(image);
@@ -221,13 +227,19 @@ public sealed partial class MainWindow
 
     private static int ManualValue(double value) => double.IsNaN(value) ? 0 : (int)Math.Round(value);
 
-    private static NumberBox ManualOffsetBox(string header, int minimum, double value) => new()
+    private static int? ManualOffsetValue(NumberBox box, int domain) =>
+        box.Value is { } value && double.IsFinite(value) && value == Math.Truncate(value) &&
+        value >= UndervoltPackage.MinimumOffset(domain) && value <= UndervoltPackage.MaximumOffset(domain)
+            ? (int)value : null;
+
+    private static NumberBox ManualOffsetBox(string header, int domain, double value) => new()
     {
         Header = header,
-        Minimum = minimum,
-        Maximum = 0,
+        Minimum = UndervoltPackage.MinimumOffset(domain),
+        Maximum = UndervoltPackage.MaximumOffset(domain),
         Value = value,
         SmallChange = UndervoltCheckpoint.StepMv,
+        LargeChange = UndervoltCheckpoint.StepMv * 2,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
 

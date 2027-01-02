@@ -48,19 +48,74 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
+    public void PositiveAndNegativeOffsetsRoundTripAndOldFormatStaysReadable()
+    {
+        var profile = UndervoltProfile.Create([
+            new UndervoltPackage(1, 60, -40, 20),
+            new UndervoltPackage(3, -120, 150, -60),
+            new UndervoltPackage(5, 0, 0, 0)
+        ]);
+        Assert.IsTrue(profile.IsValid);
+        byte[] bytes = profile.ToBytes();
+        Assert.AreEqual(68, bytes.Length);
+        // The layout is unchanged: four int32 fields per package including SA.
+        Assert.AreEqual(60, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)));
+        Assert.AreEqual(-40, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12)));
+        Assert.AreEqual(20, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16)));
+        Assert.IsTrue(UndervoltProfile.TryParse(bytes, out UndervoltProfile decoded));
+        Assert.AreEqual(profile, decoded);
+
+        UndervoltProfile manual = UndervoltProfile.CreateManual(null, 40, -60, 20);
+        Assert.IsTrue(manual.AppliesToAllPackages);
+        Assert.AreEqual(new UndervoltPackage(uint.MaxValue, 40, -60, 20), manual.P0);
+        Assert.IsTrue(UndervoltProfile.TryParse(manual.ToBytes(), out UndervoltProfile manualDecoded));
+        Assert.AreEqual(manual, manualDecoded);
+
+        byte[] oldNegative = UndervoltProfile.Create([new(0, -40, -60, -20)]).ToBytes();
+        Assert.IsTrue(UndervoltProfile.TryParse(oldNegative, out UndervoltProfile oldDecoded));
+        Assert.AreEqual(new UndervoltPackage(0, -40, -60, -20), oldDecoded.P0);
+    }
+
+    [TestMethod]
     public void InvalidProfilesCannotBeEncoded()
     {
         var profile = UndervoltProfile.Create([new(3, -20, -40), new(7, -30, -60)]);
         Assert.IsFalse((profile with { Count = 5 }).IsValid);
-        Assert.IsFalse(profile.WithOffset(1, 2, -65).IsValid); // SA is limited to -60
-        Assert.IsFalse(profile.WithOffset(0, 0, 5).IsValid);
+        foreach ((int domain, int invalid, int minimum, int maximum) in new[]
+        {
+            (0, -121, -120, 120), (0, 121, -120, 120),
+            (1, -151, -150, 150), (1, 151, -150, 150),
+            (2, -61, -60, 60), (2, 61, -60, 60)
+        })
+        {
+            Assert.AreEqual(minimum, UndervoltPackage.MinimumOffset(domain));
+            Assert.AreEqual(maximum, UndervoltPackage.MaximumOffset(domain));
+            Assert.IsTrue(UndervoltPackage.IsValidOffset(domain, minimum));
+            Assert.IsTrue(UndervoltPackage.IsValidOffset(domain, maximum));
+            Assert.IsTrue(UndervoltPackage.IsValidOffset(domain, 0));
+            Assert.IsFalse(UndervoltPackage.IsValidOffset(domain, invalid));
+            Assert.IsTrue(profile.WithOffset(0, domain, minimum).IsValid);
+            Assert.IsTrue(profile.WithOffset(0, domain, maximum).IsValid);
+            Assert.IsFalse(profile.WithOffset(0, domain, invalid).IsValid);
+        }
         Assert.IsFalse(profile.WithEntry(1, profile.P1 with { Id = 3 }).IsValid);
         Assert.IsFalse((profile with { Count = 1 }).IsValid);
         byte[] bytes = profile.ToBytes();
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -25);
         Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var withSa));
         Assert.AreEqual(-25, withSa.Entry(0).SaMv);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), 25);
+        Assert.IsTrue(UndervoltProfile.TryParse(bytes, out var withPositiveSa));
+        Assert.AreEqual(25, withPositiveSa.Entry(0).SaMv);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), -61);
+        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), 61);
+        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8), 121);
+        Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8), 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(12), -151);
         Assert.IsFalse(UndervoltProfile.TryParse(bytes, out _));
     }
 
@@ -68,12 +123,17 @@ public sealed class UndervoltProfileTests
     public void OffsetEncodingUsesSignedElevenBitField()
     {
         Assert.AreEqual(0xFD800000u, UndervoltProfile.EncodeOffset(-20));
-        for (int mv = -150; mv <= 0; mv++)
+        Assert.AreEqual(0x02800000u, UndervoltProfile.EncodeOffset(20));
+        Assert.AreEqual(0x00200000u, UndervoltProfile.EncodeOffset(1));
+        Assert.AreEqual(0xFFE00000u, UndervoltProfile.EncodeOffset(-1));
+        for (int mv = -150; mv <= 150; mv++)
         {
             uint payload = UndervoltProfile.EncodeOffset(mv);
             Assert.AreEqual(0u, payload & ~UndervoltProfile.OffsetMask);
-            Assert.IsTrue(Math.Abs(UndervoltProfile.DecodeOffset(payload) - mv) < 0.5);
+            Assert.IsTrue(Math.Abs(UndervoltProfile.DecodeOffset(payload) - mv) < 0.5, mv.ToString());
         }
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => UndervoltProfile.EncodeOffset(-151));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => UndervoltProfile.EncodeOffset(151));
     }
 
     [TestMethod]
@@ -255,6 +315,52 @@ public sealed class UndervoltProfileTests
     }
 
     [TestMethod]
+    public async Task SignedOffsetsSurviveWorkspaceSaveReopenAndS3Synchronization()
+    {
+        byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find(
+            "tests", "ReferenceBios", "X9F8P012_F8D_PLUS_CURRENT.bin"));
+        byte[] prepared = TurboBoostSetupImageUpdater.Apply(source,
+            TurboBoostSetupImageUpdater.Plan(source, BiosImageLoader.Analyze(source)));
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("turbo-signed-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "input.bin");
+            await File.WriteAllBytesAsync(input, prepared);
+            var profile = UndervoltProfile.CreateManual(null, 60, -30, 45);
+            string positivePath = Path.Combine(temp.FullName, "positive.bin");
+            BiosImage positive = await TurboBoostUnlockImageUpdater.InstallFileAsync(input, positivePath,
+                BiosImageLoader.Analyze(prepared).Sha256, profile);
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(positive));
+            Assert.AreEqual(TurboS3ResumeState.Available, positive.TurboS3Resume);
+
+            string installedPath = Path.Combine(temp.FullName, "installed.bin");
+            BiosImage installed = await TurboS3ResumeImageUpdater.SetEnabledFileAsync(
+                positivePath, installedPath, positive.Sha256, true);
+            Assert.AreEqual(TurboS3ResumeState.Installed, installed.TurboS3Resume);
+            byte[] reopenedBytes = await BiosImageLoader.ReadVerifiedBytesAsync(installed);
+            BiosImage reopened = BiosImageLoader.Analyze(reopenedBytes, installedPath);
+            Assert.AreEqual(profile, TurboBoostUnlockImageUpdater.InstalledUndervolt(reopened));
+            Assert.AreEqual(TurboS3ResumeState.Installed, reopened.TurboS3Resume);
+
+            var bounds = UndervoltProfile.CreateManual(profile, 120, 150, 60);
+            string boundsPath = Path.Combine(temp.FullName, "bounds.bin");
+            BiosImage bounded = await TurboBoostUnlockImageUpdater.InstallFileAsync(installedPath, boundsPath,
+                installed.Sha256, bounds);
+            Assert.AreEqual(bounds, TurboBoostUnlockImageUpdater.InstalledUndervolt(bounded));
+            Assert.AreEqual(TurboS3ResumeState.Installed, bounded.TurboS3Resume);
+
+            var invalid = bounds with { P0 = bounds.P0 with { CoreMv = 121 } };
+            await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() =>
+                TurboBoostUnlockImageUpdater.InstallFileAsync(boundsPath, Path.Combine(temp.FullName, "invalid.bin"),
+                    bounded.Sha256, invalid));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task DisplayAndPerCpuSettingsSurviveBiosEdits()
     {
         byte[] source = await File.ReadAllBytesAsync(RepositoryTestFiles.Find("tests", "8DPV11.bin"));
@@ -308,5 +414,35 @@ public sealed class UndervoltProfileTests
         Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(configured, CancellationToken.None, out var decoded));
         Assert.AreEqual(profile, decoded);
         Assert.IsNotNull(TurboBoostUnlockImageUpdater.RecognizeProfile(configured, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public void Previous053ImageRetainsNegativeProfileIncludingImagePowerLimits()
+    {
+        byte[] original = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousUnlock053", "XeonV3TurboUnlock.ffs"));
+        UndervoltProfile profile = UndervoltProfile.Create([new(0, -60, -90, -20)]);
+        byte[] configured = UndervoltFfsProfile.Customize(original, profile, false, 0,
+            CancellationToken.None, null, 0, 0, new TurboPowerLimits(160, 195));
+
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognizePreviousFingerprint(configured, CancellationToken.None, out var decoded));
+        Assert.AreEqual(profile, decoded);
+        string? marker = TurboBoostUnlockImageUpdater.RecognizeProfile(configured, CancellationToken.None);
+        Assert.IsNotNull(marker);
+        StringAssert.Contains(marker, "UVCFG:1:0:");
+        StringAssert.Contains(marker, ":A0:C3");
+    }
+
+    [TestMethod]
+    public void EmbeddedCurrentUnlockRoundTripsMixedSignedOffsets()
+    {
+        byte[] template = TurboBoostUnlockImageUpdater.Driver.TemplateBytes;
+        var profile = UndervoltProfile.Create([new(1, 120, -150, 60), new(7, -40, 25, -15), new(11, 0, 0, 0)]);
+        byte[] custom = UndervoltFfsProfile.Customize(template, profile, default);
+        Assert.IsTrue(UndervoltFfsProfile.TryRecognize(custom, template, default, out var decoded));
+        Assert.AreEqual(profile, decoded);
+        string? marker = TurboBoostUnlockImageUpdater.RecognizeProfile(custom, default);
+        Assert.IsNotNull(marker);
+        StringAssert.Contains(marker, Convert.ToHexString(profile.ToBytes()));
     }
 }

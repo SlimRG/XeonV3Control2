@@ -176,11 +176,18 @@ static const uint32_t mUvDomains[UV_DOMAIN_COUNT] = {0, 2};
 
 static int UvValid(int32_t mv, size_t domain)
 {
-    return mv <= 0 && mv >= (domain == 0 ? -SETUP_CORE_LIMIT : -SETUP_CACHE_LIMIT);
+    int32_t limit;
+    if (domain == 0) limit = SETUP_CORE_LIMIT;
+    else if (domain == 1) limit = SETUP_CACHE_LIMIT;
+    else if (domain == 2) limit = SETUP_SA_LIMIT;
+    else return 0;
+    return mv >= -limit && mv <= limit;
 }
 static uint32_t UvEncode(int32_t mv)
 {
-    return ((uint32_t)(-((-mv * 1024 + 500) / 1000)) & 0x7FFU) << 21;
+    /* Round the signed 1/1024 V offset away from zero at half a millivolt. */
+    int32_t ticks = (mv * 1024 + (mv >= 0 ? 500 : -500)) / 1000;
+    return ((uint32_t)ticks & 0x7FFU) << 21;
 }
 static UV_COMMAND_STATUS UvExchange(uint32_t domain, uint32_t command, uint32_t payload,
     uint32_t *result, uint8_t *completion)

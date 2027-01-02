@@ -50,9 +50,10 @@ public static class TurboBoostUnlockImageUpdater
             return ProfileMarker(new(true, true, current, currentCut, currentVccin, display,
                 policy.TStates, policy.PowerTechnology, powerLimits));
         if (UndervoltFfsProfile.TryRecognizePreviousFingerprint(ffs, token, out UndervoltProfile previous,
-                out bool cut, out uint setpoint, out TurboBootAppearance previousDisplay, out var previousPolicy))
+                out bool cut, out uint setpoint, out TurboBootAppearance previousDisplay, out var previousPolicy,
+                out TurboPowerLimits previousPowerLimits))
             return ProfileMarker(new(true, false, previous, cut, setpoint, previousDisplay,
-                previousPolicy.TStates, previousPolicy.PowerTechnology));
+                previousPolicy.TStates, previousPolicy.PowerTechnology, previousPowerLimits));
 
         for (int generation = 0; generation < PreviousProfileTemplates.Length; generation++)
         {

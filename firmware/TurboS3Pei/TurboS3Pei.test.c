@@ -428,10 +428,51 @@ static void TestSystemAgent(void)
     }
 }
 
+static void TestSignedOffsets(void)
+{
+    assert(UvValid(120, 0) && UvValid(-120, 0) && !UvValid(121, 0) && !UvValid(-121, 0));
+    assert(UvValid(150, 1) && UvValid(-150, 1) && !UvValid(151, 1) && !UvValid(-151, 1));
+    assert(UvValid(60, 2) && UvValid(-60, 2) && !UvValid(61, 2) && !UvValid(-61, 2));
+    assert(UvEncode(20) == UINT32_C(0x02800000));
+    assert(UvEncode(-20) == UINT32_C(0xFD800000));
+
+    Init(2);
+    mProfile.Count = 1;
+    mProfile.Entries[0] = (UV_ENTRY){UV_ALL_PACKAGES, {25, 0}, (uint32_t)15};
+    Resume();
+    ExpectStage(S3DiagDone, 0, 0);
+    for (size_t i = 0; i < test.Count; ++i) {
+        assert(test.Values[i][0] == (UvEncode(25) | 0x135));
+        assert(test.Values[i][1] == 0);
+        assert(test.SaValue[i] == UvEncode(15));
+    }
+
+    Init(2);
+    mProfile.Entries[0] = (UV_ENTRY){test.Id[0], {-40, 150}, (uint32_t)-60};
+    mProfile.Entries[1] = (UV_ENTRY){test.Id[1], {120, -150}, (uint32_t)60};
+    Resume();
+    ExpectStage(S3DiagDone, 0, 0);
+    assert(test.Values[0][0] == (UvEncode(-40) | 0x135) && test.Values[0][1] == UvEncode(150));
+    assert(test.Values[1][0] == (UvEncode(120) | 0x135) && test.Values[1][1] == UvEncode(-150));
+    assert(test.SaValue[0] == UvEncode(-60) && test.SaValue[1] == UvEncode(60));
+
+    static const struct { size_t Domain; int32_t Value; int32_t Sa; } invalid[] = {
+        {0, 121, 0}, {1, 151, 0}, {0, 0, 61},
+        {0, -121, 0}, {1, -151, 0}, {0, 0, -61},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        Init(2);
+        mProfile.Entries[1].Mv[invalid[i].Domain] = invalid[i].Value;
+        mProfile.Entries[1].Reserved = (uint32_t)invalid[i].Sa;
+        ExpectSkipped();
+    }
+}
+
 int main(void)
 {
     TestSavedPowerLimits();
     TestSystemAgent();
+    TestSignedOffsets();
     for (size_t count = 1; count <= 4; count *= 2) {
         Init(count);
         test.VariableStatus = EFI_NOT_FOUND;

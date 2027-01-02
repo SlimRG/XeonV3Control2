@@ -175,6 +175,25 @@ public sealed class TurboS3ResumeImageUpdaterTests
     }
 
     [TestMethod]
+    [DataRow("XeonV3TurboS3Pei.ffs", false)]
+    [DataRow("XeonV3TurboS3PeiReloc.ffs", true)]
+    public void RecognizesPrevious053S3PeimTemplatesAfterRebuild(string file, bool relocated)
+    {
+        byte[] template = File.ReadAllBytes(RepositoryTestFiles.Find(
+            "tests", "TurboUnlock", "PreviousUnlock053", file));
+        var profile = UndervoltProfile.Create([new UndervoltPackage(0, -40, -30, 15)]);
+        byte[] customized = template.ToArray();
+        int marker = customized.AsSpan().IndexOf("SLIMRG_S3_UV01\0\0"u8);
+        Assert.IsTrue(marker > 0);
+        profile.ToBytes().CopyTo(customized, marker + 16);
+        Assert.IsTrue(UefiFfsChecksum.TryRecalculate(customized, 24));
+        Assert.AreEqual(relocated,
+            TurboS3ResumeImageUpdater.MatchesPreviousRelocatedPeim(customized, profile));
+        Assert.AreEqual(!relocated,
+            TurboS3ResumeImageUpdater.MatchesPreviousPeim(customized, profile));
+    }
+
+    [TestMethod]
     public void RecognizesPreviousHeadUnlockDxeFingerprint()
     {
         byte[] unlock = File.ReadAllBytes(RepositoryTestFiles.Find(
@@ -189,6 +208,8 @@ public sealed class TurboS3ResumeImageUpdaterTests
     [DataRow("PreviousS3", "XeonV3TurboUnlock.33622.ffs", "XeonV3TurboS3PeiReloc.6504.ffs", true, false)]
     [DataRow("PowerLimits052", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3Pei.ffs", false, true)]
     [DataRow("PowerLimits052", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3PeiReloc.ffs", true, true)]
+    [DataRow("PreviousUnlock053", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3Pei.ffs", false, true)]
+    [DataRow("PreviousUnlock053", "XeonV3TurboUnlock.ffs", "XeonV3TurboS3PeiReloc.ffs", true, true)]
     public async Task PreviousHeadDxeAndS3PeimUpgradeTogether(
         string fixture, string dxeFile, string peiFile, bool relocated, bool editPower)
     {

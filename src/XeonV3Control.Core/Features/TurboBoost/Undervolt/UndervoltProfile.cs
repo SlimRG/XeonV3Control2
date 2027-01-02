@@ -9,9 +9,30 @@ public readonly record struct UndervoltPackage(uint Id, int CoreMv, int CacheMv,
     public const int DomainCount = 3;
     [JsonIgnore]
     public bool HasOffsets => CoreMv != 0 || CacheMv != 0 || SaMv != 0;
+    public const int MinimumCoreMv = -120;
+    public const int MaximumCoreMv = 120;
+    public const int MinimumCacheMv = -150;
+    public const int MaximumCacheMv = 150;
     public const int MinimumSaMv = -60;
-    public bool IsValid => CoreMv is >= -120 and <= 0 && CacheMv is >= -150 and <= 0 &&
-        SaMv is >= MinimumSaMv and <= 0;
+    public const int MaximumSaMv = 60;
+    public static int MinimumOffset(int domain) => domain switch
+    {
+        0 => MinimumCoreMv, 1 => MinimumCacheMv, 2 => MinimumSaMv, _ => throw new ArgumentOutOfRangeException(nameof(domain))
+    };
+    public static int MaximumOffset(int domain) => domain switch
+    {
+        0 => MaximumCoreMv, 1 => MaximumCacheMv, 2 => MaximumSaMv, _ => throw new ArgumentOutOfRangeException(nameof(domain))
+    };
+    public static bool IsValidOffset(int domain, int mv) => domain switch
+    {
+        0 => mv is >= MinimumCoreMv and <= MaximumCoreMv,
+        1 => mv is >= MinimumCacheMv and <= MaximumCacheMv,
+        2 => mv is >= MinimumSaMv and <= MaximumSaMv,
+        _ => throw new ArgumentOutOfRangeException(nameof(domain))
+    };
+    public bool IsValid => CoreMv is >= MinimumCoreMv and <= MaximumCoreMv &&
+        CacheMv is >= MinimumCacheMv and <= MaximumCacheMv &&
+        SaMv is >= MinimumSaMv and <= MaximumSaMv;
     public int Offset(int domain) => domain switch { 0 => CoreMv, 1 => CacheMv, 2 => SaMv, _ => throw new ArgumentOutOfRangeException(nameof(domain)) };
     public UndervoltPackage WithOffset(int domain, int mv) => domain switch
     {
@@ -97,20 +118,21 @@ public readonly record struct UndervoltProfile(int Count, UndervoltPackage P0, U
         for (int i = 0; i < 4; i++)
         {
             var s = bytes[(4+i*16)..];
-            int reserved = BinaryPrimitives.ReadInt32LittleEndian(s[12..]);
-            // SA offset: -60..0 (0 = leave unchanged).
-            if (reserved is < UndervoltPackage.MinimumSaMv or > 0) return false;
+            int sa = BinaryPrimitives.ReadInt32LittleEndian(s[12..]);
+            // SA offset: -60..+60 mV (0 = leave unchanged).
+            if (!UndervoltPackage.IsValidOffset(2, sa)) return false;
             p = p.WithEntry(i, new(BinaryPrimitives.ReadUInt32LittleEndian(s), BinaryPrimitives.ReadInt32LittleEndian(s[4..]),
-                BinaryPrimitives.ReadInt32LittleEndian(s[8..]), reserved));
+                BinaryPrimitives.ReadInt32LittleEndian(s[8..]), sa));
         }
         if (!p.IsValid) return false;
         profile = p; return true;
     }
     public static uint EncodeOffset(int mv)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(mv, -150);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(mv, 0);
-        return ((uint)(-((-mv * 1024 + 500) / 1000)) & 0x7FFu) << 21;
+        ArgumentOutOfRangeException.ThrowIfLessThan(mv, UndervoltPackage.MinimumCacheMv);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(mv, UndervoltPackage.MaximumCacheMv);
+        int ticks = (mv * 1024 + (mv >= 0 ? 500 : -500)) / 1000;
+        return ((uint)ticks & 0x7FFu) << 21;
     }
     public static double DecodeOffset(uint payload)
     {
@@ -331,10 +353,17 @@ internal static class UndervoltFfsProfile
 
     internal static bool TryRecognizePreviousFingerprint(ReadOnlySpan<byte> ffs, CancellationToken token,
         out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
-        out (byte TStates, byte PowerTechnology) policy)
+        out (byte TStates, byte PowerTechnology) policy) =>
+        TryRecognizePreviousFingerprint(ffs, token, out profile, out powerCut, out vccin, out appearance,
+            out policy, out _);
+
+    internal static bool TryRecognizePreviousFingerprint(ReadOnlySpan<byte> ffs, CancellationToken token,
+        out UndervoltProfile profile, out bool powerCut, out uint vccin, out TurboBootAppearance appearance,
+        out (byte TStates, byte PowerTechnology) policy, out TurboPowerLimits powerLimits)
     {
         policy = default;
         profile = default;
+        powerLimits = default;
         powerCut = false;
         vccin = 0;
         appearance = TurboBootAppearance.Default;
@@ -350,6 +379,10 @@ internal static class UndervoltFfsProfile
         if (displayOffset >= 0 && !NormalizeAppearance(expanded, displayOffset, out appearance)) return false;
         int policyOffset = PolicyOffset(expanded);
         if (policyOffset >= 0 && !NormalizePolicy(expanded, policyOffset, out policy)) return false;
+        // 0.53 carries optional image power limits in the same driver. Normalize the
+        // marker for fingerprinting and return its values for upgrade preservation.
+        if (TurboPowerLimitsProfile.TryRead(expanded, out int powerOffset, out powerLimits))
+            expanded.AsSpan(powerOffset, sizeof(uint)).Clear();
 
         // Repacking changes the lengths, header checksum and potentially the erase polarity.
         byte[] header = ffs[..(guidedOffset + dataOffset)].ToArray();
@@ -381,7 +414,8 @@ internal static class UndervoltFfsProfile
                   "C16379FDEA9C2BAA2AFA4F7BD4CE54C50E62B62C658054C1498867B2B4B894BC" or // 0.49
                   "E91CE75D2F6F370C5924FF838AB3B2B6D26A5DA752024B4CFAF43E4191214F01" or // 0.50
                   "9016B95EA3AAEF0D4489C2D68216ECA95DA537CBFE9A164000DA22D304369D3C" or // 0.51
-                  "B975078128C6077BF3ACB2D9A2A859D255D9CBD2FB99056270BD6760E60EE5ED")) // 0.52
+                  "B975078128C6077BF3ACB2D9A2A859D255D9CBD2FB99056270BD6760E60EE5ED" or // 0.52
+                  "B680DA3608373FDA3EAE8E0DDCB8E252A6E70EC9FE58C5DF4850509FC20715B2")) // 0.53
         {
             // Retired three-byte policy builds can be identified for replacement/removal only.
             // The third byte must never be normalized in the current two-byte policy.

@@ -50,7 +50,7 @@ static int UvProbe(SOCKET *socket)
         const volatile UV_ENTRY *entry = UvFindEntry(mUvConfig.Entries, mUvConfig.Count, socket->UvPackageId);
         if (!entry) return 0;
         int32_t sa = (int32_t)entry->Reserved;
-        if (sa < -SETUP_SA_LIMIT || sa > 0) return 0;
+        if (!UvValid(sa, 2)) return 0;
         socket->UvSaRequested = sa;
         for (size_t d = 0; d < UV_DOMAIN_COUNT; ++d) {
             int32_t mv = entry->Mv[d];

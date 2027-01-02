@@ -4,6 +4,7 @@
 #include "SetupProtocol.h"
 #define SETUP_SOCKET_LIMIT 4
 #define SETUP_ATTRIBUTES (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS)
+/* Maximum magnitude for profile offsets and positive Setup reductions. */
 #define SETUP_CORE_LIMIT 120
 #define SETUP_CACHE_LIMIT 150
 #define SETUP_SA_LIMIT 60

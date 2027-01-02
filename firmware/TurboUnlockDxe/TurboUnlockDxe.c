@@ -715,6 +715,17 @@ static CHAR16 *AppendNumber(CHAR16 *line, uint32_t value)
     return line;
 }
 
+static CHAR16 *AppendSignedOffset(CHAR16 *line, int32_t mv)
+{
+    if (mv < 0) {
+        *line++ = '-';
+        mv = -mv;
+    } else if (mv > 0) {
+        *line++ = '+';
+    }
+    return AppendNumber(line, (uint32_t)mv);
+}
+
 /* RAPL watts: raw field scaled by 2^-exponent, printed with one decimal. */
 static CHAR16 *AppendWatts(CHAR16 *line, uint64_t raw, uint32_t exponent)
 {
@@ -951,13 +962,12 @@ static void RenderDiagnostics(const BOOT_RESULT *result, DIAGNOSTIC_OUTPUT *outp
                 out = AppendNumber(out, (uint32_t)i);
                 out = Append(out, " ");
             }
-            /* The validated configuration contains only zero or negative offsets. */
-            out = AppendNumber(out, (uint32_t)-socket->UvRequested[0]);
+            out = AppendSignedOffset(out, socket->UvRequested[0]);
             *out++ = '/';
-            out = AppendNumber(out, (uint32_t)-socket->UvRequested[1]);
+            out = AppendSignedOffset(out, socket->UvRequested[1]);
             if (socket->UvSaRequested) {
                 *out++ = '/';
-                out = AppendNumber(out, (uint32_t)-socket->UvSaRequested);
+                out = AppendSignedOffset(out, socket->UvSaRequested);
             }
         }
         *Append(out, "\r\n") = 0;

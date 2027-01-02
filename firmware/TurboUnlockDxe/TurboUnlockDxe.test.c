@@ -958,7 +958,7 @@ static void TestSetup(void)
     savedSettings.Values.Socket[0][0] = 60;
     savedSettings.Values.Socket[1][1] = 35;
     Boot(1);
-    assert(row == 9 && stall == 0 && strcmp(output[7], "Undervolt: CPU0 0/35 | CPU1 60/0") == 0);
+    assert(row == 9 && stall == 0 && strcmp(output[7], "Undervolt: CPU0 0/-35 | CPU1 -60/0") == 0);
     assert(cpus[0].Uv[0] == 0 && cpus[0].Uv[1] != 0 && cpus[1].Uv[0] != 0 && cpus[1].Uv[1] == 0);
     assert(cpus[0].Fivr3Writes == 0 && cpus[1].Fivr3Writes == 0);
 
@@ -1040,8 +1040,8 @@ static void TestFirstBootUsesSavedPerSocketOffsets(void)
         int ExpectedCache;
         const char *ExpectedDiagnostic;
     } cases[] = {
-        {90, -90, "Undervolt: 90/90"},
-        {0, -100, "Undervolt: 90/100"}
+        {90, -90, "Undervolt: -90/-90"},
+        {0, -100, "Undervolt: -90/-100"}
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -2058,6 +2058,53 @@ static void TestHiiPolicy(void)
     intelSetupPresent = 0;
 }
 
+static void TestSignedOffsets(void)
+{
+    assert(UvValid(120, 0) && UvValid(-120, 0) && !UvValid(121, 0) && !UvValid(-121, 0));
+    assert(UvValid(150, 1) && UvValid(-150, 1) && !UvValid(151, 1) && !UvValid(-151, 1));
+    assert(UvValid(60, 2) && UvValid(-60, 2) && !UvValid(61, 2) && !UvValid(-61, 2));
+    assert(!UvValid(0, 3));
+    assert(UvEncode(1) == UINT32_C(0x00200000));
+    assert(UvEncode(20) == UINT32_C(0x02800000));
+    assert(UvEncode(-20) == UINT32_C(0xFD800000));
+    assert(UvEncode(-1) == UINT32_C(0xFFE00000));
+    assert(UvEncode(150) == UINT32_C(0x13400000));
+    assert(UvEncode(-150) == UINT32_C(0xECC00000));
+
+    Reset(2);
+    mUvConfig.Count = 2;
+    mUvConfig.Entries[0] = (UV_ENTRY){0, {25, -40}, (uint32_t)15};
+    mUvConfig.Entries[1] = (UV_ENTRY){1, {120, 150}, (uint32_t)-60};
+    Boot(1);
+    assert(cpus[0].Uv[0] == UvEncode(25) && cpus[0].Uv[1] == UvEncode(-40));
+    assert(cpus[1].Uv[0] == UvEncode(120) && cpus[1].Uv[1] == UvEncode(150));
+    assert(cpus[0].Mailbox3 == UvEncode(15) && cpus[1].Mailbox3 == UvEncode(-60));
+    assert(strcmp(output[7], "Undervolt: CPU0 +25/-40/+15 | CPU1 +120/+150/-60") == 0);
+    mUvConfig.Count = 0;
+
+    Reset(2);
+    mUvConfig.Count = 1;
+    mUvConfig.Entries[0] = (UV_ENTRY){UV_ALL_PACKAGES, {20, 0}, 0};
+    Boot(1);
+    for (size_t i = 0; i < 2; ++i)
+        assert(cpus[i].Uv[0] == UvEncode(20) && cpus[i].Uv[1] == 0 && cpus[i].Mailbox3 == 0);
+    assert(strcmp(output[7], "Undervolt: +20/0") == 0);
+    mUvConfig.Count = 0;
+
+    static const UV_ENTRY invalid[] = {
+        {0, {121, 0}, 0}, {0, {0, 151}, 0}, {0, {0, 0}, (uint32_t)61},
+        {0, {-121, 0}, 0}, {0, {0, -151}, 0}, {0, {0, 0}, (uint32_t)-61},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        Reset(1);
+        mUvConfig.Count = 1;
+        mUvConfig.Entries[0] = invalid[i];
+        Boot(0);
+        assert(cpus[0].Writes == 0 && cpus[0].Uv[0] == 0 && cpus[0].Uv[1] == 0);
+    }
+    mUvConfig.Count = 0;
+}
+
 static void TestDiagnosticQr(void)
 {
     uint8_t qr[qrcodegen_BUFFER_LEN_MAX], temp[qrcodegen_BUFFER_LEN_MAX];
@@ -2096,7 +2143,7 @@ int main(void)
     mUvConfig.Entries[0] = (UV_ENTRY){0, {-60,-60}, 0};
     mUvConfig.Entries[1] = (UV_ENTRY){1, {-60,-60}, 0};
     Boot(1);
-    assert(strcmp(output[7], "Undervolt: 60/60") == 0);
+    assert(strcmp(output[7], "Undervolt: -60/-60") == 0);
     Reset(2);
     mUvConfig.Count = 2;
     mUvConfig.Entries[0] = (UV_ENTRY){1, {-25,-40}, 0};
@@ -2136,7 +2183,7 @@ int main(void)
         assert(cpus[i].Uv[0] == UvEncode(-10-(int)i*5));
         assert(cpus[i].Uv[1] == UvEncode(-20-(int)i*5));
     }
-    assert(strcmp(output[7], "Undervolt: CPU0 10/20 | CPU1 15/25 | CPU2 20/30 | CPU3 25/35") == 0);
+    assert(strcmp(output[7], "Undervolt: CPU0 -10/-20 | CPU1 -15/-25 | CPU2 -20/-30 | CPU3 -25/-35") == 0);
     mUvConfig.Entries[3].Id = 2;
     Reset(4); Boot(0); for (size_t i = 0; i < 4; ++i) assert(cpus[i].Writes == 0 && cpus[i].Uv[0] == 0);
     for (size_t sockets = 1; sockets <= 3; sockets += 2) {
@@ -2150,7 +2197,7 @@ int main(void)
             assert(cpus[i].Uv[1] == UvEncode(-30-(int)i*5));
         }
     }
-    mUvConfig.Entries[0].Reserved = 1;
+    mUvConfig.Entries[0].Reserved = SETUP_SA_LIMIT + 1;
     Reset(3); Boot(0);
     for (size_t i = 0; i < 3; ++i) assert(cpus[i].Writes == 0 && cpus[i].Uv[0] == 0);
     mUvConfig.Count = 0;
@@ -2496,7 +2543,7 @@ int main(void)
     Boot(1);
     ExpectActivation("Activate TurboBoost: CPU0 x34 / CPU1 x35");
     assert(strcmp(output[6], "S3: configured") == 0);
-    assert(strcmp(output[7], "Undervolt: 60/60") == 0);
+    assert(strcmp(output[7], "Undervolt: -60/-60") == 0);
     for (size_t i = 0; i < 2; ++i) assert(cpus[i].Uv[0] == UvEncode(-60) && cpus[i].Uv[1] == UvEncode(-60));
     mUvConfig.Count = 0;
 
@@ -2560,6 +2607,7 @@ int main(void)
     TestBootVoltageAndS3Ratios();
     TestCommonImageOffsets();
     TestFullS3Table();
+    TestSignedOffsets();
     TestDiagnosticQr();
     TestDiagnosticPublication();
     TestPowerLimitEncoding();
