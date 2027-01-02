@@ -1605,4 +1605,28 @@ public sealed class UiSourceContractTests
             StringAssert.Contains(localization, "+60");
         }
     }
+
+    [TestMethod]
+    public void DrivePageShowsWindowsIntelRaidPathAndLocalizedGuidance()
+    {
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "DriveView.cs"));
+        StringAssert.Contains(view, "AddWindowsRaid0PathCard(image);");
+        StringAssert.Contains(view, "WindowsRaid0Path.Analyze(image)");
+        StringAssert.Contains(view, "card.Name = \"DriveWindowsRaid0Card\";");
+        StringAssert.Contains(view, "text[\"Raid0WindowsHowTo\"]");
+        StringAssert.Contains(view, "text[\"Raid0WindowsDriverNote\"]");
+        foreach (string culture in LocalizationCatalog.SupportedCultures)
+        {
+            string localization = File.ReadAllText(RepositoryTestFiles.Find(
+                "src", "XeonV3Control.Core", "Localization", culture + ".json"));
+            StringAssert.Contains(localization, "\"Raid0WindowsTitle\"");
+            StringAssert.Contains(localization, "\"Raid0WindowsNoModule\"");
+            StringAssert.Contains(localization, "Prepare-Raid0Windows.ps1");
+        }
+        string script = File.ReadAllText(RepositoryTestFiles.Find(
+            "scripts", "Prepare-Raid0Windows.ps1"));
+        StringAssert.Contains(script, "Get-AuthenticodeSignature");
+        StringAssert.Contains(script, "[CmdletBinding()]");
+    }
 }

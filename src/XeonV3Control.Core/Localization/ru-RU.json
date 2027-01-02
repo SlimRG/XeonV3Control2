@@ -1386,5 +1386,16 @@
   "NvmeSpaceUnknown": "Свободное место в целевом томе DXE нельзя проверить: байты образа недоступны.",
   "NvmeNativeStackPresent": "Штатная поддержка NVMe уже присутствует. Вставка второго стека NVMe по умолчанию заблокирована; используйте явное дополнительное действие, если драйвер EDK2 действительно нужен рядом с ним.",
   "NvmeAlreadyInstalled": "Закреплённый драйвер EDK2 NvmExpressDxe_5 уже установлен в этом образе.",
-  "NvmeNotInstalled": "Драйвер EDK2 NvmExpressDxe_5 не установлен в этом образе."
+  "NvmeNotInstalled": "Драйвер EDK2 NvmExpressDxe_5 не установлен в этом образе.",
+  "Raid0WindowsTitle": "RAID0 в Windows (Intel RST/RSTe)",
+  "Raid0WindowsStatus": "Состояние",
+  "Raid0WindowsReady": "Найден прошивочный модуль Intel RST/RSTe",
+  "Raid0WindowsUnavailable": "Недоступно",
+  "Raid0WindowsFirmware": "Прошивка RAID",
+  "Raid0WindowsUpdateAvailable": "На странице «Драйверы» доступно проверенное обновление прошивки Intel RAID.",
+  "Raid0WindowsNoModule": "В образе не найден EFI-модуль Intel RST/RSTe RAID. Встроенный UEFI Raid0Dxe работает только до ExitBootServices; для загрузки Windows и S3 нужен драйвер хранения ОС.",
+  "Raid0WindowsMultiple": "Найдено несколько EFI-модулей Intel RAID; устраните дубликат перед использованием пути RAID0 в Windows.",
+  "Raid0WindowsUnknownBranch": "Не удалось определить ветку Intel RST или RSTe для этого модуля прошивки.",
+  "Raid0WindowsHowTo": "Совместимый с ОС путь загрузки и S3: включите SATA RAID в BIOS, создайте том RAID0 в Intel RST/RSTe, затем загрузите подходящий подписанный драйвер Intel для Windows во время установки или внедрите его через scripts/Prepare-Raid0Windows.ps1. Загрузкой и S3 занимаются Windows и подписанный драйвер Intel.",
+  "Raid0WindowsDriverNote": "Подходящий драйвер Intel для Windows не входит в поставку. Проверьте его подпись Authenticode и внедрите через scripts/Prepare-Raid0Windows.ps1; проверка загрузки и S3 на реальной плате всё ещё обязательна."
 }

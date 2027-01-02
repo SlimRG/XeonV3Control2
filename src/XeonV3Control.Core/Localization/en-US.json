@@ -1386,5 +1386,16 @@
   "NvmeSpaceUnknown": "Free space in the target DXE volume cannot be checked because the image bytes are unavailable.",
   "NvmeNativeStackPresent": "Native NVMe support is already present. Adding a second NVMe stack is blocked by default; use the explicit advanced action if you really need the EDK2 driver alongside it.",
   "NvmeAlreadyInstalled": "The pinned EDK2 NvmExpressDxe_5 driver is already installed in this image.",
-  "NvmeNotInstalled": "The EDK2 NvmExpressDxe_5 driver is not installed in this image."
+  "NvmeNotInstalled": "The EDK2 NvmExpressDxe_5 driver is not installed in this image.",
+  "Raid0WindowsTitle": "Windows RAID0 (Intel RST/RSTe)",
+  "Raid0WindowsStatus": "Status",
+  "Raid0WindowsReady": "Intel RST/RSTe firmware module found",
+  "Raid0WindowsUnavailable": "Not available",
+  "Raid0WindowsFirmware": "RAID firmware",
+  "Raid0WindowsUpdateAvailable": "A reviewed Intel RAID firmware update is available on the Drivers page.",
+  "Raid0WindowsNoModule": "No Intel RST/RSTe RAID EFI module was found in this image. The built-in UEFI Raid0Dxe works only before ExitBootServices; Windows boot and S3 need an OS storage driver.",
+  "Raid0WindowsMultiple": "Several Intel RAID EFI modules were found; resolve the duplicate before using the Windows RAID0 path.",
+  "Raid0WindowsUnknownBranch": "The Intel RST or RSTe branch could not be determined for this firmware module.",
+  "Raid0WindowsHowTo": "OS-compatible boot and S3 path: enable SATA RAID in BIOS, create a RAID0 volume in Intel RST/RSTe setup, then load the matching signed Intel Windows driver during Setup or inject it with scripts/Prepare-Raid0Windows.ps1. Windows and its signed Intel driver handle boot I/O and S3.",
+  "Raid0WindowsDriverNote": "The matching Intel Windows driver is not bundled. Verify its Authenticode signature and inject it with scripts/Prepare-Raid0Windows.ps1; real-board boot and S3 verification is still required."
 }

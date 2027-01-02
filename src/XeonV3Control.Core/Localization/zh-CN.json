@@ -1386,5 +1386,16 @@
   "NvmeSpaceUnknown": "映像字节不可用，无法检查目标 DXE 卷的空闲空间。",
   "NvmeNativeStackPresent": "已存在原生 NVMe 支持。默认阻止添加第二个 NVMe 驱动栈；如确实需要同时使用 EDK2 驱动，请使用明确的高级操作。",
   "NvmeAlreadyInstalled": "固定的 EDK2 NvmExpressDxe_5 驱动已安装在此映像中。",
-  "NvmeNotInstalled": "此映像中未安装 EDK2 NvmExpressDxe_5 驱动。"
+  "NvmeNotInstalled": "此映像中未安装 EDK2 NvmExpressDxe_5 驱动。",
+  "Raid0WindowsTitle": "Windows RAID0（Intel RST/RSTe）",
+  "Raid0WindowsStatus": "状态",
+  "Raid0WindowsReady": "已找到 Intel RST/RSTe 固件模块",
+  "Raid0WindowsUnavailable": "不可用",
+  "Raid0WindowsFirmware": "RAID 固件",
+  "Raid0WindowsUpdateAvailable": "“驱动”页面提供经过审核的 Intel RAID 固件更新。",
+  "Raid0WindowsNoModule": "镜像中未找到 Intel RST/RSTe RAID EFI 模块。内置 UEFI Raid0Dxe 仅在 ExitBootServices 之前工作；Windows 启动和 S3 需要操作系统存储驱动。",
+  "Raid0WindowsMultiple": "找到多个 Intel RAID EFI 模块；请先解决重复模块再使用 Windows RAID0 路径。",
+  "Raid0WindowsUnknownBranch": "无法确定此固件模块属于 Intel RST 还是 RSTe 分支。",
+  "Raid0WindowsHowTo": "兼容操作系统的启动与 S3 路径：在 BIOS 中启用 SATA RAID，在 Intel RST/RSTe 中创建 RAID0 卷，然后在安装 Windows 时加载匹配的已签名 Intel 驱动，或使用 scripts/Prepare-Raid0Windows.ps1 注入。启动 I/O 和 S3 由 Windows 及其已签名的 Intel 驱动处理。",
+  "Raid0WindowsDriverNote": "不随程序附带匹配的 Intel Windows 驱动。请验证其 Authenticode 签名并用 scripts/Prepare-Raid0Windows.ps1 注入；仍需在真实主板上验证启动和 S3。"
 }
