@@ -10,7 +10,8 @@ namespace XeonV3Control.Core;
 public static class IntelEngineBootDiagnostics
 {
     public const uint Magic = 0x44335856; // "XV3D"
-    public const ushort Version = 1;
+    public const ushort Version = 2;
+    public const ushort LegacyVersion = 1;
     public const int HeaderLength = 8;
     public const int TextCapacity = 1024;
 
@@ -18,13 +19,14 @@ public static class IntelEngineBootDiagnostics
     {
         text = string.Empty;
         if (payload.Length <= HeaderLength ||
-            BinaryPrimitives.ReadUInt32LittleEndian(payload) != Magic ||
-            BinaryPrimitives.ReadUInt16LittleEndian(payload[4..]) != Version)
+            BinaryPrimitives.ReadUInt32LittleEndian(payload) != Magic)
         {
             return false;
         }
+        ushort version = BinaryPrimitives.ReadUInt16LittleEndian(payload[4..]);
+        if (version != Version && version != LegacyVersion) return false;
         int length = BinaryPrimitives.ReadUInt16LittleEndian(payload[6..]);
-        if (length == 0 || HeaderLength + length > payload.Length)
+        if (length == 0 || length > TextCapacity || HeaderLength + length > payload.Length)
         {
             return false;
         }

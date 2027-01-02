@@ -210,6 +210,11 @@ public sealed partial class MainWindow
         {
             throw new InvalidDataException("QR code was not found.");
         }
+        if (TurboCompactDiagnostics.LooksCompact(report) &&
+            !TurboCompactDiagnostics.TryExpand(report, out _))
+        {
+            throw new InvalidDataException("Compact diagnostics payload is invalid.");
+        }
         importedDiagnosticsText = report;
         TurboBoostNoticeBar.IsOpen = false;
         if (activeImage is BiosImage active)

@@ -4,7 +4,7 @@ namespace XeonV3Control.App.Hardware;
 
 /// <summary>
 /// Boot diagnostics published by the TurboUnlock DXE driver in the XV3BootDiag
-/// UEFI variable: the same text that the boot-time QR code encodes.
+/// UEFI variable: the compact payload that the boot-time QR code encodes.
 /// </summary>
 internal sealed record BootDiagnostics(string Text)
 {

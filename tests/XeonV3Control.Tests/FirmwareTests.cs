@@ -997,11 +997,26 @@ public sealed class FirmwareTests
 
         Assert.IsTrue(IntelEngineBootDiagnostics.TryParse(payload, out string text));
         Assert.AreEqual("hello", text);
-        // A truncated record, a wrong magic and a zero length are all rejected.
+        ushort currentVersion = IntelEngineBootDiagnostics.Version;
+        Assert.AreEqual((ushort)2, currentVersion);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(4), IntelEngineBootDiagnostics.LegacyVersion);
+        Assert.IsTrue(IntelEngineBootDiagnostics.TryParse(payload, out text));
+        Assert.AreEqual("hello", text);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(4), 3);
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(4), IntelEngineBootDiagnostics.Version);
+        // A truncated record, a wrong magic, an oversized length and a zero length are all rejected.
         Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload.AsSpan(0, 9), out _));
         payload[0] ^= 0xFF;
         Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
         payload[0] ^= 0xFF;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6), 6);
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
+        byte[] oversized = new byte[IntelEngineBootDiagnostics.HeaderLength + 8];
+        BinaryPrimitives.WriteUInt32LittleEndian(oversized, IntelEngineBootDiagnostics.Magic);
+        BinaryPrimitives.WriteUInt16LittleEndian(oversized.AsSpan(4), IntelEngineBootDiagnostics.Version);
+        BinaryPrimitives.WriteUInt16LittleEndian(oversized.AsSpan(6), IntelEngineBootDiagnostics.TextCapacity + 1);
+        Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(oversized, out _));
         BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6), 0);
         Assert.IsFalse(IntelEngineBootDiagnostics.TryParse(payload, out _));
     }

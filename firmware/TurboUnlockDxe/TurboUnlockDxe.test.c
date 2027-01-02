@@ -2105,6 +2105,540 @@ static void TestSignedOffsets(void)
     mUvConfig.Count = 0;
 }
 
+typedef struct {
+    uint8_t Flags1, Flags2, Stage, Apply, Restore, FivrStage;
+    uint32_t Package, Processor, UvPackageId, Signature, Microcode;
+    uint8_t CoreCount, Ratio;
+    int16_t UvRequested[2], UvSaRequested, PreviousTicks[3];
+    uint8_t UvFailure, UvFailureDomain, UvFailureCommand, UvCompletion;
+    uint8_t FivrFailure, FivrFailureCommand, FivrCompletion, FivrDetail;
+    uint16_t UvVccin;
+    uint64_t Rapl, RaplPrevious, RaplTarget;
+    uint64_t Uncore, UncoreTarget, IccPrevious, IccTarget;
+    uint32_t FivrPrevious[3];
+    uint8_t C1ePrevious, C1eTarget;
+    uint64_t PmA01Previous, PmA01Target, PmEpbPrevious;
+} COMPACT_SOCKET;
+
+typedef struct {
+    uint8_t Flags1, Flags2, DiagFlags, Count, VersionMajor, VersionMinor;
+    int ErrorPresent, S3Present;
+    char Error[64], S3[64];
+    uint32_t SetupVccin, Pl1, Pl2, IccMax;
+    uint8_t SetupFlags, Tau, Epb, Workload, Policy, Sa, RaplExponent;
+    int MemoryPresent;
+    uint8_t MemoryMask;
+    uint32_t MemoryValues[8];
+    COMPACT_SOCKET Sockets[MAX_SOCKETS];
+} DECODED_COMPACT;
+
+typedef struct {
+    const uint8_t *Data;
+    size_t Length, Offset;
+    int Failed;
+} COMPACT_READER;
+
+static int CompactReadByte(COMPACT_READER *reader, uint8_t *value)
+{
+    if (reader->Failed || reader->Offset >= reader->Length) { reader->Failed = 1; return 0; }
+    *value = reader->Data[reader->Offset++];
+    return 1;
+}
+
+static int CompactReadU16(COMPACT_READER *reader, uint16_t *value)
+{
+    uint8_t low = 0, high = 0;
+    if (!CompactReadByte(reader, &low) || !CompactReadByte(reader, &high)) return 0;
+    *value = (uint16_t)(low | (uint16_t)(high << 8));
+    return 1;
+}
+
+static int CompactReadU32(COMPACT_READER *reader, uint32_t *value)
+{
+    uint32_t result = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        uint8_t byte = 0;
+        if (!CompactReadByte(reader, &byte)) return 0;
+        result |= (uint32_t)byte << (i * 8);
+    }
+    *value = result;
+    return 1;
+}
+
+static int CompactReadVar(COMPACT_READER *reader, int bits, uint64_t *value)
+{
+    uint64_t result = 0;
+    uint32_t shift = 0;
+    uint32_t maxBytes = bits == 32 ? 5 : 10;
+    for (uint32_t i = 0; i < maxBytes; ++i) {
+        uint8_t byte = 0;
+        if (!CompactReadByte(reader, &byte)) return 0;
+        if (shift >= 64 || (shift == 63 && (byte & 0x7E) != 0)) { reader->Failed = 1; return 0; }
+        result |= (uint64_t)(byte & 0x7F) << shift;
+        shift += 7;
+        if ((byte & 0x80) == 0) {
+            if (bits == 32 && result > 0xFFFFFFFFULL) { reader->Failed = 1; return 0; }
+            *value = result;
+            return 1;
+        }
+    }
+    reader->Failed = 1;
+    return 0;
+}
+
+static int CompactReadVarU32(COMPACT_READER *reader, uint32_t *value)
+{
+    uint64_t raw = 0;
+    if (!CompactReadVar(reader, 32, &raw)) return 0;
+    *value = (uint32_t)raw;
+    return 1;
+}
+
+static int CompactReadVarU64(COMPACT_READER *reader, uint64_t *value)
+{
+    return CompactReadVar(reader, 64, value);
+}
+
+static int CompactReadSigned16(COMPACT_READER *reader, int16_t *value)
+{
+    uint16_t raw = 0;
+    if (!CompactReadU16(reader, &raw)) return 0;
+    *value = (int16_t)raw;
+    return 1;
+}
+
+static int CompactReadRapl(COMPACT_READER *reader, uint64_t *value)
+{
+    uint64_t packed = 0;
+    for (size_t i = 0; i < 5; ++i) {
+        uint8_t byte = 0;
+        if (!CompactReadByte(reader, &byte)) return 0;
+        packed |= (uint64_t)byte << (i * 8);
+    }
+    *value = packed;
+    return 1;
+}
+
+static uint64_t CompactExpectedRapl(uint64_t raw)
+{
+    return (raw & 0x7FFFU) | (((raw >> 32) & 0x7FFFU) << 15) |
+        (((raw >> POWER_TAU_SHIFT) & 0x7FU) << 30) | (((raw >> 15) & 1U) << 37) |
+        (((raw >> 47) & 1U) << 38) | (((raw >> 63) & 1U) << 39);
+}
+
+static int CompactReadToken(COMPACT_READER *reader, const char *const *table, size_t tableCount,
+    char *out, size_t outSize, int *present)
+{
+    uint8_t code = 0;
+    if (!CompactReadByte(reader, &code)) return 0;
+    if (code >= 1 && code <= tableCount) {
+        const char *text = table[code - 1];
+        size_t length = 0;
+        while (text[length] != 0) ++length;
+        if (length >= outSize) { reader->Failed = 1; return 0; }
+        memcpy(out, text, length + 1);
+        *present = 1;
+        return 1;
+    }
+    if (code != 0xFF) { reader->Failed = 1; return 0; }
+    uint8_t length = 0;
+    if (!CompactReadByte(reader, &length) || length > DIAGNOSTIC_TOKEN_MAX || length >= outSize) {
+        reader->Failed = 1;
+        return 0;
+    }
+    for (size_t i = 0; i < length; ++i) {
+        uint8_t byte = 0;
+        if (!CompactReadByte(reader, &byte) || byte < 0x20 || byte > 0x7E) {
+            reader->Failed = 1;
+            return 0;
+        }
+        out[i] = (char)byte;
+    }
+    out[length] = 0;
+    *present = 1;
+    return 1;
+}
+
+static int CompactBase64Value(char character)
+{
+    if (character >= 'A' && character <= 'Z') return character - 'A';
+    if (character >= 'a' && character <= 'z') return character - 'a' + 26;
+    if (character >= '0' && character <= '9') return character - '0' + 52;
+    if (character == '-') return 62;
+    if (character == '_') return 63;
+    return -1;
+}
+
+static int DecodeCompactDiagnostic(const char *text, DECODED_COMPACT *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (text == NULL) return 0;
+    size_t prefix = sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1;
+    if (strncmp(text, DIAGNOSTIC_COMPACT_PREFIX, prefix) != 0) return 0;
+    const char *payload = text + prefix;
+    size_t length = strlen(payload);
+    if (length == 0 || length % 4 == 1 || length > 1100) return 0;
+    static uint8_t binary[DIAGNOSTIC_COMPACT_BINARY_MAX];
+    size_t binaryLength = 0;
+    for (size_t i = 0; i < length; i += 4) {
+        size_t remaining = length - i;
+        uint32_t values[4] = {0, 0, 0, 0};
+        size_t count = remaining >= 4 ? 4 : remaining;
+        for (size_t j = 0; j < count; ++j) {
+            int value = CompactBase64Value(payload[i + j]);
+            if (value < 0) return 0;
+            values[j] = (uint32_t)value;
+        }
+        if (binaryLength + 3 > sizeof(binary)) return 0;
+        binary[binaryLength++] = (uint8_t)((values[0] << 2) | (values[1] >> 4));
+        if (count >= 3) binary[binaryLength++] = (uint8_t)(((values[1] & 15) << 4) | (values[2] >> 2));
+        else if ((values[1] & 15) != 0) return 0;
+        if (count == 4) binary[binaryLength++] = (uint8_t)(((values[2] & 3) << 6) | values[3]);
+        else if (count == 3 && (values[2] & 3) != 0) return 0;
+    }
+    COMPACT_READER reader = {binary, binaryLength, 0, 0};
+    uint8_t format = 0;
+    if (!CompactReadByte(&reader, &format) || format != DIAGNOSTIC_COMPACT_FORMAT) return 0;
+    if (!CompactReadByte(&reader, &out->Flags1) || !CompactReadByte(&reader, &out->Flags2) ||
+        !CompactReadByte(&reader, &out->DiagFlags) || !CompactReadByte(&reader, &out->Count) ||
+        !CompactReadByte(&reader, &out->VersionMajor) || !CompactReadByte(&reader, &out->VersionMinor))
+        return 0;
+    uint32_t source = (out->Flags1 >> 2) & 3;
+    if (source > SetupInvalid || out->Count > MAX_SOCKETS || (out->Flags2 & ~7U) != 0 ||
+        (out->DiagFlags & ~1U) != 0) return 0;
+    if ((out->Flags1 & 2) != 0 &&
+        !CompactReadToken(&reader, mDiagnosticErrors, sizeof(mDiagnosticErrors) / sizeof(mDiagnosticErrors[0]),
+            out->Error, sizeof(out->Error), &out->ErrorPresent)) return 0;
+    if ((out->Flags2 & 1) != 0 &&
+        !CompactReadToken(&reader, mDiagnosticS3, sizeof(mDiagnosticS3) / sizeof(mDiagnosticS3[0]),
+            out->S3, sizeof(out->S3), &out->S3Present)) return 0;
+    uint16_t pl1 = 0, pl2 = 0, iccMax = 0;
+    if (!CompactReadVarU32(&reader, &out->SetupVccin) || !CompactReadByte(&reader, &out->SetupFlags) ||
+        !CompactReadByte(&reader, &out->Tau) || !CompactReadByte(&reader, &out->Epb) ||
+        !CompactReadByte(&reader, &out->Workload) || !CompactReadByte(&reader, &out->Policy) ||
+        !CompactReadByte(&reader, &out->Sa) || !CompactReadU16(&reader, &pl1) ||
+        !CompactReadU16(&reader, &pl2) || !CompactReadU16(&reader, &iccMax) ||
+        !CompactReadByte(&reader, &out->RaplExponent)) return 0;
+    out->Pl1 = pl1;
+    out->Pl2 = pl2;
+    out->IccMax = iccMax;
+    if ((out->SetupFlags & 0x80) != 0 || ((out->SetupFlags >> 3) & 3) > 2 || out->Tau > 127 ||
+        out->Epb > 16 || out->Workload > 8 || (out->Policy & 0xC0) != 0 ||
+        (out->Policy & 3) > 2 || ((out->Policy >> 2) & 3) > 3 || ((out->Policy >> 4) & 3) > 2 ||
+        out->Sa > SETUP_SA_LIMIT || out->Pl1 > SETUP_POWER_LIMIT || out->Pl2 > SETUP_POWER_LIMIT ||
+        out->IccMax > SETUP_ICC_LIMIT || out->RaplExponent > 15) return 0;
+    if ((out->Flags2 & 4) != 0) {
+        if (!CompactReadByte(&reader, &out->MemoryMask) || out->MemoryMask == 0) return 0;
+        out->MemoryPresent = 1;
+        for (size_t i = 0; i < 8; ++i) {
+            if ((out->MemoryMask & (1U << i)) == 0) continue;
+            if (!CompactReadVarU32(&reader, &out->MemoryValues[i]) || out->MemoryValues[i] == 0) return 0;
+        }
+    }
+    for (size_t i = 0; i < out->Count; ++i) {
+        COMPACT_SOCKET *s = &out->Sockets[i];
+        if (!CompactReadByte(&reader, &s->Flags1) || !CompactReadByte(&reader, &s->Flags2) ||
+            !CompactReadByte(&reader, &s->Stage) || !CompactReadByte(&reader, &s->Apply) ||
+            !CompactReadByte(&reader, &s->Restore) || !CompactReadByte(&reader, &s->FivrStage) ||
+            !CompactReadVarU32(&reader, &s->Package) || !CompactReadVarU32(&reader, &s->Processor) ||
+            !CompactReadByte(&reader, &s->CoreCount) || !CompactReadVarU32(&reader, &s->UvPackageId) ||
+            !CompactReadU32(&reader, &s->Signature) || !CompactReadU32(&reader, &s->Microcode) ||
+            !CompactReadByte(&reader, &s->Ratio) ||
+            !CompactReadSigned16(&reader, &s->UvRequested[0]) ||
+            !CompactReadSigned16(&reader, &s->UvRequested[1]) ||
+            !CompactReadSigned16(&reader, &s->UvSaRequested) ||
+            !CompactReadSigned16(&reader, &s->PreviousTicks[0]) ||
+            !CompactReadSigned16(&reader, &s->PreviousTicks[1]) ||
+            !CompactReadSigned16(&reader, &s->PreviousTicks[2]) ||
+            !CompactReadByte(&reader, &s->UvFailure) || !CompactReadByte(&reader, &s->UvFailureDomain) ||
+            !CompactReadByte(&reader, &s->UvFailureCommand) || !CompactReadByte(&reader, &s->UvCompletion) ||
+            !CompactReadByte(&reader, &s->FivrFailure) || !CompactReadByte(&reader, &s->FivrFailureCommand) ||
+            !CompactReadByte(&reader, &s->FivrCompletion) || !CompactReadByte(&reader, &s->FivrDetail) ||
+            !CompactReadU16(&reader, &s->UvVccin) || !CompactReadRapl(&reader, &s->Rapl)) return 0;
+        if (s->Stage > RestoreFailed || s->Apply > RestoreFailed || s->Restore > RestoreFailed ||
+            s->FivrStage > RestoreFailed || s->CoreCount > MAX_CORES || s->UvFailure > UvRejected ||
+            s->FivrFailure > UvRejected || s->UvFailureDomain > 3 ||
+            (s->UvVccin != 0 && (s->UvVccin < UvVccinMinimum || s->UvVccin > UvVccinMaximum))) return 0;
+        s->RaplPrevious = s->Rapl;
+        s->RaplTarget = s->Rapl;
+        if ((s->Flags2 & 2) != 0) {
+            if (!CompactReadRapl(&reader, &s->RaplPrevious) || !CompactReadRapl(&reader, &s->RaplTarget)) return 0;
+        }
+        if ((s->Flags1 & 128) != 0) {
+            if (!CompactReadVarU64(&reader, &s->Uncore) || !CompactReadVarU64(&reader, &s->UncoreTarget)) return 0;
+        }
+        if ((s->Flags2 & 4) != 0) {
+            if (!CompactReadVarU64(&reader, &s->IccPrevious) || !CompactReadVarU64(&reader, &s->IccTarget)) return 0;
+        } else if (out->IccMax != 0) {
+            if (!CompactReadVarU64(&reader, &s->IccPrevious)) return 0;
+        }
+        if ((s->Flags1 & 64) != 0) {
+            for (size_t domain = 0; domain < 3; ++domain)
+                if (!CompactReadU32(&reader, &s->FivrPrevious[domain])) return 0;
+        }
+        if ((s->Flags2 & 8) != 0) {
+            if (!CompactReadByte(&reader, &s->C1ePrevious) || !CompactReadByte(&reader, &s->C1eTarget) ||
+                (s->C1ePrevious & 0xE0) != 0 || (s->C1eTarget & 0xE0) != 0) return 0;
+        }
+        if ((s->Flags2 & 16) != 0) {
+            if (!CompactReadVarU64(&reader, &s->PmA01Previous) || !CompactReadVarU64(&reader, &s->PmA01Target)) return 0;
+        }
+        if ((s->Flags2 & 32) != 0) {
+            if (!CompactReadVarU64(&reader, &s->PmEpbPrevious)) return 0;
+        }
+    }
+    if (reader.Failed || reader.Offset != reader.Length) return 0;
+    return 1;
+}
+
+static void TestCompactDiagnostics(void)
+{
+    Reset(4);
+    mSetupSource = SetupNvram;
+    mSetupSocketMismatch = 1;
+    mSetupBoot = mSetupDefaults;
+    mSetupBoot.Values.Undervolt = UvPerSocket;
+    mSetupBoot.Count = 2;
+    mSetupBoot.Values.Reserved = 15;
+    mSetupBoot.BugFivr = 1;
+    mSetupBoot.Vccin[0] = 0x4D; mSetupBoot.Vccin[1] = 0x07;
+    mSetupBoot.LongLimit[0] = 180; mSetupBoot.LongLimit[1] = 0;
+    mSetupBoot.ShortLimit[0] = 220; mSetupBoot.ShortLimit[1] = 0;
+    mSetupBoot.PowerMask = 3;
+    mSetupBoot.Tau = 28;
+    mSetupBoot.C1e = 2;
+    mSetupBoot.PowerCtlPolicy = 1;
+    mSetupBoot.Epb = 5;
+    mSetupBoot.Workload = 4;
+    mSetupBoot.TStates = 2;
+    mSetupBoot.PowerTechnology = 3;
+    mSetupBoot.PerfPLimit = 1;
+    mSetupBoot.FivrEfficiency = 1;
+    mSetupBoot.IccMax[0] = 0x00; mSetupBoot.IccMax[1] = 0x08; /* 2048 */
+    mS3DiagArmed = 1;
+    strcpy(mMemoryTimings, "RAM: CL=15 tRCD=16 tRP=17 tRAS=35 tRFC=312 tWR=12 CMD=2 REF=1");
+    mMemoryTimingMask = 0xFF;
+    for (size_t i = 0; i < 8; ++i) mMemoryTimingValues[i] = (uint32_t)(15 + i);
+
+    TOPOLOGY topology;
+    memset(&topology, 0, sizeof(topology));
+    topology.Count = 4;
+    topology.Order[0] = 2; topology.Order[1] = 0; topology.Order[2] = 3; topology.Order[3] = 1;
+    SOCKET *s0 = &topology.Sockets[0];
+    *s0 = (SOCKET){0};
+    s0->Package = 0; s0->Processor = 0; s0->CoreCount = 18; s0->UvPackageId = 0x10;
+    s0->Signature = 0x306F2; s0->Microcode = 0; s0->Ratio = 34; s0->ChecksRead = 1;
+    s0->Stage = Applied; s0->Apply = Applied; s0->Restore = NotRun; s0->FivrStage = Applied;
+    s0->Changed = 1; s0->UvChanged = 3; s0->UvFailure = UvBusyAfter; s0->UvFailureDomain = 2;
+    s0->UvFailureCommand = 0x10; s0->UvCompletion = 0x02;
+    s0->FivrFailure = UvRejected; s0->FivrFailureCommand = 0x13; s0->FivrCompletion = 0x07;
+    s0->FivrDetail = 6;
+    s0->UvBugFivr = 1; s0->SvidAttempted = 1; s0->SvidResetRequested = 1; s0->UvVccin = 0x74D;
+    s0->UvRequested[0] = 25; s0->UvRequested[1] = -40; s0->UvSaRequested = 15;
+    s0->UvPrevious[0] = UvEncode(10) | 0x1234U; s0->UvPrevious[1] = UvEncode(-5) | 0x55U;
+    s0->UvSaPrevious = UvEncode(7) | 0x777U;
+    s0->UvUncoreChanged = 1; s0->UvUncore = 0x101C; s0->UvUncoreTarget = 0x1C1C;
+    s0->RaplLimit = UINT64_C(2000) | POWER_PL1_ENABLE | (UINT64_C(2500) << 32) |
+        POWER_PL2_ENABLE | (UINT64_C(28) << POWER_TAU_SHIFT);
+    s0->PowerChanged = 1;
+    s0->PowerPrevious = UINT64_C(1500) | POWER_PL1_ENABLE | (UINT64_C(2000) << 32) |
+        POWER_PL2_ENABLE | (UINT64_C(10) << POWER_TAU_SHIFT);
+    s0->PowerTarget = s0->RaplLimit;
+    s0->IccChanged = 1; s0->IccPrevious = 0x1000; s0->IccTarget = 0x1800;
+    s0->C1eChanged = 1;
+    s0->C1ePrevious = UINT64_C(0x2904005B) | PERF_P_LIMIT;
+    s0->C1eTarget = UINT64_C(0x29080008) | ENERGY_EFFICIENT_TURBO;
+    s0->PmA01Changed = 1; s0->PmA01Previous = 0x10; s0->PmA01Target = 0x21;
+    s0->PmEpbChanged = 1; s0->PmEpbPrevious = 0x5;
+    s0->UvFivrChanged = 1;
+    s0->UvFivrPrevious[0] = 0x00100001; s0->UvFivrPrevious[1] = 0x00200002;
+    s0->UvFivrPrevious[2] = 0x00300003;
+    SOCKET *s1 = &topology.Sockets[1];
+    *s1 = (SOCKET){0};
+    s1->Package = 1; s1->Processor = 3; s1->CoreCount = 12; s1->UvPackageId = 0x11;
+    s1->Signature = 0x406F1; s1->Microcode = 0x43; s1->Ratio = 35; s1->ChecksRead = 1; s1->Locked = 1;
+    s1->Stage = FivrWriteFailed; s1->Apply = FivrWriteFailed; s1->Restore = RestoreFailed;
+    s1->FivrStage = FivrWriteFailed;
+    s1->UvChanged = 0; s1->UvFailure = UvRejected; s1->UvFailureDomain = 3;
+    s1->UvFailureCommand = 0x13; s1->UvCompletion = 0x02;
+    s1->FivrFailure = UvBusyBefore; s1->FivrFailureCommand = 0x14; s1->FivrCompletion = 0x08;
+    s1->FivrDetail = 8;
+    s1->UvBugFivr = 1; s1->SvidAttempted = 1; s1->UvVccin = 0x667;
+    s1->UvRequested[0] = -60; s1->UvRequested[1] = 120; s1->UvSaRequested = -60;
+    s1->UvPrevious[0] = UvEncode(-60); s1->UvPrevious[1] = UvEncode(120);
+    s1->UvSaPrevious = UvEncode(-60);
+    s1->RaplLimit = UINT64_C(0x40000000FFFF1414);
+    s1->IccPrevious = 0x12345678;
+    SOCKET *s2 = &topology.Sockets[2];
+    *s2 = (SOCKET){0};
+    s2->Package = 2; s2->Processor = 6; s2->UvPackageId = 0x12;
+    s2->Signature = 0x406F1; s2->Stage = UnsupportedCpu; s2->UvFailure = UvBusyBefore;
+    s2->UvFailureDomain = 1; s2->FivrFailure = UvBusyAfter; s2->FivrFailureCommand = 0x13;
+    SOCKET *s3 = &topology.Sockets[3];
+    *s3 = (SOCKET){0};
+    s3->Package = 3; s3->Processor = 9; s3->CoreCount = 8; s3->UvPackageId = 0x13;
+    s3->Signature = 0x306F2; s3->Ratio = 36; s3->ChecksRead = 1;
+    s3->Stage = Restored; s3->Apply = Applied; s3->Restore = Restored;
+    s3->Changed = 1; s3->UvChanged = 1; s3->UvFailureDomain = 0;
+    s3->UvFailureCommand = 0x11; s3->SvidAttempted = 1;
+    s3->UvRequested[1] = -20; s3->UvPrevious[0] = UvEncode(12);
+    s3->UvUncoreChanged = 1; s3->UvUncore = 0x7F; s3->UvUncoreTarget = 0x7F7F;
+    s3->RaplLimit = POWER_PL1_ENABLE | (UINT64_C(4095) << 32) | POWER_PL2_ENABLE | MSR_LOCK;
+    s3->C1eChanged = 1; s3->C1ePrevious = 0; s3->C1eTarget = POWER_PERFORMANCE_SWITCH |
+        PKG_CSTATE_LATENCY_NEG;
+    s3->PmA01Changed = 1; s3->PmA01Previous = UINT64_C(0x7F00000000); s3->PmA01Target = 0x7F;
+    s3->PmEpbChanged = 1; s3->PmEpbPrevious = 0x17;
+    s3->UvFivrChanged = 1;
+
+    BOOT_RESULT result = {&topology, NULL, "configured", 1};
+    char compact[1024];
+    assert(RenderCompactDiagnostics(&result, compact, sizeof(compact)));
+    assert(strncmp(compact, DIAGNOSTIC_COMPACT_PREFIX, sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1) == 0);
+    DECODED_COMPACT decoded;
+    assert(DecodeCompactDiagnostic(compact, &decoded));
+    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    assert(decoded.Count == 4 && decoded.Flags1 == 0xF5 && decoded.Flags2 == 0x07 && decoded.DiagFlags == 1);
+    assert(!decoded.ErrorPresent && decoded.S3Present && strcmp(decoded.S3, "configured") == 0);
+    assert(decoded.SetupVccin == 0x74D && decoded.SetupFlags == 0x77 && decoded.Tau == 28 &&
+        decoded.Epb == 5 && decoded.Workload == 4 && decoded.Policy == 0x1E && decoded.Sa == 15);
+    assert(decoded.Pl1 == 180 && decoded.Pl2 == 220 && decoded.IccMax == 2048);
+    assert(decoded.MemoryPresent && decoded.MemoryMask == 0xFF);
+    for (size_t i = 0; i < 8; ++i) assert(decoded.MemoryValues[i] == 15 + i);
+    const SOCKET *source[4] = {s2, s0, s3, s1};
+    for (size_t i = 0; i < 4; ++i) {
+        const SOCKET *s = source[i];
+        const COMPACT_SOCKET *d = &decoded.Sockets[i];
+        uint8_t flags1 = (uint8_t)((s->ChecksRead ? 1 : 0) | (s->Locked ? 2 : 0) |
+            (s->UvBugFivr ? 4 : 0) | (s->SvidAttempted ? 8 : 0) | (s->SvidResetRequested ? 16 : 0) |
+            (s->UvSaChanged ? 32 : 0) | (s->UvFivrChanged ? 64 : 0) | (s->UvUncoreChanged ? 128 : 0));
+        uint8_t flags2 = (uint8_t)((s->Changed ? 1 : 0) | (s->PowerChanged ? 2 : 0) |
+            (s->IccChanged ? 4 : 0) | (s->C1eChanged ? 8 : 0) | (s->PmA01Changed ? 16 : 0) |
+            (s->PmEpbChanged ? 32 : 0) | (s->UvChanged << 6));
+        assert(d->Flags1 == flags1 && d->Flags2 == flags2);
+        assert(d->Stage == s->Stage && d->Apply == s->Apply && d->Restore == s->Restore &&
+            d->FivrStage == s->FivrStage);
+        assert(d->Package == s->Package && d->Processor == s->Processor &&
+            d->CoreCount == s->CoreCount && d->UvPackageId == s->UvPackageId);
+        assert(d->Signature == s->Signature && d->Microcode == s->Microcode && d->Ratio == s->Ratio);
+        assert(d->UvRequested[0] == s->UvRequested[0] && d->UvRequested[1] == s->UvRequested[1] &&
+            d->UvSaRequested == s->UvSaRequested);
+        assert(d->PreviousTicks[0] == CompactOffsetTicks(s->UvPrevious[0]) &&
+            d->PreviousTicks[1] == CompactOffsetTicks(s->UvPrevious[1]) &&
+            d->PreviousTicks[2] == CompactOffsetTicks(s->UvSaPrevious));
+        assert(d->UvFailure == s->UvFailure && d->UvFailureDomain == s->UvFailureDomain &&
+            d->UvFailureCommand == s->UvFailureCommand && d->UvCompletion == s->UvCompletion);
+        assert(d->FivrFailure == s->FivrFailure && d->FivrFailureCommand == s->FivrFailureCommand &&
+            d->FivrCompletion == s->FivrCompletion && d->FivrDetail == s->FivrDetail);
+        assert(d->UvVccin == s->UvVccin);
+        assert(d->Rapl == CompactExpectedRapl(s->RaplLimit));
+        if (s->PowerChanged) {
+            assert(d->RaplPrevious == CompactExpectedRapl(s->PowerPrevious));
+            assert(d->RaplTarget == CompactExpectedRapl(s->PowerTarget));
+        } else {
+            assert(d->RaplPrevious == d->Rapl && d->RaplTarget == d->Rapl);
+        }
+        assert(d->Uncore == (s->UvUncoreChanged ? s->UvUncore : 0));
+        assert(d->UncoreTarget == (s->UvUncoreChanged ? s->UvUncoreTarget : 0));
+        if (s->IccChanged) {
+            assert(d->IccPrevious == s->IccPrevious && d->IccTarget == s->IccTarget);
+        } else {
+            assert(d->IccPrevious == s->IccPrevious && d->IccTarget == 0);
+        }
+        for (size_t domain = 0; domain < 3; ++domain)
+            assert(d->FivrPrevious[domain] == (s->UvFivrChanged ? s->UvFivrPrevious[domain] : 0));
+        assert(d->C1ePrevious == (s->C1eChanged ? CompactC1eFlags(s->C1ePrevious) : 0));
+        assert(d->C1eTarget == (s->C1eChanged ? CompactC1eFlags(s->C1eTarget) : 0));
+        assert(d->PmA01Previous == (s->PmA01Changed ? s->PmA01Previous : 0));
+        assert(d->PmA01Target == (s->PmA01Changed ? s->PmA01Target : 0));
+        assert(d->PmEpbPrevious == (s->PmEpbChanged ? s->PmEpbPrevious : 0));
+    }
+
+    char verbose[2048];
+    DIAGNOSTIC_OUTPUT verboseOutput = {NULL, verbose, sizeof(verbose), 0};
+    RenderDiagnostics(&result, &verboseOutput);
+    assert(verboseOutput.TextLength > 0);
+    uint8_t qrCompact[qrcodegen_BUFFER_LEN_MAX], qrVerbose[qrcodegen_BUFFER_LEN_MAX];
+    uint8_t temp[qrcodegen_BUFFER_LEN_MAX];
+    assert(EncodeQrText(compact, qrCompact, temp));
+    assert(EncodeQrText(verbose, qrVerbose, temp));
+    assert(strlen(compact) * 4 < verboseOutput.TextLength * 3);
+    assert(qrcodegen_getSize(qrCompact) < qrcodegen_getSize(qrVerbose));
+
+    // Too-small output buffers fail closed without touching memory.
+    size_t compactLength = strlen(compact);
+    char bounded[1200];
+    memset(bounded, 0xA5, sizeof(bounded));
+    for (size_t capacity = 0; capacity <= compactLength; ++capacity) {
+        assert(!RenderCompactDiagnostics(&result, bounded, capacity));
+        for (size_t i = 0; i < sizeof(bounded); ++i) assert((uint8_t)bounded[i] == 0xA5);
+    }
+    assert(RenderCompactDiagnostics(&result, bounded, compactLength + 1));
+    assert(strcmp(bounded, compact) == 0);
+    assert((uint8_t)bounded[compactLength + 1] == 0xA5);
+
+    // Unknown error/S3 strings use the bounded fallback token.
+    Reset(1);
+    mSetupSource = SetupImage;
+    mSetupSocketMismatch = 0;
+    mSetupBoot = mSetupDefaults;
+    mS3DiagArmed = 0;
+    mMemoryTimingMask = 0;
+    mMemoryTimings[0] = 0;
+    BOOT_RESULT unknown = {NULL, "custom failure", "custom s3", 0};
+    assert(RenderCompactDiagnostics(&unknown, compact, sizeof(compact)));
+    assert(DecodeCompactDiagnostic(compact, &decoded));
+    assert(decoded.Count == 0 && decoded.ErrorPresent && strcmp(decoded.Error, "custom failure") == 0);
+    assert(decoded.S3Present && strcmp(decoded.S3, "custom s3") == 0);
+    assert(!decoded.MemoryPresent && decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    BOOT_RESULT disabled = {NULL, "disabled", "skipped", 0};
+    assert(RenderCompactDiagnostics(&disabled, compact, sizeof(compact)));
+    assert(DecodeCompactDiagnostic(compact, &decoded));
+    assert(decoded.Count == 0 && decoded.ErrorPresent && strcmp(decoded.Error, "disabled") == 0);
+    assert(decoded.S3Present && strcmp(decoded.S3, "skipped") == 0);
+
+    // Single socket with absent optional fields still round-trips.
+    TOPOLOGY single;
+    memset(&single, 0, sizeof(single));
+    single.Count = 1;
+    single.Sockets[0].Signature = 0x306F2;
+    single.Sockets[0].ChecksRead = 1;
+    single.Sockets[0].Ratio = 34;
+    single.Sockets[0].Stage = Ready;
+    BOOT_RESULT minimal = {&single, NULL, NULL, 0};
+    assert(RenderCompactDiagnostics(&minimal, compact, sizeof(compact)));
+    assert(DecodeCompactDiagnostic(compact, &decoded));
+    assert(decoded.Count == 1 && !decoded.ErrorPresent && !decoded.S3Present);
+    assert(decoded.MemoryPresent == 0);
+    assert(decoded.Sockets[0].Signature == 0x306F2 && (decoded.Sockets[0].Flags1 & 1) != 0);
+    assert(decoded.Sockets[0].Ratio == 34 && decoded.Sockets[0].Stage == Ready);
+    assert(decoded.Sockets[0].Rapl == 0 && decoded.Sockets[0].UvRequested[0] == 0);
+
+    // Truncated or malformed payloads are rejected by the strict decoder.
+    assert(RenderCompactDiagnostics(&result, compact, sizeof(compact)));
+    size_t fullLength = strlen(compact);
+    for (size_t cut = 0; cut < fullLength; ++cut) {
+        char truncated[1024];
+        memcpy(truncated, compact, cut);
+        truncated[cut] = 0;
+        DECODED_COMPACT rejected;
+        assert(!DecodeCompactDiagnostic(truncated, &rejected));
+    }
+    char malformed[1024];
+    strcpy(malformed, compact);
+    malformed[sizeof(DIAGNOSTIC_COMPACT_PREFIX) + 3] = '*';
+    DECODED_COMPACT rejected;
+    assert(!DecodeCompactDiagnostic(malformed, &rejected));
+    strcpy(malformed, "XV3D3:AAAA");
+    assert(!DecodeCompactDiagnostic(malformed, &rejected));
+
+    mSetupBoot = mSetupDefaults;
+    mSetupSource = SetupImage;
+    mSetupSocketMismatch = 0;
+    mS3DiagArmed = 0;
+    mMemoryTimingMask = 0;
+    mMemoryTimings[0] = 0;
+}
+
 static void TestDiagnosticQr(void)
 {
     uint8_t qr[qrcodegen_BUFFER_LEN_MAX], temp[qrcodegen_BUFFER_LEN_MAX];
@@ -2128,11 +2662,18 @@ static void TestDiagnosticPublication(void)
     useVariables = variablePresent = 1;
     Boot(1);
     assert(diagWrites > 0);
-    assert(savedDiagnostic.Magic == BOOT_DIAGNOSTIC_MAGIC && savedDiagnostic.Version == 1);
+    assert(savedDiagnostic.Magic == BOOT_DIAGNOSTIC_MAGIC && savedDiagnostic.Version == BOOT_DIAGNOSTIC_VERSION);
     assert(savedDiagnosticSize == 8 + savedDiagnostic.Length);
-    assert(strstr(savedDiagnostic.Text, "Check CPU:") != NULL);
-    assert(strstr(savedDiagnostic.Text, "Activate TurboBoost:") != NULL);
-    assert(strstr(savedDiagnostic.Text, "S3:") != NULL);
+    assert(strlen(savedDiagnostic.Text) == savedDiagnostic.Length);
+    assert(strncmp(savedDiagnostic.Text, DIAGNOSTIC_COMPACT_PREFIX,
+        sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1) == 0);
+    DECODED_COMPACT decoded;
+    assert(DecodeCompactDiagnostic(savedDiagnostic.Text, &decoded));
+    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    assert(decoded.Count == 2 && decoded.Flags1 & 1);
+    assert(decoded.S3Present && decoded.S3[0] != 0);
+    assert(strstr(savedDiagnostic.Text, "Check CPU:") == NULL);
+    assert(strstr(savedDiagnostic.Text, "Activate TurboBoost:") == NULL);
 }
 
 int main(void)
@@ -2610,6 +3151,7 @@ int main(void)
     TestSignedOffsets();
     TestDiagnosticQr();
     TestDiagnosticPublication();
+    TestCompactDiagnostics();
     TestPowerLimitEncoding();
     TestRaplS3Record();
     TestS3PowerSpace();

@@ -201,11 +201,14 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(view, "TurboDiagnosticsFormatter.FormatText(reportText)");
         StringAssert.Contains(view, "DiagnosticTextBox(bootText)");
         StringAssert.Contains(view, "DiagnosticTextBox(importedDiagnosticsText)");
+        StringAssert.Contains(view, "TurboCompactDiagnostics.LooksCompact(report)");
+        StringAssert.Contains(view, "TurboCompactDiagnostics.TryExpand(report, out _)");
         Assert.IsFalse(view.Contains("DiagnosticLineRow", StringComparison.Ordinal));
         Assert.IsFalse(view.Contains("DiagnosticsFormatted", StringComparison.Ordinal));
         string formatter = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.Core", "Features", "TurboBoost", "TurboDiagnosticsFormatter.cs"));
         StringAssert.Contains(formatter, "public static string FormatText(string? report)");
+        StringAssert.Contains(formatter, "TurboCompactDiagnostics.TryExpand(report, out string expanded)");
         StringAssert.Contains(formatter, "[ERROR ");
     }
 
