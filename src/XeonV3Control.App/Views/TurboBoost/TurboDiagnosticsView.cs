@@ -19,7 +19,6 @@ namespace XeonV3Control.App;
 public sealed partial class MainWindow
 {
     private const int QrPixelsPerModule = 2;
-    private const int QrDisplaySize = 112;
 
     private void RenderEngineDiagnostics(BiosImage image)
     {
@@ -247,7 +246,9 @@ public sealed partial class MainWindow
             stream.Seek(0);
             var bitmap = new BitmapImage();
             bitmap.SetSource(stream);
-            return new Image { Source = bitmap, Width = QrDisplaySize, Height = QrDisplaySize, Stretch = Stretch.Uniform };
+            // Keep natural pixel dimensions: resampling a 2-pixel module to a
+            // smaller fixed DIP box blurs module edges and hurts QR readability.
+            return new Image { Source = bitmap, Stretch = Stretch.None };
         }
         catch (Exception failure)
         {

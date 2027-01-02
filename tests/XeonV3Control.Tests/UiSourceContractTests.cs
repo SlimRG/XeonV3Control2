@@ -219,10 +219,10 @@ public sealed class UiSourceContractTests
         string view = File.ReadAllText(RepositoryTestFiles.Find(
             "src", "XeonV3Control.App", "Views", "TurboBoost", "TurboDiagnosticsView.cs"));
         StringAssert.Contains(view, "QrPixelsPerModule = 2");
-        StringAssert.Contains(view, "QrDisplaySize = 112");
+        Assert.IsFalse(view.Contains("QrDisplaySize", StringComparison.Ordinal));
         StringAssert.Contains(view, "QRCodeGenerator.ECCLevel.L");
         StringAssert.Contains(view, "GetGraphic(QrPixelsPerModule, modules, background)");
-        StringAssert.Contains(view, "Width = QrDisplaySize, Height = QrDisplaySize");
+        StringAssert.Contains(view, "Source = bitmap, Stretch = Stretch.None");
 
         string badge = File.ReadAllText(RepositoryTestFiles.Find(
             "firmware", "TurboUnlockDxe", "BootBadge.h"));
