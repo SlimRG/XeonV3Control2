@@ -2496,7 +2496,7 @@ static void TestCompactDiagnostics(void)
     assert(strncmp(compact, DIAGNOSTIC_COMPACT_PREFIX, sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1) == 0);
     DECODED_COMPACT decoded;
     assert(DecodeCompactDiagnostic(compact, &decoded));
-    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 56);
     assert(decoded.Count == 4 && decoded.Flags1 == 0xF5 && decoded.Flags2 == 0x07 && decoded.DiagFlags == 1);
     assert(!decoded.ErrorPresent && decoded.S3Present && strcmp(decoded.S3, "configured") == 0);
     assert(decoded.SetupVccin == 0x74D && decoded.SetupFlags == 0x77 && decoded.Tau == 28 &&
@@ -2589,7 +2589,7 @@ static void TestCompactDiagnostics(void)
     assert(DecodeCompactDiagnostic(compact, &decoded));
     assert(decoded.Count == 0 && decoded.ErrorPresent && strcmp(decoded.Error, "custom failure") == 0);
     assert(decoded.S3Present && strcmp(decoded.S3, "custom s3") == 0);
-    assert(!decoded.MemoryPresent && decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    assert(!decoded.MemoryPresent && decoded.VersionMajor == 0 && decoded.VersionMinor == 56);
     BOOT_RESULT disabled = {NULL, "disabled", "skipped", 0};
     assert(RenderCompactDiagnostics(&disabled, compact, sizeof(compact)));
     assert(DecodeCompactDiagnostic(compact, &decoded));
@@ -2669,7 +2669,7 @@ static void TestDiagnosticPublication(void)
         sizeof(DIAGNOSTIC_COMPACT_PREFIX) - 1) == 0);
     DECODED_COMPACT decoded;
     assert(DecodeCompactDiagnostic(savedDiagnostic.Text, &decoded));
-    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 55);
+    assert(decoded.VersionMajor == 0 && decoded.VersionMinor == 56);
     assert(decoded.Count == 2 && decoded.Flags1 & 1);
     assert(decoded.S3Present && decoded.S3[0] != 0);
     assert(strstr(savedDiagnostic.Text, "Check CPU:") == NULL);
