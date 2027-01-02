@@ -24,18 +24,37 @@ NVUNLOCK_SHA256 = {
     "third_party/nv-uu/make-usbroot.ps1":
         "F16437DC3E75608B4D90EF53717CBE7BBA30B6403EFD2364E8493A999448431C",
 }
+NVME_SHA256 = {
+    # WinRAID guide "NvmExpressDxe_5.ffs" (full EDK2/Clover NvmExpressDxe, BSD-2-Clause-Patent).
+    "src/XeonV3Control.Core/Firmware/Nvme/NvmExpressDxe_5.ffs":
+        "33454439907BC0CD2E9A57FE716C41A3E492481EAD63279D95F44FFFC2A8BC8E",
+}
 
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().upper()
 
 
-def verify_nvunlock_resources() -> None:
-    for relative, expected in NVUNLOCK_SHA256.items():
+def verify_pinned_resources(pins: dict[str, str], label: str) -> None:
+    for relative, expected in pins.items():
         actual = sha256((ROOT / relative).read_bytes())
         if actual != expected:
             raise RuntimeError(f"{relative}: SHA-256 mismatch (expected {expected}, got {actual})")
-        print(f"PASS NvUnlock: {relative} SHA-256 {actual}")
+        print(f"PASS {label}: {relative} SHA-256 {actual}")
+
+
+def verify_nvunlock_resources() -> None:
+    verify_pinned_resources(NVUNLOCK_SHA256, "NvUnlock")
+
+
+def verify_nvme_resources() -> None:
+    verify_pinned_resources(NVME_SHA256, "NVMe")
+    license_text = (ROOT / "src/XeonV3Control.Core/Firmware/Nvme/LICENSE.txt").read_text(encoding="utf-8")
+    for token in ("NvmExpressDxe_5.ffs", "33454439907BC0CD2E9A57FE716C41A3E492481EAD63279D95F44FFFC2A8BC8E",
+                  "5BE3BDF4-53CF-46A3-A6A9-73C34A6E5EE3", "BSD-2-Clause-Patent", "winraid.level1techs.com"):
+        if token not in license_text:
+            raise RuntimeError(f"NVMe provenance file is missing {token!r}")
+    print("PASS NVMe: provenance and BSD-2-Clause-Patent license text present")
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> None:
@@ -58,10 +77,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang")
     parser.add_argument("--lld-link", dest="lld")
-    parser.add_argument("--vendor-only", action="store_true", help="Verify bundled NvUnlock resources without a C toolchain")
+    parser.add_argument("--vendor-only", action="store_true", help="Verify pinned NvUnlock and NVMe resources without a C toolchain")
     args = parser.parse_args()
 
     verify_nvunlock_resources()
+    verify_nvme_resources()
     if args.vendor_only:
         return 0
 

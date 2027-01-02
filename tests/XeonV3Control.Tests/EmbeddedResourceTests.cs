@@ -80,5 +80,13 @@ public sealed class EmbeddedResourceTests
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 X99UefiDriverUpdateCatalog.LoadCandidate("intel-rste-5.5.5.1005"))));
         Assert.IsGreaterThan(0, TpmBiosRepairPlanner.LoadEngineDonor().Length);
+
+        byte[] nvme = NvmeCatalog.LoadTemplate();
+        Assert.AreEqual(NvmeCatalog.ExpectedSize, nvme.Length);
+        Assert.AreEqual(NvmeCatalog.ExpectedSha256,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(nvme)));
+        Assert.AreEqual("33454439907BC0CD2E9A57FE716C41A3E492481EAD63279D95F44FFFC2A8BC8E",
+            NvmeCatalog.ExpectedSha256);
+        StringAssert.Contains(NvmeCatalog.LicenseText(), "BSD-2-Clause-Patent");
     }
 }

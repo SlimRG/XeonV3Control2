@@ -8,7 +8,8 @@ WinUI 3 (Windows App SDK) and the pinned ThrottleStop kernel driver are bundled 
   Secure Boot certificates, UEFI driver inventory, Intel ME and TPM evidence.
 - **Mutate** — TurboBoost Unlock (Haswell-E/EP CPU patch `6F 06F2`), adaptive undervolt
   (IA Core / CLR Cache / System Agent), S3 resume preparation, Secure Boot repair,
-  C-state defaults, startup beeper, foreign-unlock cleanup, ReBAR.
+  C-state defaults, startup beeper, foreign-unlock cleanup, ReBAR, full NVMe boot support
+  (the "Hard Drive" page inserts the pinned EDK2 `NvmExpressDxe_5` driver into the DXE volume).
 - **Flash / save** — export the current BIOS image to a file or program the motherboard after
   confirmation. If the Intel ME/SPS region has changed in the workspace image, the app requires a
   verified full SPI backup before programming Intel ME/SPS and BIOS. Firmware editing pages apply

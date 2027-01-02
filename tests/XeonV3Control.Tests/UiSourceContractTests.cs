@@ -44,6 +44,7 @@ public sealed class UiSourceContractTests
         StringAssert.Contains(source, "SetNavigationItemText(AnalysisNavigationItem, text[\"NavAnalysis\"])");
         StringAssert.Contains(source, "SetNavigationItemText(SecureBootNavigationItem, text[\"NavSecureBoot\"])");
         StringAssert.Contains(source, "SetNavigationItemText(DriversNavigationItem, text[\"NavDrivers\"])");
+        StringAssert.Contains(source, "SetNavigationItemText(DriveNavigationItem, text[\"NavDrive\"])");
         StringAssert.Contains(source, "SetNavigationItemText(TurboBoostNavigationItem, text[\"NavTurboBoostUnlock\"])");
         StringAssert.Contains(source, "SetNavigationItemText(PersonalizationNavigationItem, text[\"NavPersonalization\"])");
         StringAssert.Contains(source, "SetNavigationItemText(IntelMeNavigationItem, text[\"NavIntelMe\"])");
@@ -1304,12 +1305,12 @@ public sealed class UiSourceContractTests
         string[] navigationItems =
         [
             "SourceNavigationItem", "AnalysisNavigationItem", "SecureBootNavigationItem", "DriversNavigationItem",
-            "ReBarNavigationItem", "TurboBoostNavigationItem", "RamNavigationItem", "PersonalizationNavigationItem",
-            "IntelMeNavigationItem", "TpmNavigationItem", "SaveNavigationItem"
+            "DriveNavigationItem", "ReBarNavigationItem", "TurboBoostNavigationItem", "RamNavigationItem",
+            "PersonalizationNavigationItem", "IntelMeNavigationItem", "TpmNavigationItem", "SaveNavigationItem"
         ];
         string[] pages =
         [
-            "SourcePage", "AnalysisPage", "SecureBootPage", "DriversPage", "ReBarPage", "TurboBoostPage",
+            "SourcePage", "AnalysisPage", "SecureBootPage", "DriversPage", "DrivePage", "ReBarPage", "TurboBoostPage",
             "RamPage", "PersonalizationPage", "IntelMePage", "TpmPage", "SavePage"
         ];
 
@@ -1397,12 +1398,69 @@ public sealed class UiSourceContractTests
             glyphs.Add("path:" + match.Groups[1].Value);
         }
 
-        Assert.AreEqual(11, glyphs.Count);
+        Assert.AreEqual(12, glyphs.Count);
         Assert.AreEqual(8, glyphs.Count(item => item.StartsWith("font:", StringComparison.Ordinal)));
-        Assert.AreEqual(3, glyphs.Count(item => item.StartsWith("path:", StringComparison.Ordinal)),
-            "Drivers, RAM and Intel ME use recognizable vector icons.");
+        Assert.AreEqual(4, glyphs.Count(item => item.StartsWith("path:", StringComparison.Ordinal)),
+            "Drivers, Hard Drive, RAM and Intel ME use recognizable vector icons.");
         Assert.AreEqual(glyphs.Count, glyphs.Distinct(StringComparer.Ordinal).Count(),
             "Every navigation item needs a unique semantic glyph.");
+    }
+
+    [TestMethod]
+    public void HardDrivePageShowsNvmeStatusAndAppliesDriverOnlyToTheWorkspaceCopy()
+    {
+        string xaml = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml"));
+        StringAssert.Contains(xaml, "x:Name=\"DriveNavigationItem\"");
+        StringAssert.Contains(xaml, "x:Name=\"DrivePage\"");
+        StringAssert.Contains(xaml, "x:Name=\"DriveHeading\"");
+        StringAssert.Contains(xaml, "x:Name=\"DriveSubtitle\"");
+        StringAssert.Contains(xaml, "x:Name=\"DriveNoticeBar\"");
+        StringAssert.Contains(xaml, "x:Name=\"DriveResults\"");
+
+        string main = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "MainWindow.xaml.cs"));
+        StringAssert.Contains(main, "SetNavigationItemText(DriveNavigationItem, text[\"NavDrive\"]);");
+        StringAssert.Contains(main, "DriveHeading.Text = text[\"DriveTitle\"];");
+        StringAssert.Contains(main, "DriveSubtitle.Text = text[\"DriveSubtitle\"];");
+        StringAssert.Contains(main, "DriveNavigationItem.Visibility = imageNavigationVisibility;");
+        StringAssert.Contains(main, "DriveNavigationItem.IsEnabled = idle && imageAvailable;");
+        StringAssert.Contains(main, "WorkspacePage.Drive => DriveNavigationItem,");
+        StringAssert.Contains(main, "DrivePage.Visibility = page == WorkspacePage.Drive ? Visibility.Visible : Visibility.Collapsed;");
+        StringAssert.Contains(main, "ShowDriveDetails(image);");
+        StringAssert.Contains(main, "DriveResults.Children.Clear();");
+        StringAssert.Contains(main, "SetNotice(DriveNoticeBar, title, message, severity);");
+        StringAssert.Contains(main, "NavigateTo(WorkspacePage.Drive);");
+        StringAssert.Contains(main, "Hard Drive page failed.");
+        StringAssert.Contains(main, "UpdatingNvmeDriver");
+
+        string view = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.App", "Views", "DriveView.cs"));
+        StringAssert.Contains(view, "NvmeImageUpdater.Inspect(source, image)");
+        StringAssert.Contains(view, "NvmeImageUpdater.Inspect(image)");
+        StringAssert.Contains(view, "NvmeImageUpdater.InstallFileAsync(");
+        StringAssert.Contains(view, "NvmeImageUpdater.RemoveFileAsync(");
+        StringAssert.Contains(view, "ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Drive)");
+        StringAssert.Contains(view, "text[\"NvmeInstall\"]");
+        StringAssert.Contains(view, "text[\"NvmeInstallAlongside\"]");
+        StringAssert.Contains(view, "text[\"NvmeRemove\"]");
+        StringAssert.Contains(view, "NvmeCatalog.LicenseText()");
+        StringAssert.Contains(view, "TemporaryBiosArtifact.UefiDriverUpdate");
+        StringAssert.Contains(view, "SetNotice(DriveNoticeBar, text[\"Completed\"], text[\"NvmeInstalledMessage\"], InfoBarSeverity.Success);");
+        StringAssert.Contains(view, "SetNotice(DriveNoticeBar, text[\"Completed\"], text[\"NvmeRemovedMessage\"], InfoBarSeverity.Success);");
+        Assert.IsFalse(view.Contains("FlashBios", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("FlashEngine", StringComparison.Ordinal));
+        Assert.IsFalse(view.Contains("SaveVerifiedAsync", StringComparison.Ordinal));
+
+        string core = File.ReadAllText(RepositoryTestFiles.Find(
+            "src", "XeonV3Control.Core", "Features", "Nvme", "NvmeImageUpdater.cs"));
+        StringAssert.Contains(core, "bool allowAlongsideNative = false");
+        StringAssert.Contains(core, "NvmeCatalog.CreateTemplate(");
+        StringAssert.Contains(core, "NvmeReason.NativeStackPresent");
+        StringAssert.Contains(core, "string.Equals(driver.Name?.Trim(), \"CSMCORE\", StringComparison.OrdinalIgnoreCase)");
+        StringAssert.Contains(core, "UefiDriverMutationPlanner.PlanAdd(");
+        StringAssert.Contains(core, "UefiFfsMutationPlanner.PlanRemoveExact(");
+        StringAssert.Contains(core, "SameUnrelatedDrivers(sourceImage, resultImage)");
     }
 
     [TestMethod]

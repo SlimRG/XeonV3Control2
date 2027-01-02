@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         Analysis,
         SecureBoot,
         Drivers,
+        Drive,
         ReBar,
         TurboBoost,
         Ram,
@@ -84,6 +85,7 @@ public sealed partial class MainWindow : Window
         Dumping,
         UpdatingCertificates,
         UpdatingUefiDriver,
+        UpdatingNvmeDriver,
         RemovingForeignUnlock,
         UpdatingBeeper,
         UpdatingLogo,
@@ -164,6 +166,7 @@ public sealed partial class MainWindow : Window
         SetNavigationItemText(AnalysisNavigationItem, text["NavAnalysis"]);
         SetNavigationItemText(SecureBootNavigationItem, text["NavSecureBoot"]);
         SetNavigationItemText(DriversNavigationItem, text["NavDrivers"]);
+        SetNavigationItemText(DriveNavigationItem, text["NavDrive"]);
         SetNavigationItemText(ReBarNavigationItem, text["NavReBar"]);
         SetNavigationItemText(RamNavigationItem, text["NavRam"]);
         SetNavigationItemText(TurboBoostNavigationItem, text["NavTurboBoostUnlock"]);
@@ -189,6 +192,8 @@ public sealed partial class MainWindow : Window
         DriversSubtitle.Text = text["UefiDriversSubtitle"];
         ReBarHeading.Text = text["NavReBar"];
         ReBarSubtitle.Text = text["ReBarSubtitle"];
+        DriveHeading.Text = text["DriveTitle"];
+        DriveSubtitle.Text = text["DriveSubtitle"];
         TurboBoostHeading.Text = text["TurboBoostTitle"];
         TurboBoostSubtitle.Text = text["TurboBoostSubtitle"];
         RamHeading.Text = text["RamTitle"];
@@ -287,6 +292,7 @@ public sealed partial class MainWindow : Window
             if (AnalysisNavigationItem.Visibility != Visibility.Collapsed ||
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
+                DriveNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 RamNavigationItem.Visibility != Visibility.Collapsed ||
@@ -395,6 +401,7 @@ public sealed partial class MainWindow : Window
             if (AnalysisPage.Visibility != Visibility.Visible || SourcePage.Visibility != Visibility.Collapsed ||
                 AnalysisNavigationItem.Visibility != Visibility.Visible || SecureBootNavigationItem.Visibility != Visibility.Visible ||
                 DriversNavigationItem.Visibility != Visibility.Visible || TurboBoostNavigationItem.Visibility != Visibility.Visible ||
+                DriveNavigationItem.Visibility != Visibility.Visible ||
                 RamNavigationItem.Visibility != Visibility.Visible ||
                 ReBarNavigationItem.Visibility != Visibility.Visible ||
                 PersonalizationNavigationItem.Visibility != Visibility.Visible ||
@@ -402,6 +409,7 @@ public sealed partial class MainWindow : Window
                 SecurityGroupSeparator.Visibility != Visibility.Visible ||
                 ModificationGroupSeparator.Visibility != Visibility.Visible ||
                 !AnalysisNavigationItem.IsEnabled || !SecureBootNavigationItem.IsEnabled || !DriversNavigationItem.IsEnabled ||
+                !DriveNavigationItem.IsEnabled ||
                 !TurboBoostNavigationItem.IsEnabled || !PersonalizationNavigationItem.IsEnabled ||
                 !RamNavigationItem.IsEnabled ||
                 !TpmNavigationItem.IsEnabled || !SaveNavigationItem.IsEnabled ||
@@ -460,6 +468,18 @@ public sealed partial class MainWindow : Window
             string reBar = Path.Combine(smokeDirectory, "rebar.png");
             File.WriteAllBytes(reBar, []);
             await UiSmoke.CaptureAsync(Root, reBar);
+
+            NavigateTo(WorkspacePage.Drive);
+            if (DrivePage.Visibility != Visibility.Visible || DriveResults.Children.Count == 0 ||
+                !DriveNavigationItem.IsEnabled || !ReferenceEquals(ShellNavigation.SelectedItem, DriveNavigationItem))
+            {
+                throw new IOException("Hard Drive page failed.");
+            }
+            await Task.Delay(UiDesign.SmokeRenderSettleMilliseconds);
+            Root.UpdateLayout();
+            string drive = Path.Combine(smokeDirectory, "drive.png");
+            File.WriteAllBytes(drive, []);
+            await UiSmoke.CaptureAsync(Root, drive);
 
             NavigateTo(WorkspacePage.TurboBoost);
             if (TurboBoostPage.Visibility != Visibility.Visible || TurboBoostResults.Children.Count == 0 ||
@@ -727,6 +747,7 @@ public sealed partial class MainWindow : Window
             if (AnalysisNavigationItem.Visibility != Visibility.Collapsed ||
                 SecureBootNavigationItem.Visibility != Visibility.Collapsed ||
                 DriversNavigationItem.Visibility != Visibility.Collapsed ||
+                DriveNavigationItem.Visibility != Visibility.Collapsed ||
                 ReBarNavigationItem.Visibility != Visibility.Collapsed ||
                 TurboBoostNavigationItem.Visibility != Visibility.Collapsed ||
                 RamNavigationItem.Visibility != Visibility.Collapsed ||
@@ -738,6 +759,7 @@ public sealed partial class MainWindow : Window
                 Results.Children.Count != 0 ||
                 AnalysisPage.Visibility == Visibility.Visible || SecureBootPage.Visibility == Visibility.Visible ||
                 DriversPage.Visibility == Visibility.Visible || TurboBoostPage.Visibility == Visibility.Visible ||
+                DrivePage.Visibility == Visibility.Visible || DriveResults.Children.Count != 0 ||
                 ReBarPage.Visibility == Visibility.Visible || ReBarResults.Children.Count != 0 ||
                 PersonalizationPage.Visibility == Visibility.Visible || IntelMePage.Visibility == Visibility.Visible ||
                 TpmPage.Visibility == Visibility.Visible ||
@@ -1459,6 +1481,10 @@ public sealed partial class MainWindow : Window
         {
             page = WorkspacePage.Drivers;
         }
+        else if (ReferenceEquals(args.SelectedItem, DriveNavigationItem))
+        {
+            page = WorkspacePage.Drive;
+        }
         else if (ReferenceEquals(args.SelectedItem, ReBarNavigationItem))
         {
             page = WorkspacePage.ReBar;
@@ -1597,9 +1623,9 @@ public sealed partial class MainWindow : Window
             page = activeImage is null ? WorkspacePage.Source : WorkspacePage.Analysis;
         }
 
-        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.ReBar or
-            WorkspacePage.TurboBoost or WorkspacePage.Ram or WorkspacePage.Personalization or WorkspacePage.IntelMe or
-            WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
+        if ((page is WorkspacePage.Analysis or WorkspacePage.SecureBoot or WorkspacePage.Drivers or WorkspacePage.Drive or
+            WorkspacePage.ReBar or WorkspacePage.TurboBoost or WorkspacePage.Ram or WorkspacePage.Personalization or
+            WorkspacePage.IntelMe or WorkspacePage.Tpm or WorkspacePage.Save) && activeImage is null)
         {
             page = WorkspacePage.Source;
         }
@@ -1631,6 +1657,7 @@ public sealed partial class MainWindow : Window
         AnalysisPage.Visibility = page == WorkspacePage.Analysis ? Visibility.Visible : Visibility.Collapsed;
         SecureBootPage.Visibility = page == WorkspacePage.SecureBoot ? Visibility.Visible : Visibility.Collapsed;
         DriversPage.Visibility = page == WorkspacePage.Drivers ? Visibility.Visible : Visibility.Collapsed;
+        DrivePage.Visibility = page == WorkspacePage.Drive ? Visibility.Visible : Visibility.Collapsed;
         ReBarPage.Visibility = page == WorkspacePage.ReBar ? Visibility.Visible : Visibility.Collapsed;
         TurboBoostPage.Visibility = page == WorkspacePage.TurboBoost ? Visibility.Visible : Visibility.Collapsed;
         RamPage.Visibility = page == WorkspacePage.Ram ? Visibility.Visible : Visibility.Collapsed;
@@ -1659,6 +1686,7 @@ public sealed partial class MainWindow : Window
                 WorkspacePage.Analysis => AnalysisNavigationItem,
                 WorkspacePage.SecureBoot => SecureBootNavigationItem,
                 WorkspacePage.Drivers => DriversNavigationItem,
+                WorkspacePage.Drive => DriveNavigationItem,
                 WorkspacePage.ReBar => ReBarNavigationItem,
                 WorkspacePage.TurboBoost => TurboBoostNavigationItem,
                 WorkspacePage.Ram => RamNavigationItem,
@@ -1707,6 +1735,7 @@ public sealed partial class MainWindow : Window
         AnalysisNavigationItem.Visibility = imageNavigationVisibility;
         SecureBootNavigationItem.Visibility = imageNavigationVisibility;
         DriversNavigationItem.Visibility = imageNavigationVisibility;
+        DriveNavigationItem.Visibility = imageNavigationVisibility;
         ReBarNavigationItem.Visibility = imageNavigationVisibility;
         TurboBoostNavigationItem.Visibility = imageNavigationVisibility;
         RamNavigationItem.Visibility = imageNavigationVisibility;
@@ -1761,6 +1790,7 @@ public sealed partial class MainWindow : Window
         AnalysisNavigationItem.IsEnabled = idle && imageAvailable;
         SecureBootNavigationItem.IsEnabled = idle && imageAvailable;
         DriversNavigationItem.IsEnabled = idle && imageAvailable;
+        DriveNavigationItem.IsEnabled = idle && imageAvailable;
         ReBarNavigationItem.IsEnabled = idle && imageAvailable;
         TurboBoostNavigationItem.IsEnabled = idle && imageAvailable;
         RamNavigationItem.IsEnabled = idle && imageAvailable;
@@ -1791,6 +1821,8 @@ public sealed partial class MainWindow : Window
         Results.Children.Clear();
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
+        DriveResults.Children.Clear();
+        DriveNoticeBar.IsOpen = false;
         ReBarResults.Children.Clear();
         ReBarNoticeBar.IsOpen = false;
         ClearTurboBoostDetails();
@@ -2548,6 +2580,11 @@ public sealed partial class MainWindow : Window
             SetNotice(ReBarNoticeBar, title, message, severity);
             return;
         }
+        if (operationKind == UiOperationKind.UpdatingNvmeDriver)
+        {
+            SetNotice(DriveNoticeBar, title, message, severity);
+            return;
+        }
         if (operationKind is UiOperationKind.RemovingForeignUnlock or
             UiOperationKind.PreparingTurboBoost or
             UiOperationKind.PreparingNumaTopology or
@@ -2752,6 +2789,8 @@ public sealed partial class MainWindow : Window
         Results.Children.Clear();
         SecureBootResults.Children.Clear();
         DriversResults.Children.Clear();
+        DriveResults.Children.Clear();
+        DriveNoticeBar.IsOpen = false;
         ReBarResults.Children.Clear();
         ReBarNoticeBar.IsOpen = false;
         ClearTurboBoostDetails();
@@ -2879,6 +2918,7 @@ public sealed partial class MainWindow : Window
 
         ShowSecureBootDetails(secureBootReport, image.ManagedSecureBoot is not null);
         ShowDriverDetails(image.UefiDrivers);
+        ShowDriveDetails(image);
         ShowReBarDetails(image);
         ShowTurboBoostDetails(image);
     }
