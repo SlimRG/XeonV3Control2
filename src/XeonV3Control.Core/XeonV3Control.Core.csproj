@@ -16,6 +16,8 @@
     <EmbeddedResource Include="Firmware/TurboUnlock/*.ffs" />
     <EmbeddedResource Include="Firmware/NvUnlock/*.ffs" />
     <EmbeddedResource Include="Firmware/Raid0/*.ffs" />
+    <EmbeddedResource Include="Firmware/Nvme/*.ffs" />
+    <EmbeddedResource Include="Firmware/Nvme/LICENSE.txt" />
     <EmbeddedResource Include="..\..\third_party\nv-uu\assets-x86_64-windows.exe" LogicalName="XeonV3NvUu.assets.exe" />
     <EmbeddedResource Include="..\..\third_party\nv-uu\make-usbroot.ps1" LogicalName="XeonV3NvUu.make-usbroot.ps1" />
     <EmbeddedResource Include="..\..\third_party\nv-uu\BOOTX64.EFI" LogicalName="XeonV3NvUu.BOOTX64.EFI" />

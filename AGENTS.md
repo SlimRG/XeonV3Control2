@@ -30,7 +30,7 @@ python scripts/Run-Validation.py --native-only       # static + all native C reg
 
 - SDK pinned by `global.json` (10.0.400, `rollForward: latestFeature`); x64 only (`win-x64`), WinUI 3 with Windows App SDK 2.7.0; package versions are central in `Directory.Packages.props`; the only NuGet source is nuget.org.
 - `src/XeonV3Control.Core` - parsers and image mutators (`BiosImage`, `UefiFfs*`, `AmiHii`, `AmiCStateDefaultsEditor`, `X99SpiReader/Flasher`, Secure Boot, TPM/ME, ReBAR, SmartFan). Embedded `.ffs` resources live under `Firmware/`.
-- `src/XeonV3Control.App` - WinUI shell. `MainWindow.xaml` defines 11 navigation pages; all except "Источник BIOS" stay collapsed until an image is loaded.
+- `src/XeonV3Control.App` - WinUI shell. `MainWindow.xaml` defines 12 navigation pages; all except "Источник BIOS" stay collapsed until an image is loaded.
 - `firmware/` - C sources for the DXE/PEIM modules; FFS binaries are produced by `firmware/TurboCheckDxe/build_driver.py --driver smartfan|check|unlock|postlog` and `firmware/TurboS3Pei/build_peim.py`, then embedded as resources. Native C tests are standalone `main()` harnesses run by `Run-Validation.py`.
 - `tools/HardwareProbe` - CLI probe: `--power`, `--fivr`, `--fivr-faults`, `--ring`, `--turbo-ratios`, `--s3diag`, `--fansensors`, `--port`, `--flash <image>`.
 - The app is a self-contained single-file EXE and always runs elevated (`requireAdministrator` in `app.manifest`). Do not weaken that.

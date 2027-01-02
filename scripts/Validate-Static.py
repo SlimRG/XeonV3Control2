@@ -46,7 +46,8 @@ for name, catalog in locales.items():
 xaml_path = ROOT / "src/XeonV3Control.App/MainWindow.xaml"
 ET.parse(xaml_path)
 xaml = xaml_path.read_text(encoding="utf-8")
-for name in ("PersonalizationPage", "IntelMePage", "TpmPage", "IntelMeNavigationItem", "TpmNavigationItem"):
+for name in ("PersonalizationPage", "IntelMePage", "TpmPage", "DrivePage", "IntelMeNavigationItem", "TpmNavigationItem",
+             "DriveNavigationItem"):
     require(f'x:Name="{name}"' in xaml, f"missing XAML element {name}")
 
 # Every literal localization key used by the app must exist in all catalogs.
@@ -180,6 +181,32 @@ for test_name in (
 main_window = read("src/XeonV3Control.App/MainWindow.xaml.cs")
 intel_me_view = read("src/XeonV3Control.App/Views/IntelMeView.cs")
 tpm_view = read("src/XeonV3Control.App/Views/TpmView.cs")
+drive_view = read("src/XeonV3Control.App/Views/DriveView.cs")
+nvme_catalog = read("src/XeonV3Control.Core/Features/Nvme/NvmeCatalog.cs")
+nvme_updater = read("src/XeonV3Control.Core/Features/Nvme/NvmeImageUpdater.cs")
+require('SetNavigationItemText(DriveNavigationItem, text["NavDrive"])' in main_window and
+        "DriveNavigationItem.Visibility = imageNavigationVisibility;" in main_window and
+        "DriveNavigationItem.IsEnabled = idle && imageAvailable;" in main_window and
+        "DrivePage.Visibility = page == WorkspacePage.Drive ? Visibility.Visible : Visibility.Collapsed;" in main_window and
+        "ShowDriveDetails(image);" in main_window,
+        "Hard Drive navigation and page integration missing")
+require("33454439907BC0CD2E9A57FE716C41A3E492481EAD63279D95F44FFFC2A8BC8E" in nvme_catalog and
+        "5be3bdf4-53cf-46a3-a6a9-73c34a6e5ee3" in nvme_catalog and
+        "NvmExpressDxe_Small" in nvme_catalog,
+        "NVMe driver pin or provenance missing")
+require('NvmeImageUpdater.InstallFileAsync(' in drive_view and
+        'NvmeImageUpdater.RemoveFileAsync(' in drive_view and
+        'ShowImage(updated, ImageSourceKind.UpdatedImage, WorkspacePage.Drive)' in drive_view and
+        'NvmeCatalog.LicenseText()' in drive_view and
+        'SetNotice(DriveNoticeBar, title, message, severity);' in main_window and
+        'FlashBios' not in drive_view and 'FlashEngine' not in drive_view and 'SaveVerifiedAsync' not in drive_view,
+        "Hard Drive page must modify only the workspace copy and route notices through DriveNoticeBar")
+require('bool allowAlongsideNative = false' in nvme_updater and
+        'NvmeReason.NativeStackPresent' in nvme_updater and
+        'UefiDriverMutationPlanner.PlanAdd(' in nvme_updater and
+        'UefiFfsMutationPlanner.PlanRemoveExact(' in nvme_updater and
+        'SameUnrelatedDrivers(sourceImage, resultImage)' in nvme_updater,
+        "NVMe driver updater safety gates missing")
 require('SetNavigationItemText(IntelMeNavigationItem, text["NavIntelMe"])' in main_window,
         "Intel ME navigation localization missing")
 require("IntelMeNavigationItem.Visibility = imageNavigationVisibility;" in main_window and
