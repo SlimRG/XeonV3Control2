@@ -1,5 +1,9 @@
 # RAID0 из SSD: драйвер UEFI DXE, конфигурация и границы применимости
 
+Исследование видимости RAID0 из NVMe в Windows без собственного Windows-драйвера (Intel VROC,
+типы UEFI-драйверов, Storage Spaces, аппаратные HBA, Intel ME) — в отдельном документе
+[RAID0-OS-VISIBILITY.md](RAID0-OS-VISIBILITY.md).
+
 ## Что сделано
 
 Добавлен самостоятельный UEFI DXE-драйвер `firmware/Raid0Dxe/Raid0Dxe.c` (сборка через `firmware/TurboCheckDxe/build_driver.py --driver raid0`, FFS-ресурс `src/XeonV3Control.Core/Firmware/Raid0/XeonV3Raid0.ffs`). Драйвер объединяет 2–8 явно перечисленных целых диска `EFI_BLOCK_IO_PROTOCOL` (штатно NVMe/SATA SSD) в один виртуальный фиксированный `BlockIo`-диск:
